@@ -11,6 +11,8 @@
     "packages/cli/test",
     "packages/adapter/src",
     "packages/adapter/test",
+    "packages/claude-receiver/src",
+    "packages/claude-receiver/test",
     "scripts/setup",
     "test/e2e",
     "test/manual",
