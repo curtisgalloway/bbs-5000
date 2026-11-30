@@ -928,5 +928,13 @@ export interface ActionDef {
    * returns false; `state: busy` is (M2 independent review m5).
    */
   renewsLeases?(params: Record<string, unknown>): boolean;
+  /**
+   * Whether the call is the caller's own activity at all (`last_seen` and
+   * lease renewal for the actor `act` resolved). Default yes. No for adapter
+   * socket open and close, which come under the token's handle whatever
+   * session the socket serves, and for a local session's join that acts as a
+   * session handle, which records that handle's activity itself (issue #27).
+   */
+  isActivity?(params: Record<string, unknown>, actor: Actor, ctx: CallContext): boolean;
   run(tx: Tx, params: Record<string, unknown>): ActionOutcome;
 }

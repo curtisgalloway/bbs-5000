@@ -841,6 +841,62 @@ describe("retirement", () => {
   });
 });
 
+describe("a session handle's calls are its own activity, not its parent's (issue #27)", () => {
+  const seen = (f: Fixture, handle: string): number | null => {
+    const v = f.sql.one<{ last_seen: number | null }>("SELECT last_seen FROM users WHERE handle = ?", handle)?.last_seen;
+    return v === null || v === undefined ? null : Number(v);
+  };
+
+  it("a join, calls, and adapter socket traffic as a session handle update the handle's last_seen and leave the parent's", () => {
+    const f = world();
+    const before = seen(f, "p");
+    f.clock.advance(MIN);
+    const one = joinHs(f, "p", "hs-one");
+    expect(seen(f, "p")).toBe(before);
+    expect(seen(f, one.handle)).toBe(f.clock.now());
+
+    f.clock.advance(MIN);
+    ok(whoami(f, "p", one.session));
+    expect(seen(f, one.handle)).toBe(f.clock.now());
+    f.clock.advance(MIN);
+    ok(f.board.socketAct({ handle: "p", via: "ws" }, "socket_open", {}));
+    ok(f.board.socketAct({ handle: "p", via: "ws", session: one.session }, "socket_hello", { harness: "claude-code", state: "idle" }));
+    expect(seen(f, one.handle)).toBe(f.clock.now());
+    f.clock.advance(MIN);
+    ok(f.board.socketAct({ handle: "p", via: "ws" }, "socket_close", { session: one.session, code: 1000, still_open: false }));
+    // A rejoin of the same conversation is the handle's too.
+    f.clock.advance(MIN);
+    joinHs(f, "p", "hs-one");
+    expect(seen(f, one.handle)).toBe(f.clock.now());
+    expect(seen(f, "p")).toBe(before);
+  });
+
+  it("the join renews the session handle's task leases, not the parent's", () => {
+    const f = world();
+    const one = joinHs(f, "p", "hs-one");
+    subscribe(f, "p", one);
+    const mine = ok(f.board.act<{ task: { id: number } }>(as("a"), "task_create", { topic: "t", title: "handle's" })).value.task.id;
+    ok(f.board.act(as("a"), "task_assign", { task: mine, assignee: one.handle }));
+    ok(f.board.act(as("p", one.session), "task_update", { task: mine, state: "in_progress" }));
+    const lease = (id: number): number =>
+      Number(f.sql.one<{ lease_expires_at: number }>("SELECT lease_expires_at FROM tasks WHERE id = ?", id)?.lease_expires_at);
+    const first = lease(mine);
+    f.clock.advance(MIN);
+    joinHs(f, "p", "hs-one");
+    expect(lease(mine)).toBe(first + MIN);
+  });
+
+  it("the token's own calls still count as the token's activity", () => {
+    const f = world();
+    f.clock.advance(MIN);
+    ok(f.board.act(as("p"), "join", {}));
+    expect(seen(f, "p")).toBe(f.clock.now());
+    f.clock.advance(MIN);
+    ok(f.board.act(as("p"), "whoami", {}));
+    expect(seen(f, "p")).toBe(f.clock.now());
+  });
+});
+
 describe("bbs_who and bbs_whoami", () => {
   it("who shows parent on a session handle, none on others, and no session id or hash", () => {
     const f = world();

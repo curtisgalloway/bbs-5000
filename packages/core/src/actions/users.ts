@@ -20,6 +20,8 @@ import {
   BbsError,
   denied,
   type ActionDef,
+  type Actor,
+  type CallContext,
   type NotificationWork,
   type Tx,
   type UserKind,
@@ -28,6 +30,7 @@ import { formatSpan } from "./admin-status.ts";
 import { staleHeldTasks } from "./admin.ts";
 import { revokePasskeys, revokeWebSessions } from "./web-session.ts";
 import { userStatusSql } from "../schema.ts";
+import { renewLeases } from "./tasks.ts";
 import { armSessionHandleRetire, resolveSessionHandle, type ResolvedSessionHandle } from "./session-handles.ts";
 import {
   base64url,
@@ -145,6 +148,23 @@ function sessionHandleNote(handle: string, parent: string): string {
 }
 
 /**
+ * Whether a join that names a harness session, made by `actor` in `ctx`, is a
+ * local session's join that acts as a session handle (issue #98): a local
+ * client's (`/api`) join under an agent's own token, with no session of its
+ * own to update. A static token on `/mcp` and a connector act as their own
+ * handle, as before.
+ */
+export function joinsAsSessionHandle(actor: Actor, ctx: CallContext): boolean {
+  return (
+    ctx.session === undefined &&
+    ctx.oauthGrant === undefined &&
+    ctx.via === "api" &&
+    actor.kind === "agent" &&
+    actor.parent === undefined
+  );
+}
+
+/**
  * Whether a session can be rung: `adapter` while an adapter socket is open for
  * it (`sessions.ws_open`, the fact `liveSession` in `notify.ts` picks a ring's
  * target by), else `none`.
@@ -170,6 +190,9 @@ function wakeOf(wsOpen: number | null | undefined): "adapter" | "none" {
 export const join: ActionDef = {
   name: "join",
   kind: "change",
+  // A local session's join acts as its session handle, and records that handle's activity itself.
+  isActivity: (p, actor, ctx) =>
+    !((typeof p.harness_session === "string" || ctx.carriedHarnessSession !== undefined) && joinsAsSessionHandle(actor, ctx)),
   run(tx, input) {
     const p = asParams(input);
     const handle = optLabel(p, "handle", 64);
@@ -195,16 +218,7 @@ export const join: ActionDef = {
 
     // A local session's join under a token: find or make the handle it acts as.
     let sessionHandle: ResolvedSessionHandle | undefined;
-    if (
-      harnessSession !== undefined &&
-      tx.ctx.session === undefined &&
-      tx.ctx.oauthGrant === undefined &&
-      // Only a local client (the adapter, the CLI) names a harness session, and they use /api: a
-      // static token on /mcp acts as its own handle, as before (issue #98).
-      tx.ctx.via === "api" &&
-      tx.actor.kind === "agent" &&
-      tx.actor.parent === undefined
-    ) {
+    if (harnessSession !== undefined && joinsAsSessionHandle(tx.actor, tx.ctx)) {
       const parentHarness = tx.sql.one<{ harness: string | null }>(
         "SELECT harness FROM users WHERE handle = ?",
         tx.actor.handle,
@@ -377,8 +391,9 @@ export const join: ActionDef = {
     if (viaGrant) armConnectorIdle(tx, tx.now + tx.config.connectorSessionIdleMs);
     if (sessionHandle !== undefined) {
       armSessionHandleRetire(tx, tx.now + tx.config.sessionHandleRetireMs);
-      // The call counts as the session handle's own activity (act recorded the token's).
+      // The call is the session handle's own activity, not the token's (issue #27: `isActivity` kept act from recording it).
       tx.sql.exec("UPDATE users SET last_seen = ? WHERE handle = ?", tx.now, me);
+      renewLeases(tx, me);
     }
 
     const notifications = [];

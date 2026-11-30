@@ -2123,7 +2123,11 @@ export class Board implements AuditExporter, ColdExporter {
           ctx = rest;
         }
         if (!def) throw new BbsError("unknown_action", `unknown action: ${action}`);
-        if ((actor.kind === "agent" || actor.kind === "human") && countsAsActivity(actor, ctx, def)) {
+        if (
+          (actor.kind === "agent" || actor.kind === "human") &&
+          countsAsActivity(actor, ctx, def) &&
+          (def.isActivity?.(asRecord(params), actor, ctx) ?? true)
+        ) {
           this.#sql.exec("UPDATE users SET last_seen = ? WHERE handle = ?", now, actor.handle);
           // Any call from an assignee renews its leases (design §8), except
           // adapter socket housekeeping (review m5).
