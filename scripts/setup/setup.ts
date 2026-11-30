@@ -27,6 +27,13 @@ const BUILD_ID_BYTES = 8;
 const HEALTH_BUDGET_MS = 120_000;
 const HEALTH_EVERY_MS = 5_000;
 const WHOAMI_BUDGET_MS = 30_000;
+/**
+ * How long setup waits for the board itself (the Durable Object) to report the
+ * new build. An active Durable Object can keep running the previous code for
+ * up to 300 s after a deploy (Cloudflare's default deferred code update), so
+ * a little more than that (issue #28).
+ */
+const BOARD_BUILD_BUDGET_MS = 330_000;
 
 export interface RunResult {
   code: number;
@@ -43,7 +50,7 @@ export interface SetupFs {
 
 export interface WhoamiResult {
   code: number;
-  value?: { handle?: unknown; kind?: unknown; admin?: unknown };
+  value?: { handle?: unknown; kind?: unknown; admin?: unknown; server?: { build?: unknown } | null };
 }
 
 export interface Deps {
@@ -231,7 +238,8 @@ function dryRun(opts: Options, deps: Deps): Outcome {
   log("  (secrets are then not set); with no saved token setup stops. --rotate-admin-token replaces the admin on purpose.");
   log("  The hostnames of an earlier generated config are kept unless --change-hosts is given.");
   log("  After the deploy, setup waits for /health to report the build id it wrote (BBS_BUILD_ID), so it");
-  log("  knows the new version is the one answering.");
+  log("  knows the new version is the one answering. Then it waits (up to 330 s, a warning if not) for `bbs whoami` to");
+  log("  show the board itself running that build too.");
   log("");
   log("Files it would write:");
   log(`  ${DEPLOY_CONFIG}:`);
@@ -416,6 +424,7 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
     await checkWhoami(opts, deps);
     log(`Signed in as ${opts.handle}: human, admin.`);
   }
+  summary.board_build = await waitForBoardBuild(opts, deps, buildId);
 
   // h. The bbs command, then the next step.
   const bbsCmd = await bbsOnPath(opts, deps, summary);
@@ -537,6 +546,45 @@ async function waitForHealth(api: string, buildId: string, deps: Deps): Promise<
         );
       }
       throw new StepError(EXIT.unreachable, `${api}/health did not answer correctly within ${HEALTH_BUDGET_MS / 1000} s (${last}). New hostnames can take a few minutes; run setup again to check.`);
+    }
+    await deps.sleep(HEALTH_EVERY_MS);
+  }
+}
+
+/**
+ * Poll `bbs whoami` until the board itself reports `buildId` (issue #28).
+ * `/health` is answered by the Worker, but `bbs_whoami`'s `server.build` comes
+ * from the Board Durable Object, which can keep running the previous version
+ * for a while after the Worker has switched. Never fails setup: the deploy is
+ * done, and the board switches on its own; a board that has not switched in
+ * time gets a plain warning. Returns what the summary should say.
+ */
+async function waitForBoardBuild(opts: Options, deps: Deps, buildId: string): Promise<"new" | "previous"> {
+  const start = deps.now();
+  let told = false;
+  let last = "no answer";
+  for (;;) {
+    const r = await deps.whoami(opts.cliConfigPath);
+    const build = r.code === 0 ? r.value?.server?.build : undefined;
+    if (build === buildId) {
+      deps.log(`Board: the board itself reports build ${buildId}${told ? ` after ${Math.round((deps.now() - start) / 1000)} s` : ""}.`);
+      return "new";
+    }
+    last = typeof build === "string" ? `build ${build}` : r.code === 0 ? "no build id" : `\`bbs whoami\` exit ${r.code}`;
+    if (!told) {
+      told = true;
+      deps.log(
+        `Board: the Worker runs build ${buildId}, but the board itself still reports ${last}. ` +
+          `Waiting for it to pick up the new code (Cloudflare lets an active board keep the previous code for up to 5 minutes).`,
+      );
+    }
+    if (deps.now() - start >= BOARD_BUILD_BUDGET_MS) {
+      deps.log(
+        `Warning: after ${BOARD_BUILD_BUDGET_MS / 1000} s the board itself still reports ${last}, not ${buildId}. ` +
+          "The Worker is deployed and the board should switch on its own; until it does, the two run different versions. " +
+          "Run `bbs whoami` and look at server.build to check.",
+      );
+      return "previous";
     }
     await deps.sleep(HEALTH_EVERY_MS);
   }

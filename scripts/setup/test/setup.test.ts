@@ -41,6 +41,8 @@ interface Script {
   /** `build` is the id setup wrote into the generated config before the deploy. */
   health?: (ctx: { build: string; polls: number }) => { status: number; body: string };
   whoami?: (configText: string | undefined) => { code: number; value?: Record<string, unknown> };
+  /** The build the board itself reports in `bbs whoami` (default: the one setup deployed). */
+  boardBuild?: (ctx: { build: string; polls: number }) => string | undefined;
   files?: Record<string, string>;
   secrets?: string;
   secretsFail?: RunResult;
@@ -66,6 +68,11 @@ function world(script: Script = {}): World {
   const sleeps: number[] = [];
   const clock = { t: 1000 };
   let bbsPath = script.bbsPath;
+  let whoamiPolls = 0;
+  const deployedBuild = (): string => {
+    const deployed = files.get(`${ROOT}/packages/worker/wrangler.deploy.jsonc`);
+    return deployed === undefined ? "" : String((parseJsonc(deployed).vars as { BBS_BUILD_ID?: string }).BBS_BUILD_ID);
+  };
   const deps: Deps = {
     async run(cmd, args, { stdin }) {
       calls.push({ cmd, args: [...args], stdin });
@@ -85,9 +92,7 @@ function world(script: Script = {}): World {
     },
     async fetch(url) {
       fetches.push(url);
-      const deployed = files.get(`${ROOT}/packages/worker/wrangler.deploy.jsonc`);
-      const build = deployed === undefined ? "" : String((parseJsonc(deployed).vars as { BBS_BUILD_ID?: string }).BBS_BUILD_ID);
-      const r = (script.health ?? ((c) => ({ status: 200, body: marker(c.build) })))({ build, polls: fetches.length });
+      const r = (script.health ?? ((c) => ({ status: 200, body: marker(c.build) })))({ build: deployedBuild(), polls: fetches.length });
       return { status: r.status, text: async () => r.body };
     },
     fs: {
@@ -107,8 +112,11 @@ function world(script: Script = {}): World {
     gitCommit: async () => ("commit" in script ? script.commit : COMMIT),
     resolveCommand: (name) => (name === "bbs" ? bbsPath : undefined),
     async whoami() {
+      whoamiPolls += 1;
       const r = (script.whoami ?? (() => ({ code: 0, value: { handle: "admin", kind: "human", admin: true } })))(files.get(CLI_CONFIG));
-      return r;
+      if (r.value === undefined || "server" in r.value) return r;
+      const build = (script.boardBuild ?? ((c) => c.build))({ build: deployedBuild(), polls: whoamiPolls });
+      return { ...r, value: { ...r.value, server: build === undefined ? {} : { build } } };
     },
   };
   return { deps, calls, logs, writes, files, fetches, clock, sleeps };
@@ -542,6 +550,35 @@ describe("setup: health checks", () => {
     expect(w.logs.join("\n")).toMatch(/did not answer correctly within 120 s/);
     expect(w.clock.t - 1000).toBeGreaterThanOrEqual(120_000);
     expect(w.clock.t - 1000).toBeLessThan(130_000);
+  });
+
+  it("reports the board's own build when it matches at once (issue #28)", async () => {
+    const w = world();
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.summary).toMatchObject({ board_build: "new" });
+    expect(w.logs.join("\n")).toMatch(/Board: the board itself reports build [0-9a-f]{16}\./);
+  });
+
+  it("waits while the board itself still reports the previous build, then says when it switched", async () => {
+    const w = world({ boardBuild: (c) => (c.polls <= 3 ? "oldbuild" : c.build) });
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.summary).toMatchObject({ board_build: "new" });
+    const text = w.logs.join("\n");
+    expect(text).toMatch(/the board itself still reports build oldbuild\. Waiting/);
+    expect(text).toMatch(/Board: the board itself reports build [0-9a-f]{16} after \d+ s\./);
+  });
+
+  it("warns plainly, without failing, when the board has not switched within the bound", async () => {
+    const w = world({ boardBuild: () => "oldbuild" });
+    const start = w.clock.t;
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.summary).toMatchObject({ board_build: "previous" });
+    expect(w.logs.join("\n")).toMatch(/Warning: after 330 s the board itself still reports build oldbuild, not [0-9a-f]{16}/);
+    expect(w.clock.t - start).toBeGreaterThanOrEqual(330_000);
+    expect(w.clock.t - start).toBeLessThan(340_000);
   });
 
   it("fails when whoami does not report the handle as human admin", async () => {
