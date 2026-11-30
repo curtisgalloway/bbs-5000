@@ -34,6 +34,12 @@ const WHOAMI_BUDGET_MS = 30_000;
  * a little more than that (issue #28).
  */
 const BOARD_BUILD_BUDGET_MS = 330_000;
+/**
+ * How often that wait asks. Not often: a deferred update is taken when the
+ * board hibernates, and a call every few seconds would keep it awake until
+ * the update is forced, which closes the adapter sockets (review of #28).
+ */
+const BOARD_BUILD_EVERY_MS = 30_000;
 
 export interface RunResult {
   code: number;
@@ -559,13 +565,14 @@ async function waitForHealth(api: string, buildId: string, deps: Deps): Promise<
  * done, and the board switches on its own; a board that has not switched in
  * time gets a plain warning. Returns what the summary should say.
  */
-async function waitForBoardBuild(opts: Options, deps: Deps, buildId: string): Promise<"new" | "previous"> {
+async function waitForBoardBuild(opts: Options, deps: Deps, buildId: string): Promise<"new" | "previous" | "unknown"> {
   const start = deps.now();
   let told = false;
   let last = "no answer";
   for (;;) {
     const r = await deps.whoami(opts.cliConfigPath);
     const build = r.code === 0 ? r.value?.server?.build : undefined;
+    const sawOld = typeof build === "string";
     if (build === buildId) {
       deps.log(`Board: the board itself reports build ${buildId}${told ? ` after ${Math.round((deps.now() - start) / 1000)} s` : ""}.`);
       return "new";
@@ -575,7 +582,7 @@ async function waitForBoardBuild(opts: Options, deps: Deps, buildId: string): Pr
       told = true;
       deps.log(
         `Board: the Worker runs build ${buildId}, but the board itself still reports ${last}. ` +
-          `Waiting for it to pick up the new code (Cloudflare lets an active board keep the previous code for up to 5 minutes).`,
+          `Waiting for it to pick up the new code (Cloudflare lets an active board keep the previous code for up to 5 minutes); checking every ${BOARD_BUILD_EVERY_MS / 1000} s.`,
       );
     }
     if (deps.now() - start >= BOARD_BUILD_BUDGET_MS) {
@@ -584,9 +591,9 @@ async function waitForBoardBuild(opts: Options, deps: Deps, buildId: string): Pr
           "The Worker is deployed and the board should switch on its own; until it does, the two run different versions. " +
           "Run `bbs whoami` and look at server.build to check.",
       );
-      return "previous";
+      return sawOld ? "previous" : "unknown";
     }
-    await deps.sleep(HEALTH_EVERY_MS);
+    await deps.sleep(BOARD_BUILD_EVERY_MS);
   }
 }
 

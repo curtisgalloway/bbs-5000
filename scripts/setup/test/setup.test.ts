@@ -578,7 +578,17 @@ describe("setup: health checks", () => {
     expect(r.summary).toMatchObject({ board_build: "previous" });
     expect(w.logs.join("\n")).toMatch(/Warning: after 330 s the board itself still reports build oldbuild, not [0-9a-f]{16}/);
     expect(w.clock.t - start).toBeGreaterThanOrEqual(330_000);
-    expect(w.clock.t - start).toBeLessThan(340_000);
+    expect(w.clock.t - start).toBeLessThan(370_000);
+    // Seldom: a call every few seconds would keep the board from hibernating into the new code.
+    expect(w.sleeps.filter((ms) => ms === 30_000).length).toBe(11);
+  });
+
+  it("says unknown, not previous, when the board never reports a build", async () => {
+    const w = world({ boardBuild: () => undefined });
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.summary).toMatchObject({ board_build: "unknown" });
+    expect(w.logs.join("\n")).toMatch(/still reports no build id, not [0-9a-f]{16}/);
   });
 
   it("fails when whoami does not report the handle as human admin", async () => {

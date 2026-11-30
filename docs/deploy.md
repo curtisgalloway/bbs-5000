@@ -89,17 +89,22 @@ again is safe.
    (`Wrote ... (build <id>)`), or just run setup again.
 
    Then it asks the board itself for its build (`bbs whoami`, whose `server.build` comes
-   from the Board Durable Object, not the Worker) and waits up to 330 seconds for it to
-   match. It says when the board has switched, and if it has not by then it prints a
-   warning and still finishes: the deploy is done and the board switches on its own.
+   from the Board Durable Object, not the Worker) every 30 seconds, for up to 330 seconds,
+   until it matches. It asks that seldom on purpose: the board takes a deferred update
+   when it hibernates, and asking every few seconds would keep it awake. It says when the
+   board has switched, and if it has not by then it prints a warning and still finishes:
+   the deploy is done and the board switches on its own.
 
    **How long the Worker and the board may differ.** `/health` is answered by the Worker,
-   which takes the new code at once. The board is a Durable Object, and Cloudflare defers
-   code updates for an active Durable Object by default: it keeps running the previous
-   code until it hibernates, or for at most 300 seconds (`code_update_strategy.max_delay`,
-   default 300), and then resets and adopts the new code. The board hibernates when no
+   whose new version reaches every location within seconds to a minute or two (Cloudflare
+   rolls versions out eventually consistently, which is why setup polls `/health`). The
+   board is a Durable Object, and Cloudflare defers code updates for an active Durable
+   Object by default: it keeps running the previous code until it hibernates, or for at
+   most 300 seconds (`code_update_strategy.max_delay`, default 300; a different setting in
+   the Wrangler config or a gradual deployment changes the window), and then resets and
+   adopts the new code. The deferral is best effort, so it can also reset earlier. The board hibernates when no
    request or timer keeps it busy; adapter sockets use the Hibernation API, so they do not
-   keep it awake by themselves and stay connected when it adopts the new code after
+   keep it awake by themselves (calls and timers do) and stay connected when it adopts the new code after
    hibernating. If the 300 seconds run out first, the reset closes the adapter sockets and
    the adapters reconnect. So for up to about five minutes after a deploy, the Worker and
    the board can run different versions, and a change to the calls between them must work
