@@ -52,6 +52,8 @@ export const socketOpen: ActionDef = {
   name: "socket_open",
   kind: "change",
   renewsLeases: () => false,
+  // Comes under the token's handle whatever session the socket serves (issue #27); `hello` names the session.
+  isActivity: () => false,
   run(tx) {
     requireAgent(tx);
     return { value: {}, audit: { targetType: "user", targetId: tx.actor.handle } };
@@ -288,6 +290,8 @@ export const socketClose: ActionDef = {
   name: "socket_close",
   kind: "change",
   renewsLeases: () => false,
+  // Comes under the token's handle whatever session the socket serves (issue #27); `hello` names the session.
+  isActivity: () => false,
   run(tx, input) {
     requireAgent(tx);
     const p = asParams(input);

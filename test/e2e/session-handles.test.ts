@@ -9,7 +9,7 @@
 // and closes only its own earlier socket; and two real adapter processes with
 // different Claude Code session ids do the same through their channels.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -180,6 +180,7 @@ describe("two real adapter processes on one token", () => {
     events: { at: number; content: string }[];
     session: string;
     handle: string;
+    log: string;
   }
 
   async function start(token: string, name: string, claudeSession: string): Promise<Adapter> {
@@ -208,7 +209,7 @@ describe("two real adapter processes on one token", () => {
     clients.push(client);
     // Who the adapter acts as, through its own tools: the session it joined with and the handle it names.
     const me = (await client.callTool({ name: "bbs_whoami", arguments: {} })).structuredContent as Record<string, unknown>;
-    return { client, events, session: String(me.session), handle: String(me.handle) };
+    return { client, events, session: String(me.session), handle: String(me.handle), log: join(dir, "adapter.jsonl") };
   }
 
   it("each joins with its own Claude Code session id, acts as its own handle, and only the mentioned one is woken", async () => {
@@ -267,5 +268,41 @@ describe("two real adapter processes on one token", () => {
     // A new adapter for the same conversation gets the same handle and attaches again.
     const again = await start(p, "wp2", "claude-session-close");
     expect(again.handle).toBe(one.handle);
+  });
+  it("a person retiring the handle closes its idle adapter's socket with 4001, and the adapter's next call rejoins as it (issue #26)", async () => {
+    const p = await addUser("xp");
+    const a = await addUser("xa");
+    await call(a, "bbs_join", {});
+    const one = await start(p, "xp1", "claude-session-retire");
+    const sessionsOf = async (): Promise<any[]> => {
+      const board = await call(a, "bbs_who", { include_retired: true });
+      return board.users.find((u: any) => u.handle === one.handle)?.sessions ?? [];
+    };
+    let sessions: any[] = [];
+    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "adapter"; await sleep(250)) sessions = await sessionsOf();
+    expect(sessions.map((s) => s.wake)).toEqual(["adapter"]);
+    const closes = (): any[] =>
+      existsSync(one.log)
+        ? readFileSync(one.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.ev === "closed")
+        : [];
+    // Only the board's own close for a retirement counts (the adapter's start-up join may close an earlier socket of its own).
+    const byRetire = (): any[] => closes().filter((e) => /session ended by the board/.test(String(e.reason)));
+    expect(byRetire()).toEqual([]);
+
+    // The adapter is idle and sends nothing: only the board can tell it.
+    const retired = await api(server.url, human, "bbs_admin_session_handle_retire", { handle: one.handle }, asCli);
+    expect(retired.status, JSON.stringify(retired.body)).toBe(200);
+    for (const until = Date.now() + 10_000; Date.now() < until && byRetire().length === 0; await sleep(100));
+    expect(byRetire()).toMatchObject([{ code: 4001 }]);
+
+    // Its model's next call joins again with the same conversation id, which brings the handle back.
+    const me = (await one.client.callTool({ name: "bbs_whoami", arguments: {} })).structuredContent as Record<string, unknown>;
+    expect(me.handle).toBe(one.handle);
+    expect(me.session).not.toBe(one.session);
+    sessions = [];
+    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "adapter"; await sleep(250)) sessions = await sessionsOf();
+    expect(sessions.map((s) => s.wake)).toEqual(["adapter"]);
+    const board = await call(a, "bbs_who", {});
+    expect(board.users.find((u: any) => u.handle === one.handle)?.status).not.toBe("retired");
   });
 });
