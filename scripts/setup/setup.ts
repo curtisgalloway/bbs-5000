@@ -91,6 +91,12 @@ export interface Options {
   requireApproval?: boolean;
   /** Let a passkey that syncs between devices approve too (`BBS_APPROVER_ALLOW_SYNCED`); needs `requireApproval`. */
   approverAllowSynced?: boolean;
+  /**
+   * Leave the admin credential alone and do not check it: for a deploy from a
+   * machine that holds no token. Never reads or writes the CLI config or calls
+   * `bbs whoami`; refused with `rotateAdminToken`.
+   */
+  keepAdmin?: boolean;
   repoRoot: string;
   /** Where the `bbs` CLI keeps its config. */
   cliConfigPath: string;
@@ -242,10 +248,15 @@ function dryRun(opts: Options, deps: Deps): Outcome {
   log("  Admin rules: a board with no BBS_HUMAN_TOKEN_SHA256 secret is a fresh install (token made, secrets set).");
   log("  A board that has one is left alone: with a saved token for its API URL, `bbs whoami` must show the same handle");
   log("  (secrets are then not set); with no saved token setup stops. --rotate-admin-token replaces the admin on purpose.");
+  if (opts.keepAdmin) {
+    log("  --keep-admin: on a board that has the secret, the admin is left as it is and not checked: the bbs config is never");
+    log("  read or written, `bbs whoami` is never run, no secrets are set, and --handle is not compared with the board's admin.");
+    log("  On a board without the secret setup stops after the deploy: the first deploy runs without --keep-admin.");
+  }
   log("  The hostnames of an earlier generated config are kept unless --change-hosts is given.");
   log("  After the deploy, setup waits for /health to report the build id it wrote (BBS_BUILD_ID), so it");
   log("  knows the new version is the one answering. Then it waits (up to 330 s, a warning if not) for `bbs whoami` to");
-  log("  show the board itself running that build too.");
+  log("  show the board itself running that build too (skipped with --keep-admin: this machine holds no token).");
   log("");
   log("Files it would write:");
   log(`  ${DEPLOY_CONFIG}:`);
@@ -270,6 +281,9 @@ export async function runSetup(opts: Options, deps: Deps): Promise<Outcome> {
     if (he) throw new StepError(EXIT.usage, he);
     if (opts.approverAllowSynced && !opts.requireApproval) {
       throw new StepError(EXIT.usage, "--approver-allow-synced only means something with --require-approval");
+    }
+    if (opts.keepAdmin && opts.rotateAdminToken) {
+      throw new StepError(EXIT.usage, "--keep-admin leaves the admin credential alone and --rotate-admin-token replaces it; give one");
     }
     if (opts.requireApproval && opts.rotateAdminToken) {
       deps.log(
@@ -375,10 +389,19 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
     throw new StepError(EXIT.failed, `could not list the Worker's secrets (exit ${listed.code}): ${firstLine(listed.stderr || listed.stdout)}. ${DEPLOYED_ADMIN_UNCHANGED}`);
   }
   const hasAdmin = names.includes("BBS_HUMAN_TOKEN_SHA256");
-  const saved = savedToken(opts, deps, hosts.api);
+  const saved = opts.keepAdmin ? undefined : savedToken(opts, deps, hosts.api);
   let verified = false;
   let token: string | undefined;
-  if (opts.rotateAdminToken) {
+  if (opts.keepAdmin) {
+    if (!hasAdmin) {
+      throw new StepError(
+        EXIT.precondition,
+        `this board has no admin yet, so --keep-admin has nothing to keep. Run the first deploy without --keep-admin, from the machine that will hold the admin token. ${DEPLOYED_ADMIN_UNCHANGED}`,
+      );
+    }
+    log("Admin credential: left as it is (--keep-admin); not checked from this machine.");
+    summary.token = "kept (not checked)";
+  } else if (opts.rotateAdminToken) {
     token = makeToken(opts, deps, hosts.api);
     summary.token = "rotated";
   } else if (!hasAdmin) {
@@ -426,19 +449,28 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
   // g. Health, then whoami.
   await waitForHealth(hosts.api, buildId, deps);
   log(`Health check: ${hosts.api}/health answered with build ${buildId}; the new version is answering.`);
-  if (!verified) {
-    await checkWhoami(opts, deps);
-    log(`Signed in as ${opts.handle}: human, admin.`);
+  if (opts.keepAdmin) {
+    log("Board: its own build was not checked, because this machine holds no admin token. Run `bbs whoami` from a machine that does and look at server.build.");
+    summary.board_build = "not checked";
+  } else {
+    if (!verified) {
+      await checkWhoami(opts, deps);
+      log(`Signed in as ${opts.handle}: human, admin.`);
+    }
+    summary.board_build = await waitForBoardBuild(opts, deps, buildId);
   }
-  summary.board_build = await waitForBoardBuild(opts, deps, buildId);
 
   // h. The bbs command, then the next step.
   const bbsCmd = await bbsOnPath(opts, deps, summary);
 
   log("");
-  log("Done. Next:");
-  log(`  1. Open ${hosts.web} in a browser; it shows a sign-in code.`);
-  log(`  2. Run \`${bbsCmd} web-login <code>\` to approve it.`);
+  if (opts.keepAdmin) {
+    log(`Done. Open ${hosts.web} in a browser for a sign-in code, and approve web sign-ins from the machine that holds the admin token.`);
+  } else {
+    log("Done. Next:");
+    log(`  1. Open ${hosts.web} in a browser; it shows a sign-in code.`);
+    log(`  2. Run \`${bbsCmd} web-login <code>\` to approve it.`);
+  }
   if (bbsCmd !== "bbs") {
     log(`To get \`bbs\` on your PATH, run this once from the repository root: ${LINK_COMMAND}`);
     log("  From then on, `bbs web-login <code>` works from any directory.");

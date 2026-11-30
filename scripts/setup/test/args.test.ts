@@ -35,6 +35,20 @@ describe("argument parsing", () => {
     expect(parseArgs(["--approver-allow-synced"])).toMatch(/only means something with --require-approval/);
   });
 
+  it("reads --keep-admin, and refuses it with --rotate-admin-token", () => {
+    expect(parseArgs(["--keep-admin"])).toEqual({
+      handle: "admin",
+      dryRun: false,
+      rotateAdminToken: false,
+      changeHosts: false,
+      linkCli: false,
+      json: false,
+      keepAdmin: true,
+    });
+    expect(parseArgs(["--keep-admin", "--rotate-admin-token"])).toMatch(/--keep-admin .*--rotate-admin-token/);
+    expect(parseArgs(["--rotate-admin-token", "--keep-admin"])).toMatch(/give one/);
+  });
+
   it("returns a message for an unknown flag or a missing value", () => {
     expect(parseArgs(["--nope"])).toMatch(/unknown argument/);
     expect(parseArgs(["--domain"])).toMatch(/needs a value/);
