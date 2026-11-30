@@ -985,10 +985,15 @@ describe("admin: retire a session handle now (review, high)", () => {
     expect(r.value).toMatchObject({ handle: one.handle, sessions_ended: 1, stale_tasks: [task] });
     expect(r.notifications.filter((n): n is TaskNotification => n.type === "task").map((n) => [n.reason, n.recipient])).toEqual([["assignee_retired", "boss"]]);
     expect(f.sql.one("SELECT COUNT(*) AS n FROM audit WHERE action = 'admin_session_handle_retire' AND actor = ?", ADMIN)).toEqual({ n: 1 });
+    // Issue #26: the Board DO is told to close the handle's ended sessions' sockets (4001), and only those.
+    expect(r.notifications.filter((n) => n.type === "disconnect")).toEqual([{ type: "disconnect", handle: one.handle, reason: "session_ended" }]);
+    expect(f.board.takeDisconnects()).toEqual([{ handle: one.handle, reason: "session_ended" }]);
     joinHs(f, "p", "hs-two");
     // The retired handle's own session is refused with the shared marker, and a join brings it back when there is room.
     const refused = fails(whoami(f, "p", one.session), "unauthorized", /was retired/);
     expect(refused.error.message).toContain("[session_ended]");
+    // A person retired it, so the refusal does not claim it sat idle for a long time (issue #26).
+    expect(refused.error.message).not.toMatch(/was retired after a long time/);
   });
 
   it("only a human admin may: an agent, a coordinator and a person without the flag are refused; no such tool on /mcp", () => {

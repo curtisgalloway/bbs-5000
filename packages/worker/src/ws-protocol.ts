@@ -119,10 +119,11 @@ export interface SocketAttachment {
    */
   tokenHash?: string;
   /**
-   * Set when the board closed the socket itself: for a credential (audited by
-   * `sockets_closed`) or for a missing hash (audited by the refusal).
+   * Set when the board closed the socket itself: for a credential or a session
+   * a person ended (audited by `sockets_closed`) or for a missing hash
+   * (audited by the refusal).
    */
-  closedBy?: "kicked" | "credential_revoked" | "no_hash";
+  closedBy?: "kicked" | "credential_revoked" | "session_ended" | "no_hash";
 }
 
 /** Close reasons are at most 123 bytes; keep them short and plain. */

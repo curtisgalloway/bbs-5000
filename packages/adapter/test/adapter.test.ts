@@ -597,7 +597,7 @@ describe("ClaudeRing (spec §4.4)", () => {
       await client.callTool({ name: "bbs_who", arguments: {} });
       return joins;
     };
-    expect(await run(`this session has ended: p-ab2c was retired after a long time with no session; join again ${SESSION_ENDED_MARKER}`)).toBe(1);
+    expect(await run(`this session has ended: p-ab2c was retired (by a person, or after a long time with no session); join again ${SESSION_ENDED_MARKER}`)).toBe(1);
     expect(await run(`reworded entirely ${SESSION_ENDED_MARKER}`)).toBe(1);
     expect(await run("this session has ended, said some other way")).toBe(0);
   });

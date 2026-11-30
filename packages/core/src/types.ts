@@ -123,11 +123,14 @@ export type NotificationWork =
  * Close the user's adapter sockets now (M4b, backlog B48): the user was
  * kicked or its credential was revoked or replaced, in this call. The Board
  * DO closes every socket tagged with the handle; `deliver` passes it over.
+ * `session_ended`: the handle's sessions were ended without a join that the
+ * Board DO would notice (a person retired a session handle, issue #26), so
+ * its sockets whose session ended close with 4001, as after a replacing join.
  */
 export interface DisconnectNotification {
   type: "disconnect";
   handle: string;
-  reason: "kicked" | "credential_revoked";
+  reason: "kicked" | "credential_revoked" | "session_ended";
 }
 
 /**

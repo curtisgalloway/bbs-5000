@@ -663,7 +663,7 @@ export class BoardDO extends DurableObject<Env> {
     // be refused.
     // A no-hash socket's close is still the user's own socket_close (its
     // session is detached there).
-    if (!att || att.closedBy === "kicked" || att.closedBy === "credential_revoked") return;
+    if (!att || att.closedBy === "kicked" || att.closedBy === "credential_revoked" || att.closedBy === "session_ended") return;
     const stillOpen =
       att.session !== null &&
       this.ctx.getWebSockets(att.handle).some((other) => {
@@ -723,7 +723,9 @@ export class BoardDO extends DurableObject<Env> {
   /**
    * Close the adapter sockets of every user a committed call kicked or whose
    * credential it revoked (M4b, B48), taken from `core` after the call: a
-   * `{"type":"kicked","reason"}` frame first for a kick, then close 4004.
+   * `{"type":"kicked","reason"}` frame first for a kick, then close 4004. A
+   * session handle a person retired (issue #26) has the sockets of its ended
+   * sessions closed with 4001, as after a replacing join.
    * Each closing of one or more sockets is audited (`sockets_closed`).
    */
   #closeRevokedSockets(requestId?: string): void {
@@ -731,13 +733,20 @@ export class BoardDO extends DurableObject<Env> {
       let closed = 0;
       // Test only: a kick leaves the sockets open (see parseSocketFaults).
       if (d.reason === "kicked" && this.#faults.keepKicked) continue;
+      const code = d.reason === "session_ended" ? CLOSE.sessionEnded : CLOSE.credentialRevoked;
       for (const ws of this.#socketsOf(d.handle)) {
         const att = ws.deserializeAttachment() as SocketAttachment | null;
         if (!att || att.closedBy) continue;
-        if (this.#closeForCredential(ws, att, d.reason)) closed += 1;
+        if (d.reason === "session_ended") {
+          // Only the sockets whose session ended (a person retired a session handle, issue #26).
+          if (att.session === null || this.#board.sessionLive(att.session)) continue;
+          if (this.#closeSocket(ws, att, "session_ended", code, "session ended by the board; join again")) closed += 1;
+        } else if (this.#closeForCredential(ws, att, d.reason)) {
+          closed += 1;
+        }
       }
-      // No open socket, nothing closed: the kick or revocation's own row says enough.
-      if (closed > 0) this.#board.socketsClosed(d.handle, d.reason, closed, CLOSE.credentialRevoked, requestId);
+      // No open socket, nothing closed: the kick, revocation or retirement's own row says enough.
+      if (closed > 0) this.#board.socketsClosed(d.handle, d.reason, closed, code, requestId);
     }
   }
 

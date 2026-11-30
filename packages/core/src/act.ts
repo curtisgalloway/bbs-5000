@@ -2191,7 +2191,10 @@ export class Board implements AuditExporter, ColdExporter {
       // its follow-ups (a kick after a refused Lobby post) ran committed.
       for (const n of result.notifications) {
         if (n.type !== "disconnect") continue;
-        if (this.#disconnects.get(n.handle) !== "kicked") this.#disconnects.set(n.handle, n.reason);
+        // A kick wins over a revocation, and both over a session ending (all close the sockets).
+        if (DISCONNECT_RANK[n.reason] > DISCONNECT_RANK[this.#disconnects.get(n.handle) ?? "none"]) {
+          this.#disconnects.set(n.handle, n.reason);
+        }
       }
     }
     return result;
@@ -2318,7 +2321,7 @@ export class Board implements AuditExporter, ColdExporter {
     if (actor.status === "retired") {
       throw new BbsError(
         "unauthorized",
-        `this session has ended: ${actor.handle} was retired after a long time with no session; join again with its harness_session to bring it back ${SESSION_ENDED_MARKER}`,
+        `this session has ended: ${actor.handle} was retired (by a person, or after a long time with no session); join again with its harness_session to bring it back ${SESSION_ENDED_MARKER}`,
         "denied",
       );
     }
@@ -2407,6 +2410,14 @@ export class Board implements AuditExporter, ColdExporter {
     return row.seq;
   }
 }
+
+/** Which close wins when one call asks for several for the same user. */
+const DISCONNECT_RANK: Record<DisconnectNotification["reason"] | "none", number> = {
+  none: 0,
+  session_ended: 1,
+  credential_revoked: 2,
+  kicked: 3,
+};
 
 /**
  * Whether a call counts as the user's activity: it updates `last_seen` and

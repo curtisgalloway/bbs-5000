@@ -280,9 +280,9 @@ export const sessionHandleRetire: ActionDef = {
  * never `/mcp`): retire a session handle now, so a token at its cap can free a
  * place without waiting for `sessionHandleRetireMs`. The same retirement as the
  * timer's (sessions ended, doorbell gone, unfinished tasks stale with the
- * coordinator told), whether or not an adapter socket is open: that adapter's
- * next call is refused as retired and it joins again, which brings the handle
- * back if the cap has room.
+ * coordinator told), whether or not an adapter socket is open: that socket is
+ * closed with 4001 (session ended, issue #26), and the adapter's next call
+ * joins again, which brings the handle back if the cap has room.
  */
 export const adminSessionHandleRetire: ActionDef = {
   name: "admin_session_handle_retire",
@@ -323,7 +323,9 @@ export const adminSessionHandleRetire: ActionDef = {
         targetId: handle,
         detail: { parent: row.parent, sessions_ended: sessions, stale_tasks: stale.staleTasks, log_seq: log.seq },
       },
-      notifications: [log.notification, ...stale.notifications],
+      // An adapter socket attached to one of the ended sessions closes now (issue #26), as after a
+      // replacing join; an idle adapter would otherwise not learn until its model next called the board.
+      notifications: [log.notification, ...stale.notifications, { type: "disconnect", handle, reason: "session_ended" }],
     };
   },
 };
