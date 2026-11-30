@@ -1,0 +1,15 @@
+{
+  "name": "@bbs-5000/claude-receiver",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Starts a Claude Managed Agents session when the board signs a cloud start request for a coordinator handle.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.14.0",
+    "@bbs-5000/core": "0.0.0"
+  }
+}
