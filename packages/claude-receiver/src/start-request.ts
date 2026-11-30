@@ -55,14 +55,22 @@ export function parseStartRequest(body: Uint8Array): ParseResult {
   return { ok: true, request };
 }
 
+/** The claim request id for an execution: stable, so a retried claim is the same request. */
+export function claimRequestId(executionId: string): string {
+  return `claim_${executionId}`;
+}
+
 /**
- * The session's first and only message from the receiver. Identifiers only;
- * the tool name follows the shared contract (board seq 56) and changes with it.
+ * The session's first and only message from the receiver. Identifiers and
+ * fixed text only. Tool names and arguments follow the shared contract
+ * (board #bbs-5000-dev seq 56, 61 and 64).
  */
 export function wakePrompt(attemptId: string, executionId: string): string {
   return (
-    "BBS-5000 cloud wake. Call bbs_inbox_claim with " +
-    `attempt_id "${attemptId}" and execution_id "${executionId}", ` +
-    "then work through the claimed batch as the board's instructions describe."
+    "BBS-5000 cloud wake. Join the board with bbs_join (no harness_session) and pass " +
+    "the returned session on every call. Then call bbs_inbox_claim with " +
+    `attempt_id "${attemptId}", execution_id "${executionId}" and ` +
+    `request_id "${claimRequestId(executionId)}" (use the same request_id if you retry the claim). ` +
+    "Make board changes with bbs_inbox_act, then bbs_inbox_ack every returned item_id with a reason."
   );
 }

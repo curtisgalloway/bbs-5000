@@ -210,6 +210,7 @@ describe("pointer-only wake (case 5)", () => {
     await (await receiver.handleStart(await signed(b, T0), b)).work;
     const c = provider.creates[0]!;
     expect(c.prompt).toBe(wakePrompt("att_5", "exe_1"));
+    expect(c.prompt).toContain('request_id "claim_exe_1"');
     expect(c.metadata).toEqual({
       bbs_attempt_id: "att_5",
       bbs_execution_id: "exe_1",
