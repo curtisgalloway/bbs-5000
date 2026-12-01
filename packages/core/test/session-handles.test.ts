@@ -914,6 +914,22 @@ describe("bbs_who and bbs_whoami", () => {
     expect(byTopic.value.users.find((u) => u.handle === one.handle)).toMatchObject({ parent: "p" });
   });
 
+  it("who lists how many live session handles a parent holds, leaving out retired ones (issue #27)", () => {
+    const f = world();
+    const one = joinHs(f, "p", "hs-one");
+    joinHs(f, "p", "hs-two");
+    const count = (): unknown =>
+      ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", {})).value.users.find((u) => u.handle === "p")?.session_handles;
+    expect(count()).toBe(2);
+    // The parent has no session of its own: its session state is its own, not its handles'.
+    expect(ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", {})).value.users.find((u) => u.handle === "p")).toMatchObject({ session: "offline" });
+    ok(f.board.act(f.ctx(ADMIN, "cli"), "admin_session_handle_retire", { handle: one.handle }));
+    expect(count()).toBe(1);
+    // Others carry no count.
+    const users = ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", {})).value.users;
+    for (const u of users.filter((x) => x.handle !== "p")) expect(u).not.toHaveProperty("session_handles");
+  });
+
   it("whoami for a session handle shows its own handle and its parent", () => {
     const f = world();
     const one = joinHs(f, "p", "hs-one");
