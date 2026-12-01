@@ -510,6 +510,8 @@ Terms. A **passkey** is a WebAuthn credential: a key pair the person's device (o
 
 The web view shows a "Sign in with a passkey" button next to the pairing code when the browser has `PublicKeyCredential`, and a Passkeys tab for a signed-in person: the list (label, added, last used, and in words "synced between devices" or "device-bound"), an "Add a passkey" form with a label (shown only in a pairing session; otherwise a one-line note says to sign in with a pairing code first), and a remove button with an in-page confirmation; the last passkey shows the CLI command instead of a button. The page keeps nothing in web storage and sends neither the relying party id nor the origin.
 
+Curtis (public GitHub issue #16, implemented 2026-11-30) requested **Add a security key** in the same form. That action asks the board for cross-platform registration options with the WebAuthn security-key hint. If the submitted credential can sync, the page says so and offers the existing removal flow. The authenticator's backup-eligible flag still determines whether the board treats it as device-bound.
+
 Audit rows, none with a secret: `passkey_register_start` (the person), `passkey_register` (the person; the passkey's public id, label, algorithm, `synced`), `passkey_signin_start` (actor `anonymous`), `passkey_signin` (the person, `via = web`, with the session id and the passkey's public id), `passkey_remove`, and the failed sign-in guards' rows. Never the challenge, the credential id, a key, a signature, or the cookie.
 
 ### Approving with a passkey (issue #54)

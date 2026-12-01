@@ -856,11 +856,10 @@ export class Board implements AuditExporter, ColdExporter {
    * options. `ctx` is the session's person, from the cookie; a session made by
    * a passkey is refused. Audited as the person.
    */
-  passkeyRegisterStart(ctx: CallContext, info: { rpId: string; origin: string; source?: string | undefined }): ActResult {
+  passkeyRegisterStart(ctx: CallContext, info: { rpId: string; origin: string; source?: string | undefined; authenticator?: unknown }): ActResult {
     const source = (info.source ?? "unknown").slice(0, MAX_SOURCE_LENGTH);
-    return this.#run(ctx, "passkey_register_start", passkeyRegisterStart, { rp_id: info.rpId, origin: info.origin, source }, () => this.#loadActor(ctx), {
-      userCall: true,
-    });
+    const input = { rp_id: info.rpId, origin: info.origin, source, authenticator: info.authenticator };
+    return this.#run(ctx, "passkey_register_start", passkeyRegisterStart, input, () => this.#loadActor(ctx), { userCall: true });
   }
 
   /**

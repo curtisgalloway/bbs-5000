@@ -191,6 +191,10 @@ export const passkeyRegisterStart: ActionDef = {
     const origin = reqString(p, "origin", 300);
     const source = reqString(p, "source", 64);
     const session = requirePairingSession(tx);
+    const authenticator = p.authenticator === undefined ? "any" : p.authenticator;
+    if (authenticator !== "any" && authenticator !== "security-key") {
+      throw new BbsError("bad_request", "authenticator must be one of: any, security-key");
+    }
     if (passkeyCount(tx) >= tx.config.passkeysPerUser) {
       throw denied(`you already have ${tx.config.passkeysPerUser} passkeys; remove one first`);
     }
@@ -244,7 +248,13 @@ export const passkeyRegisterStart: ActionDef = {
           id: c.credential_id,
           ...(c.transports !== null ? { transports: JSON.parse(c.transports) as string[] } : {}),
         })),
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+        authenticatorSelection: {
+          residentKey: "required",
+          requireResidentKey: true,
+          userVerification: "required",
+          ...(authenticator === "security-key" ? { authenticatorAttachment: "cross-platform" } : {}),
+        },
+        ...(authenticator === "security-key" ? { hints: ["security-key"] } : {}),
         attestation: "none",
       },
       // Never the challenge.

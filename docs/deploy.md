@@ -324,9 +324,11 @@ passkey that can approve. (The `admin_*` commands are not gated.) The design is 
   removes every passkey, so it needs the same steps (setup warns when you combine it with
   `--require-approval`).
 - **The order to turn it on:** (1) deploy as usual, with approval off; (2) sign in to the
-  web view with `bbs web-login`, and add a passkey on the device that should approve (the
-  Passkeys tab; check `bbs passkeys` shows `synced: false` and `can_approve: true`); (3) run
-  setup again with `--require-approval`. Registering a passkey needs a web session made by a
+  web view with `bbs web-login`. In the Passkeys tab, choose **Add a security key** and use
+  your hardware security key. Dismiss any password manager prompt. Check that the new entry
+  says **can approve** and is device-bound (`bbs passkeys` shows `synced: false` and
+  `can_approve: true`); (3) run setup again with `--require-approval`. Registering a
+  passkey needs a web session made by a
   pairing code, and approving a pairing is itself gated once approval is on, so step 2 must
   come first.
 - **What it looks like:** `bbs web-login <code>` prints a six-character match code and a link,

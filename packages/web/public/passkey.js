@@ -42,9 +42,11 @@ export async function signInWithPasskey() {
  * made by a pairing code; the board refuses otherwise. Throws like
  * `signInWithPasskey`.
  * @param {string} label
+ * @param {"any" | "security-key"} authenticator
+ * @returns {Promise<{ id: string, synced: boolean }>}
  */
-export async function registerPasskey(label) {
-  const o = await post("/api/web/passkey/register/start", {});
+export async function registerPasskey(label, authenticator) {
+  const o = await post("/api/web/passkey/register/start", { authenticator });
   const credential = /** @type {PublicKeyCredential | null} */ (
     await navigator.credentials.create({
       publicKey: {
@@ -60,14 +62,15 @@ export async function registerPasskey(label) {
             ...(c.transports ? { transports: c.transports } : {}),
           }),
         ),
-        authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
-        attestation: "none",
+        authenticatorSelection: o.authenticatorSelection,
+        ...(o.hints ? { hints: o.hints } : {}),
+        attestation: o.attestation,
       },
     })
   );
   if (!credential) throw new Error("no passkey was made");
   const response = /** @type {AuthenticatorAttestationResponse} */ (credential.response);
-  await post("/api/web/passkey/register/finish", {
+  return post("/api/web/passkey/register/finish", {
     label,
     credential: {
       id: credential.id,
