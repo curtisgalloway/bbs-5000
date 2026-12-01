@@ -83,7 +83,8 @@ describe("MCP Events signed local delivery", () => {
     const foreignJoin = await tool(server, foreign.token, "bbs_join", {});
     expect(foreignJoin.isError).toBeFalsy();
     expect(await mcp(server, foreign.token, "events/subscribe", subscription)).toHaveProperty("error");
-    const otherChat = await tool(server, connector.token, "bbs_join", { role: "same grant, different chat" });
+    expect((await tool(server, connector.token, "bbs_join", { role: "same grant, different chat" })).isError).toBe(true);
+    const otherChat = await tool(server, connector.token, "bbs_join", {});
     expect(otherChat.isError).toBeFalsy();
     expect(await mcp(server, connector.token, "events/subscribe", {
       ...subscription, arguments: { session: otherChat.structuredContent.session },
