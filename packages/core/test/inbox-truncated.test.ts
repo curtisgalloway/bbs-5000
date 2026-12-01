@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Issue #104: a truncated `bbs_inbox` read must not leave the unread rest
+ * Issues #104 and #25: a truncated `bbs_inbox` read must not leave the unread rest
  * without a ring. It leaves a pending doorbell with a short timer
  * (`inboxTruncatedRingMs`) when wake items remain; a rest of digest items is
  * not rung early; a read that returns everything clears the bell.
@@ -27,14 +27,15 @@ function ringsOf(rs: ActResult | ActResult[]): RingNotification[] {
 }
 
 interface Page {
-  wake: { body: string }[];
+  wake: { seq: number }[];
   digest: unknown[];
   truncated: boolean;
+  more_topics?: boolean;
 }
 
 /** a posts, b reads; b is attached and idle. `level` is b's level in #t. */
-function world(level: "wake" | "digest") {
-  const f = makeBoard({ config: { inboxDefaultLimit: 3 } });
+function world(level: "wake" | "digest", maxSubscriptionsPerUser = DEFAULT_CONFIG.maxSubscriptionsPerUser) {
+  const f = makeBoard({ config: { inboxDefaultLimit: 3, maxSubscriptionsPerUser } });
   f.addUser("a");
   f.addUser("b");
   ok(f.board.act(f.ctx("a"), "join", {}));
@@ -69,7 +70,55 @@ function world(level: "wake" | "digest") {
   };
 }
 
-describe("a truncated inbox read rings again for the rest (issue #104)", () => {
+/** Simulate an older account whose subscriptions exceed today's cap of two. */
+function overCapWorld(level: "wake" | "digest") {
+  const w = world("wake", 2);
+  w.sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('z', 'a', 0)");
+  // All three marks are current. With ties broken by topic, Lobby and t precede z.
+  w.sql.exec(
+    `INSERT INTO subscriptions (handle, topic, level, last_read_seq)
+     SELECT 'b', 'z', ?, MAX(seq) FROM messages`,
+    level,
+  );
+  return w;
+}
+
+describe("a truncated inbox read rings again for the rest (issues #104 and #25)", () => {
+  it.each([
+    { body: "plain outside-scan post", label: "plain post" },
+    { body: "@b wake-topic mention", label: "wake-topic mention" },
+  ])("re-arms for an unread $label outside the bounded subscription scan", ({ body }) => {
+    const w = overCapWorld("wake");
+    const post = ok(w.board.act<{ seq: number }>(w.ctx("a"), "post", { topic: "z", body })).value;
+    const first = w.inbox();
+    expect(first.wake).toEqual([]);
+    expect(first.more_topics).toBe(true);
+    expect(w.bell()).toBeDefined();
+    const rings = w.advance(REARM);
+    expect(rings).toHaveLength(1);
+    w.delivered(rings[0]!);
+    const second = w.inbox();
+    expect(second.wake.map((m) => m.seq)).toContain(post.seq);
+    expect(w.bell()).toBeUndefined();
+    expect(w.advance(REARM * 10)).toEqual([]);
+  });
+
+  it("keeps an empty over-cap account quiet", () => {
+    const w = overCapWorld("wake");
+    const page = w.inbox();
+    expect(page.wake).toEqual([]);
+    expect(page.truncated).toBe(true);
+    expect(page.more_topics).toBe(true);
+    expect(w.bell()).toBeUndefined();
+    expect(w.timers()).toBe(0);
+  });
+
+  it("keeps the independent digest mention wake path outside the subscription scan", () => {
+    const w = overCapWorld("digest");
+    const mention = ok(w.board.act<{ seq: number }>(w.ctx("a"), "post", { topic: "z", body: "@b independent mention" })).value;
+    expect(w.inbox().wake.map((m) => m.seq)).toContain(mention.seq);
+  });
+
   it("rings a second time after inboxTruncatedRingMs with no new event, and a drain ends clean", () => {
     const w = world("wake");
     w.post(7);

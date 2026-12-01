@@ -7,7 +7,7 @@ import { asParams, optBool, optInt, reqLabel, reqString } from "../params.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type ActionOutcome, type AuditTarget, type CallContext, type Tx } from "../types.ts";
 import { coldRestoreKey } from "./archive.ts";
-import { readInbox } from "./messages.ts";
+import { hasUnreadWakeSubscription, readInbox } from "./messages.ts";
 import { resolveHandle } from "./common.ts";
 export interface CloudSubscribeInput {
     ownerSessionId: string;
@@ -517,7 +517,7 @@ export const inboxAck: ActionDef = { name: "inbox_ack", kind: "change", run(tx, 
         tx.sql.exec("DELETE FROM doorbells WHERE handle=?", a.handle);
         tx.sql.exec("DELETE FROM timers WHERE kind='doorbell' AND ref=?", a.handle);
         const rest = readInbox(tx, {}, false).value;
-        const wakeRemains = rest.wake.length > 0 || rest.notices.some(n => n.wake === true) || !!tx.sql.one("SELECT 1 FROM subscriptions s JOIN messages m ON m.topic=s.topic WHERE s.handle=? AND s.level='wake' AND m.seq>s.last_read_seq AND m.author<>? LIMIT 1", a.handle, a.handle);
+        const wakeRemains = rest.wake.length > 0 || rest.notices.some(n => n.wake === true) || hasUnreadWakeSubscription(tx, a.handle);
         if (wakeRemains)
             rearmDoorbell(tx, a.handle, tx.config.inboxTruncatedRingMs);
         return { value: { batch_id: batchId, state: "acked" }, audit: audit(a.handle, { batch_id: batchId, items: ids.length }) };

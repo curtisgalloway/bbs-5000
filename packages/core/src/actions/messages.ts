@@ -235,7 +235,7 @@ export const read: ActionDef = {
  * returned, so the next call continues where this one stopped. Also
  * returns the caller's stored task and administrator notices (B23). Clears
  * the pending doorbell and its debounce timer; a truncated read with wake
- * items left rings again after `inboxTruncatedRingMs` (issue #104).
+ * items left rings again after `inboxTruncatedRingMs` (issues #104 and #25).
  */
 export const inbox: ActionDef = {
   name: "inbox",
@@ -244,6 +244,18 @@ export const inbox: ActionDef = {
     return readInbox(tx, input, true);
   },
 };
+
+/** Indexed existence check for unread, non-self wake posts across every subscription. */
+export function hasUnreadWakeSubscription(tx: Tx, handle: string): boolean {
+  return tx.sql.one(
+    `SELECT 1 FROM subscriptions s
+     JOIN messages m ON m.topic = s.topic
+     WHERE s.handle = ? AND s.level = 'wake' AND m.seq > s.last_read_seq AND m.author <> ?
+     LIMIT 1`,
+    handle,
+    handle,
+  ) !== undefined;
+}
 
 /** Shared pure selection for explicit acknowledgment; only legacy reads commit here. */
 export function readInbox(tx: Tx, input: unknown, commit: boolean) {
@@ -263,18 +275,17 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     // topic after its read mark, and in a topic the caller set `off` or never
     // subscribed to (an @mention always wakes, design §6; backlog B3).
     //
-    // Every read is bounded by the page (M2 independent review M4): one
+    // Wake candidate selection is bounded by the page (M2 independent review M4): one
     // query per `wake` topic, each an index range on messages (topic, seq)
     // with LIMIT page + 1, and one query for the mentions, a range on the
     // caller's message_mentions (handle, seq) with LIMIT page + 1. They are
     // merged here by seq. So at most (wake topics + 1) × (page + 1) rows are
-    // read, whatever the board's history; no query sorts messages in a
+    // returned by these queries, whatever the board's history; none sorts messages in a
     // temporary table. Subscriptions are capped (`maxSubscriptionsPerUser`,
     // M2 security review), and at most that many are read here. A user past
-    // the cap (subscriptions from before it) gets the ones read longest ago
-    // first; only the topics read here have their read marks moved, so the
-    // rest come first on the next call (`more_topics`), and nothing unread
-    // is marked read.
+    // the cap (subscriptions from before it) gets the oldest read marks
+    // first. Only scanned topics advance. `more_topics` reports that the
+    // scan omitted subscriptions, even if they are all caught up.
     const subs = tx.sql.all<{ topic: string; level: string; last_read_seq: number }>(
       `SELECT topic, level, last_read_seq FROM subscriptions
        WHERE handle = ? AND level <> 'off' ORDER BY last_read_seq, topic LIMIT ?`,
@@ -415,17 +426,16 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     if (commit) tx.sql.exec("DELETE FROM timers WHERE kind = 'doorbell' AND ref = ?", me);
     const truncated =
       wakeStop !== undefined || digestStop !== undefined || noticeRows.length > limit || moreTopics;
-    // A truncated read must not leave the unread rest without a ring (issue
-    // #104). Ring again only for what rings: wake items not returned, or a
-    // stored notice that rang (`wake = 1`) still waiting. A rest of digest
-    // items or quiet notices only is not rung early, and a `moreTopics` rest
-    // alone is not either (the cap stays true however little is unread, so it
-    // would ring without end). Each such read returned at least one item, so
-    // repeated reads drain the inbox and the last one clears the bell.
-    const wakeRest =
+    // A page can omit a wake item because of its size (#104) or its topic
+    // cap (#25). With no wake look-ahead row, the scanned wake topics are
+    // caught up. Check the remaining subscriptions against their read marks.
+    const wakeRest = commit && truncated && (
       wakeStop !== undefined ||
-      tx.sql.one("SELECT 1 AS x FROM notices WHERE handle = ? AND wake = 1 LIMIT 1", me) !== undefined;
-    const rearmed = commit && truncated && wakeRest && rearmDoorbell(tx, me, tx.config.inboxTruncatedRingMs);
+      (noticeRows.length > limit &&
+        tx.sql.one("SELECT 1 AS x FROM notices WHERE handle = ? AND wake = 1 LIMIT 1", me) !== undefined) ||
+      (moreTopics && hasUnreadWakeSubscription(tx, me))
+    );
+    const rearmed = wakeRest && rearmDoorbell(tx, me, tx.config.inboxTruncatedRingMs);
     return {
       value: {
         ...(!commit ? { selection: { wakeTopics: JSON.parse(readTopics("wake")) as string[], digestTopics: JSON.parse(readTopics("digest")) as string[], noticeIds: noticePage.map(n => Number(n.id)), messageIds: [...wakePage, ...digestPage].map(m => Number(m.seq)) } } : {}),
