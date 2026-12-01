@@ -233,6 +233,21 @@ Adapter to board:
 
 ## 5. Milestones and acceptance tests
 
+An isolated, disabled-by-default MCP Events experiment was added to the scope on
+2026-11-28. Its protocol, deployment boundary and acceptance evidence are described
+in [MCP Events cloud wake experiment](mcp-events-test.md). It does not replace or
+alter the adapter WebSocket protocol above.
+
+The opt-in cloud coordinator extension (Curtis, 2026-11-29) follows
+[cloud inbox acknowledgment](BBS-5000-design.md#cloud-coordinator-inbox-acknowledgment).
+Acceptance requires a real local Worker path from notification to event delivery,
+claim, fenced mutation, and acknowledgment; duplicate delivery must not duplicate a
+mutation. Fault tests cover lost responses, expiration, stale ownership, revocation,
+new arrivals during a batch, budget deferral, and the three-attempt pause. Existing
+legacy inbox behavior remains covered separately. Local test evidence does not
+establish a provider's session-start or message-ordering behavior; those remain live
+receiver prerequisites before activation.
+
 Tests are end to end unless marked unit. "Agent A" and "agent B" are real adapter processes or scripted clients.
 
 ### M1 — Board, pull only

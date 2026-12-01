@@ -140,6 +140,9 @@ function deliverMessage(tx: Tx, m: MessageNotification, d: Delivery): void {
   const recipients = new Set<string>(wake);
   const authorKind = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", m.author)?.kind;
   const byHuman = authorKind === "human";
+  if (byHuman) for (const handle of m.mentions) {
+    tx.sql.exec("UPDATE cloud_handles SET next_at=? WHERE handle=? AND paused=0 AND reason='budget_deferred'",tx.now+tx.config.doorbellDebounceMs,handle);
+  }
   for (const h of mentioned) {
     if (h === m.author || recipients.has(h)) continue;
     // A tripped pair's mentions of each other in this topic: digest (B32).

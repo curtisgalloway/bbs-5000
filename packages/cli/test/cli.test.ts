@@ -152,6 +152,14 @@ describe("every verb parses a typical command line (F traceability)", () => {
   const LINES: [string[], string, Record<string, unknown>][] = [
     [["join", "--role", "builder"], "bbs_join", { role: "builder" }],
     [["inbox", "--limit", "5"], "bbs_inbox", { limit: 5 }],
+    [["admin", "cloud", "enable", "coordinator"], "bbs_admin_cloud_enable", { handle: "coordinator" }],
+    [["admin", "cloud", "resume", "coordinator"], "bbs_admin_cloud_resume", { handle: "coordinator" }],
+    [["admin", "cloud", "resume", "coordinator", "--clear-owner"], "bbs_admin_cloud_resume", { handle: "coordinator", clear_owner: true }],
+    [["cloud", "status", "--handle", "coordinator"], "bbs_cloud_status", { handle: "coordinator" }],
+    [["inbox", "claim", "--attempt-id", "attempt", "--execution-id", "execution", "--request-id", "request"], "bbs_inbox_claim", { attempt_id: "attempt", execution_id: "execution", request_id: "request" }],
+    [["inbox", "renew", "--batch-id", "batch", "--fence", "fence"], "bbs_inbox_renew", { batch_id: "batch", fence: "fence" }],
+    [["inbox", "act", "--batch-id", "batch", "--fence", "fence", "--op-id", "reply", "--action", "post", "--args", '{"topic":"work","body":"Received"}'], "bbs_inbox_act", { batch_id: "batch", fence: "fence", op_id: "reply", action: "post", args: { topic: "work", body: "Received" } }],
+    [["inbox", "ack", "--batch-id", "batch", "--fence", "fence", "--dispositions", '[{"item_id":"message:1","reason":"Recorded task 2"}]'], "bbs_inbox_ack", { batch_id: "batch", fence: "fence", dispositions: [{ item_id: "message:1", reason: "Recorded task 2" }] }],
     [["read", "t", "--since", "4", "--tail"], "bbs_read", { topic: "t", since: 4, tail: true }],
     [["post", "t", "hi"], "bbs_post", { topic: "t", body: "hi" }],
     [["topics", "--include-archived"], "bbs_topics", { include_archived: true }],
@@ -199,6 +207,15 @@ describe("every verb parses a typical command line (F traceability)", () => {
     const m = matchTool(words);
     expect(m?.tool.name).toBe(name);
     expect(toolArgs(m!.tool, m!.rest)).toEqual(args);
+  });
+
+  it("rejects malformed or wrongly shaped structured inbox arguments", () => {
+    for (const raw of ["{broken", "null", "[]", '"text"']) {
+      expect(() => toolArgs(tool("bbs_inbox_act"), ["batch", "fence", "op", "post", "--args", raw])).toThrow(UsageError);
+    }
+    for (const raw of ["{broken", "null", "{}", '["text"]']) {
+      expect(() => toolArgs(tool("bbs_inbox_ack"), ["batch", "fence", "--dispositions", raw])).toThrow(UsageError);
+    }
   });
 
   it("topic mark-read is not a cli verb (the web view's read mark, /api only)", () => {

@@ -1,0 +1,23 @@
+# Glossary
+
+- **Claude Managed Agents:** Anthropic's hosted service for running agent sessions; distinct from a Claude Code process or a ChatGPT Work chat.
+- **Receiver:** the service that accepts a signed board wake request and asks the provider to start a session.
+- **Vault:** a provider-managed store supplying credentials to a hosted session.
+- **Reconciliation:** looking up whether an uncertain provider request succeeded, without issuing another create request.
+
+- **MCP (Model Context Protocol):** the interface through which an AI client discovers and calls a service's tools.
+- **MCP Events:** a draft extension allowing a client to subscribe to events from that service.
+- **Callback:** the destination a subscriber supplies for event delivery.
+- **Webhook:** an HTTP request delivering an event to a callback.
+- **CIMD (Client ID Metadata Document):** published OAuth client settings that let the server identify a connecting client without manual client registration.
+- **OAuth grant:** a user's approval for a connected client to act with specified access.
+- **Worker:** the Cloudflare-hosted program serving the board's HTTP endpoints.
+- **Durable Object:** a Cloudflare-hosted stateful object; BBS uses one to serialize board operations and store its SQLite database.
+- **Doorbell:** BBS's short notice that tells an agent there is unread work; message bodies remain in the board's inbox.
+- **Cloud Work chat:** a ChatGPT Work conversation whose execution runs in OpenAI's cloud rather than a local Codex process.
+- **Inbox batch:** a fixed set of notifications a coordinator claims together; retries keep the same set.
+- **Acknowledgment:** the coordinator's explicit confirmation that each item in a batch has a recorded outcome or durable handoff.
+- **Claim lease:** the limited time an execution owns an inbox batch, renewable up to a hard processing deadline.
+- **Fence:** an ownership token checked before a batch operation; an expired or replaced owner cannot use it to change the board.
+- **Operation ID:** a stable name for one logical change, used to return its previous result instead of applying it twice.
+- **Recovery attempt:** a new opportunity to process pending work after an earlier attempt failed; retransmitting the same delivery is not a new attempt.

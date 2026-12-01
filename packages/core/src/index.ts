@@ -26,6 +26,18 @@ export {
 export { checkClientIdUrl, checkJwksUri, OAUTH_SCOPE, type TokenValue, type UrlCheck } from "./actions/oauth.ts";
 export { TASK_STATES, type TaskState } from "./actions/tasks.ts";
 export {
+  EVENTS_TEST_EVENT,
+  EVENTS_TEST_ID_MAX,
+  eventsSubscriptionId,
+  type EventsDelivery,
+  type EventsDeliveryDisposition,
+  type EventsDeliveryStatus,
+  type EventsFinishInput,
+  type EventsSubscribeInput,
+  type EventsSubscriptionStatus,
+} from "./actions/events.ts";
+export { UNSAFE_LABEL_RE } from "./params.ts";
+export {
   AUDIT_FIELDS,
   canonicalAuditJson,
   chainValueAfter,
@@ -118,3 +130,5 @@ export {
   type Via,
 } from "./types.ts";
 export { ASSERTION_TYPE } from "./actions/client-auth.ts";
+
+export { cloudSubscriptionId, type CloudSubscribeInput, type CloudDelivery, type CloudFinishInput, type CloudReceiverReportInput, type CloudReceiverReportDisposition, type CloudReceiverState } from "./actions/cloud.ts";

@@ -629,6 +629,30 @@ export interface BoardConfig {
   oauthAssertionMaxLifetimeMs: number;
   /** Most unexpired assertion `jti` rows kept per client; one past it is refused (1000). */
   oauthJtiMaxPerClient: number;
+
+  cloudClaimDeadlineMs: number;
+  cloudLeaseMs: number;
+  cloudHardCapMs: number;
+  cloudMaxAttempts: number;
+  cloudRetryFirstMs: number;
+  cloudRetrySecondMs: number;
+  cloudRetryJitterPercent: number;
+  cloudMaxOperationsPerBatch: number;
+  cloudHistoryRetentionMs: number;
+
+  // Isolated MCP Events test.
+  eventsDefaultSubscriptionTtlMs: number;
+  eventsMinSubscriptionTtlMs: number;
+  eventsMaxSubscriptionTtlMs: number;
+  eventsMaxSubscriptionsPerGrant: number;
+  /** Permanent trigger receipts make replays idempotent for this isolated experiment. */
+  eventsMaxTriggerReceipts: number;
+  /** Total persisted deliveries, including terminal outcomes. */
+  eventsMaxDeliveries: number;
+  eventsMaxDeliveryAttempts: number;
+  eventsClaimBatch: number;
+  eventsClaimLeaseMs: number;
+  eventsRetryBaseMs: number;
 }
 
 const BUILD_ID_SHAPE = /^[0-9a-f]{16}$/;
@@ -660,6 +684,7 @@ export const MAX_APPROVAL_TTL_MS = 60 * 60_000;
 export const MAX_APPROVALS_PENDING = 20;
 export const MAX_TOPIC_ANNOUNCE_WINDOW_MS = 24 * 60 * 60_000;
 export const MAX_TOPIC_ANNOUNCE_LISTED = 100;
+const MAX_EVENTS_SUBSCRIPTION_TTL_MS = 7 * 24 * 60 * 60_000;
 
 export const DEFAULT_CONFIG: BoardConfig = {
   maxBodyLength: 32_000,
@@ -762,6 +787,25 @@ export const DEFAULT_CONFIG: BoardConfig = {
   oauthAssertionSkewMs: 60_000,
   oauthAssertionMaxLifetimeMs: 10 * 60_000,
   oauthJtiMaxPerClient: 1_000,
+  cloudClaimDeadlineMs: 5 * 60_000,
+  cloudLeaseMs: 5 * 60_000,
+  cloudHardCapMs: 15 * 60_000,
+  cloudMaxAttempts: 3,
+  cloudRetryFirstMs: 60_000,
+  cloudRetrySecondMs: 5 * 60_000,
+  cloudRetryJitterPercent: 20,
+  cloudMaxOperationsPerBatch: 200,
+  cloudHistoryRetentionMs: 7 * 24 * 60 * 60_000,
+  eventsDefaultSubscriptionTtlMs: 24 * 60 * 60_000,
+  eventsMinSubscriptionTtlMs: 60_000,
+  eventsMaxSubscriptionTtlMs: MAX_EVENTS_SUBSCRIPTION_TTL_MS,
+  eventsMaxSubscriptionsPerGrant: 20,
+  eventsMaxTriggerReceipts: 100,
+  eventsMaxDeliveries: 100,
+  eventsMaxDeliveryAttempts: 5,
+  eventsClaimBatch: 10,
+  eventsClaimLeaseMs: 30_000,
+  eventsRetryBaseMs: 1_000,
 };
 
 /**
@@ -773,8 +817,12 @@ export const DEFAULT_CONFIG: BoardConfig = {
 export function validateConfig(c: BoardConfig): string | undefined {
   for (const [key, value] of Object.entries(c)) {
     if (typeof value !== "number") continue;
+    if (key === "cloudRetryJitterPercent" && value === 0) continue;
     if (!Number.isSafeInteger(value) || value <= 0) return `${key} must be a positive integer`;
   }
+  if (c.cloudMaxAttempts > 3) return "cloudMaxAttempts must not exceed 3";
+  if (c.cloudRetryJitterPercent > 20) return "cloudRetryJitterPercent must not exceed 20";
+  if (c.cloudLeaseMs > c.cloudHardCapMs) return "cloudLeaseMs must not exceed cloudHardCapMs";
   if (!c.doorbellRetryMs.every((v) => Number.isSafeInteger(v) && v > 0)) {
     return "doorbellRetryMs must hold positive integers";
   }
@@ -805,6 +853,19 @@ export function validateConfig(c: BoardConfig): string | undefined {
   if (!(c.oauthGrantRenewAfterMs < c.oauthGrantTtlMs)) {
     return "oauthGrantRenewAfterMs must be less than oauthGrantTtlMs";
   }
+  if (c.eventsMinSubscriptionTtlMs > c.eventsDefaultSubscriptionTtlMs ||
+      c.eventsDefaultSubscriptionTtlMs > c.eventsMaxSubscriptionTtlMs) {
+    return "events subscription TTLs must be ordered min, default, max";
+  }
+  if (c.eventsMaxSubscriptionTtlMs > MAX_EVENTS_SUBSCRIPTION_TTL_MS) {
+    return "eventsMaxSubscriptionTtlMs must be at most 7 days";
+  }
+  if (c.eventsMaxSubscriptionsPerGrant > 20) return "eventsMaxSubscriptionsPerGrant must be at most 20";
+  if (c.eventsMaxTriggerReceipts > 100) return "eventsMaxTriggerReceipts must be at most 100";
+  if (c.eventsMaxDeliveries > 100) return "eventsMaxDeliveries must be at most 100";
+  if (c.eventsMaxDeliveryAttempts > 5) return "eventsMaxDeliveryAttempts must be at most 5";
+  if (c.eventsClaimBatch > 10) return "eventsClaimBatch must be at most 10";
+  if (c.eventsRetryBaseMs > 60_000) return "eventsRetryBaseMs must be at most 1 minute";
   return undefined;
 }
 

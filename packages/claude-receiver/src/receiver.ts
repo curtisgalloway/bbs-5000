@@ -82,7 +82,7 @@ export interface ReceiverOptions {
   now: () => number;
   newExecutionId: () => string;
   /** Ask the host to call `tick()` at this time (epoch ms). */
-  setAlarm?: (atMs: number) => void;
+  setAlarm?: (atMs: number) => void | Promise<void>;
 }
 
 export interface HttpResult {
@@ -211,7 +211,14 @@ export class Receiver {
     }
 
     this.#inFlight.add(req.attempt_id);
-    this.#armAlarm();
+    // Persist the crash-recovery wake before any provider side effect. The
+    // in-memory set prevents duplicate creates while the storage await yields.
+    try {
+      await this.#o.setAlarm?.(this.nextWakeAt()!);
+    } catch (error) {
+      this.#inFlight.delete(req.attempt_id);
+      throw error;
+    }
     const work = this.#create(claimed.row, config).finally(() => {
       this.#inFlight.delete(req.attempt_id);
     });
@@ -242,7 +249,7 @@ export class Receiver {
       }
     }
     await this.#reportPending(row.attempt_id);
-    this.#armAlarm();
+    await this.#armAlarm();
   }
 
   /** `checkAt` defaults to one reconcile interval from now. */
@@ -298,13 +305,14 @@ export class Receiver {
 
   /**
    * Call once when the host starts, before serving requests: every CREATING
-   * row belongs to a dead instance. Synchronous and network-free, so it is
-   * safe inside a Durable Object's blockConcurrencyWhile; the lookups and
+   * row belongs to a dead instance. Uses storage only, so it is
+   * safe inside a Durable Object's blockConcurrencyWhile; await the recovery
+   * alarm persistence before opening the gate. The lookups and
    * reports it makes due run from the next alarm.
    */
-  recover(): void {
+  async recover(): Promise<void> {
     this.#demoteCreating(true);
-    this.#armAlarm();
+    await this.#armAlarm();
   }
 
   #demoteCreating(afterRestart: boolean): void {
@@ -351,7 +359,7 @@ export class Receiver {
       "DELETE FROM receiver_attempts WHERE updated_at < ? AND state IN ('PROMPTED','FAILED','FAILED_UNCONFIRMED')",
       now - RETENTION_MS,
     );
-    this.#armAlarm();
+    await this.#armAlarm();
   }
 
   async #reconcile(row: AttemptRow): Promise<void> {
@@ -461,13 +469,14 @@ export class Receiver {
       "SELECT MIN(next_check_at) AS t FROM receiver_attempts WHERE state = 'AMBIGUOUS'",
     );
     if (due?.t != null) times.push(due.t);
-    // A create running here finishes on its own; only rows from elsewhere
-    // need the stale check, so the alarm never spins on our own create.
+    // Keep a crash-recovery alarm even while create is in flight. If it fires
+    // early, move it forward instead of scheduling an immediate hot loop.
     for (const row of this.#o.sql.all<{ attempt_id: string; create_started_at: number | null }>(
       "SELECT attempt_id, create_started_at FROM receiver_attempts WHERE state = 'CREATING'",
     )) {
-      if (this.#inFlight.has(row.attempt_id)) continue;
-      times.push((row.create_started_at ?? now) + CREATING_STALE_MS);
+      times.push(this.#inFlight.has(row.attempt_id)
+        ? Math.max(now + CREATING_STALE_MS, (row.create_started_at ?? now) + CREATING_STALE_MS)
+        : (row.create_started_at ?? now) + CREATING_STALE_MS);
     }
     const unreported = this.#o.sql.one<{ t: number | null; n: number }>(
       `SELECT MIN(COALESCE(next_report_at, ?)) AS t, COUNT(*) AS n FROM receiver_attempts
@@ -480,9 +489,9 @@ export class Receiver {
     return times.length ? Math.max(now, Math.min(...times)) : undefined;
   }
 
-  #armAlarm(): void {
+  async #armAlarm(): Promise<void> {
     const at = this.nextWakeAt();
-    if (at !== undefined) this.#o.setAlarm?.(at);
+    if (at !== undefined) await this.#o.setAlarm?.(at);
   }
 
   /** True when the row will not change again (used by tests and status reads). */

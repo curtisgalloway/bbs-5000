@@ -46,6 +46,25 @@ BBS_HUMAN_TOKEN_SHA256=000000000000000000000000000000000000000000000000000000000
 # BBS_COLD_RETRY_MS=3600000
 # BBS_OAUTH_REFRESH_GRACE_MS=60000
 # BBS_OAUTH_REFRESH_MAX_SUCCESSORS=5
+# Explicit-ack cloud inbox transport, opt-in (separate from the isolated wake test).
+# A human admin must also enable the handle before it can subscribe.
+# BBS_MCP_INBOX_EVENTS=1
+# BBS_MCP_EVENTS_KEY=
+# BBS_MCP_EVENTS_CALLBACK_HOSTS=connectors.api.openai.com
+# Recovery times in milliseconds; the production defaults are shown.
+# BBS_CLOUD_CLAIM_DEADLINE_MS=300000
+# BBS_CLOUD_LEASE_MS=300000
+# BBS_CLOUD_HARD_CAP_MS=900000
+# BBS_CLOUD_RETRY_FIRST_MS=60000
+# BBS_CLOUD_RETRY_SECOND_MS=300000
+# Optional signed Claude receiver bridge, off unless explicitly enabled and fully configured.
+# Registration accepts a human-admin bearer request; only configured handles may register.
+# START_SECRET and STATUS_SECRET are different random raw strings, at least 32 bytes.
+# BBS_CLOUD_RECEIVER_ENABLED=1
+# BBS_CLOUD_RECEIVER_URL=https://receiver.example.com/v1/start
+# BBS_CLOUD_RECEIVER_HANDLES=coordinator
+# BBS_CLOUD_RECEIVER_START_SECRET=
+# BBS_CLOUD_RECEIVER_STATUS_SECRET=
 #
 # ---- Test only: must not be set outside the e2e suite (B55) ----
 # The fake Cloud Storage endpoint; accepted only for http(s)://localhost or

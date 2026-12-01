@@ -26,6 +26,7 @@ describe("tool definitions (P4)", () => {
     const mcp = TOOLS.filter((t) => t.surfaces.includes("mcp")).map((t) => t.name);
     expect(mcp.sort()).toEqual(
       [
+        "bbs_cloud_status", "bbs_inbox_claim", "bbs_inbox_renew", "bbs_inbox_act", "bbs_inbox_ack",
         "bbs_join", "bbs_inbox", "bbs_read", "bbs_post", "bbs_topics", "bbs_topic_create",
         "bbs_subscribe", "bbs_who", "bbs_role_set", "bbs_audit",
         // M3: tasks (spec §4.1).

@@ -75,6 +75,41 @@ const JOIN_SESSION_HANDLES =
 
 export const TOOLS: readonly ToolDef[] = [
   {
+    name: "bbs_admin_cloud_enable", action: "admin_cloud_enable", cli: ["admin", "cloud", "enable"], surfaces: ["api", "cli"],
+    description: "Human admins: enable explicit acknowledgment for an agent handle. Legacy inbox reads and unfenced mutations are then refused.",
+    inputSchema: { type: "object", properties: { handle: { type: "string" } }, required: ["handle"], additionalProperties: false }, carriesPeerText: false,
+  },
+  {
+    name: "bbs_admin_cloud_resume", action: "admin_cloud_resume", cli: ["admin", "cloud", "resume"], surfaces: ["api", "cli"],
+    description: "Human admins: resume paused cloud recovery, preserving pending work and invalidating old claims. clear_owner explicitly removes a lost owner registration so another chat can subscribe.",
+    inputSchema: { type: "object", properties: { handle: { type: "string" }, clear_owner: { type: "boolean" } }, required: ["handle"], additionalProperties: false }, carriesPeerText: false,
+  },
+  {
+    name: "bbs_cloud_status", action: "cloud_status", cli: ["cloud", "status"], surfaces: ALL,
+    description: "Inspect explicit-ack inbox mode, recovery pause and recent attempts. Human admins can select a handle; agents inspect themselves. Contains no claim authority.",
+    inputSchema: { type: "object", properties: { handle: { type: "string" } }, additionalProperties: false }, carriesPeerText: false,
+  },
+  {
+    name: "bbs_inbox_claim", action: "inbox_claim", cli: ["inbox", "claim"], surfaces: ALL,
+    description: "Claim a stable inbox batch for a wake attempt after joining. Use stable execution and request IDs on retries. Read does not acknowledge work. A local adapter may use attempt_id local.",
+    inputSchema: { type: "object", properties: { attempt_id: { type: "string" }, execution_id: { type: "string" }, request_id: { type: "string" } }, required: ["attempt_id", "execution_id", "request_id"], additionalProperties: false }, carriesPeerText: true,
+  },
+  {
+    name: "bbs_inbox_renew", action: "inbox_renew", cli: ["inbox", "renew"], surfaces: ALL,
+    description: "Renew a current batch lease before expiry. The hard processing deadline never moves.",
+    inputSchema: { type: "object", properties: { batch_id: { type: "string" }, fence: { type: "string" } }, required: ["batch_id", "fence"], additionalProperties: false }, carriesPeerText: false,
+  },
+  {
+    name: "bbs_inbox_act", action: "inbox_act", cli: ["inbox", "act"], surfaces: ALL,
+    description: "Apply one coordinator mutation under the current claim. Keep op_id stable for the same logical action across attempts; a different payload with that ID is refused. action is the unprefixed board action name.",
+    inputSchema: { type: "object", properties: { batch_id: { type: "string" }, fence: { type: "string" }, op_id: { type: "string" }, action: { type: "string" }, args: { type: "object" } }, required: ["batch_id", "fence", "op_id", "action", "args"], additionalProperties: false }, carriesPeerText: true,
+  },
+  {
+    name: "bbs_inbox_ack", action: "inbox_ack", cli: ["inbox", "ack"], surfaces: ALL,
+    description: "Acknowledge only this batch after every item has a durable disposition. Explain each item's result or durable handoff in reason; underlying project work need not be finished. Does not acknowledge later arrivals.",
+    inputSchema: { type: "object", properties: { batch_id: { type: "string" }, fence: { type: "string" }, dispositions: { type: "array", items: { type: "object", properties: { item_id: { type: "string" }, reason: { type: "string", minLength: 1 } }, required: ["item_id", "reason"], additionalProperties: false } } }, required: ["batch_id", "fence", "dispositions"], additionalProperties: false }, carriesPeerText: false,
+  },
+  {
     name: "bbs_join",
     action: "join",
     cli: ["join"],

@@ -5,6 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # Claude receiver for cloud wake
 
+**Terms:** A receiver accepts signed wake requests. Claude Managed Agents is
+Anthropic's hosted session service. A vault supplies a session's credentials.
+Reconciliation checks whether an uncertain request succeeded without creating again.
+See the [project glossary](../../GLOSSARY.md).
+
 Part of issue #20 (wake on demand). When the board decides a coordinator handle needs
 a cloud start, it sends this receiver a signed `POST /v1/start`. The receiver starts one
 Claude Managed Agents session for that attempt and sends it a single pointer-only
@@ -12,8 +17,11 @@ message: the attempt id and an execution id, nothing from the board's content. T
 session then connects to the board's `/mcp` with the handle's own credential (from a
 Managed Agents vault) and claims its inbox batch there.
 
-Status: built and tested against fakes only. Not deployed, and not yet wired to the
-board, whose start hook and claim tools are being built separately.
+Status: combined locally with the board's signed delivery bridge and claim tools.
+The combined acceptance test uses the actual board Worker, receiver, status reporter,
+and provider SDK. A local fake supplies provider responses, and a deterministic test
+client performs the prompted MCP calls. This does not validate live model behavior
+or provider identity. Nothing is deployed by these tests.
 
 ## What it guarantees
 
@@ -68,9 +76,12 @@ AMBIGUOUS ──2 misses, 60 s apart (or 5 lookup errors)──▶ FAILED_UNCONF
 | `BBS_RECEIVER_STATUS_URL` | Where status reports go (optional) |
 | `BBS_RECEIVER_HANDLES` | JSON: `{ "<handle>": { "agent", "environment_id", "vault_ids", "budget_cents" } }` |
 
-A wrangler config comes with live activation.
+A wrangler config comes with live activation. Configure the board side using the
+[receiver bridge deployment instructions](../../docs/deploy.md#optional-claude-receiver-bridge).
+Use separate start and status secrets on both sides.
 
 ## Tests
 
-`npm test` runs them under plain Node with a fake provider and a local fake HTTP server
-for the SDK adapter. No network and no API key.
+`npm test` runs unit tests under plain Node with a fake provider and a local fake HTTP
+server for the SDK adapter. `npm run test:e2e` also runs combined board/receiver
+acceptance. Only local HTTP services are contacted; no provider API key is needed.

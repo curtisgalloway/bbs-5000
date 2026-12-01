@@ -177,7 +177,15 @@ export async function readCapped(
   body: ReadableStream<Uint8Array> | null,
   max: number = MAX_BODY_BYTES,
 ): Promise<{ ok: true; text: string } | { ok: false }> {
-  if (!body) return { ok: true, text: "" };
+  const result = await readCappedBytes(body, max);
+  return result.ok ? { ok: true, text: new TextDecoder().decode(result.bytes) } : result;
+}
+
+export async function readCappedBytes(
+  body: ReadableStream<Uint8Array> | null,
+  max: number = MAX_BODY_BYTES,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false }> {
+  if (!body) return { ok: true, bytes: new Uint8Array() };
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -197,7 +205,7 @@ export async function readCapped(
     all.set(c, at);
     at += c.byteLength;
   }
-  return { ok: true, text: new TextDecoder().decode(all) };
+  return { ok: true, bytes: all };
 }
 
 /**
