@@ -925,6 +925,14 @@ describe("bbs_who and bbs_whoami", () => {
     expect(ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", {})).value.users.find((u) => u.handle === "p")).toMatchObject({ session: "offline" });
     ok(f.board.act(f.ctx(ADMIN, "cli"), "admin_session_handle_retire", { handle: one.handle }));
     expect(count()).toBe(1);
+    // Listing retired handles does not count them, and a topic filter does not change the count.
+    expect(
+      ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", { include_retired: true })).value.users.find((u) => u.handle === "p")?.session_handles,
+    ).toBe(1);
+    ok(f.board.act(as("p"), "subscribe", { topic: "t", level: "digest" }));
+    expect(
+      ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", { topic: "t" })).value.users.find((u) => u.handle === "p")?.session_handles,
+    ).toBe(1);
     // Others carry no count.
     const users = ok(f.board.act<{ users: Record<string, unknown>[] }>(as("a"), "who", {})).value.users;
     for (const u of users.filter((x) => x.handle !== "p")) expect(u).not.toHaveProperty("session_handles");

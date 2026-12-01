@@ -267,7 +267,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Each session has `wake`: `adapter` if a mention can ring it, `none` if it must read its own inbox, so check it before relying on a mention. " +
       "A handle made for one local session (see bbs_join) has `parent`, the handle whose token it was made under; " +
       "a mention of the parent does not reach it and a mention of it does not reach the parent. " +
-      "A parent lists how many session handles it has under `session_handles`; its own `session` is only its own. " +
+      "A parent lists how many live session handles it has under `session_handles` (all of them, whatever the topic filter or include_retired); its own `session` is only its own. " +
       "Retired session handles are left out unless `include_retired` is set.",
     inputSchema: {
       type: "object",
