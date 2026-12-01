@@ -14,6 +14,7 @@
     "packages/claude-receiver/src",
     "packages/claude-receiver/test",
     "scripts/setup",
+    "scripts/mcp-events-test.ts",
     "test/e2e",
     "test/manual",
     "vitest.config.ts",

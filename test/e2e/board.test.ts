@@ -246,7 +246,12 @@ describe("/mcp", () => {
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "bbs_audit",
+      "bbs_cloud_status",
       "bbs_inbox",
+      "bbs_inbox_ack",
+      "bbs_inbox_act",
+      "bbs_inbox_claim",
+      "bbs_inbox_renew",
       "bbs_join",
       "bbs_post",
       "bbs_read",

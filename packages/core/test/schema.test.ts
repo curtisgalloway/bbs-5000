@@ -29,8 +29,18 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo the MCP Events tables on a fresh database. */
+function downToV19(sql: NodeSqliteSql): void {
+  for (const table of ["cloud_dispositions", "cloud_operations", "cloud_batches", "cloud_attempts", "cloud_subscriptions", "cloud_handles"]) sql.exec(`DROP TABLE ${table}`);
+  sql.exec("DROP TABLE events_deliveries");
+  sql.exec("DROP TABLE events_trigger_receipts");
+  sql.exec("DROP TABLE events_subscriptions");
+  sql.exec("UPDATE meta SET value = '19' WHERE key = 'schema_version'");
+}
+
 /** Undo schema version 19 (issue #98, session handles) on a fresh database: the users parent, harness_session and retired_at columns and their indexes. */
 function downToV18(sql: NodeSqliteSql): void {
+  downToV19(sql);
   for (const ddl of [...V19_STATEMENTS].reverse()) {
     const t = /CREATE (?:UNIQUE )?(TABLE|INDEX) (\w+)/.exec(ddl);
     if (t) sql.exec(`DROP ${t[1]} ${t[2]}`);
@@ -296,7 +306,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(21);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -555,7 +565,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(21);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -598,7 +608,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(19);
+    expect(SCHEMA_VERSION).toBe(21);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -875,7 +885,7 @@ describe("schema version 17 (case-insensitive handles, issue #90)", () => {
     downToV16(sql);
     expect(sql.one("SELECT name FROM sqlite_master WHERE name = 'users_handle_nocase'")).toBeUndefined();
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "19" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.all("SELECT handle FROM users")).toEqual([{ handle: "Owner" }]);
     expect(sql.one("SELECT name FROM sqlite_master WHERE name = 'users_handle_nocase'")).toBeDefined();
   });
@@ -911,7 +921,7 @@ describe("schema version 18 (the grant of a connector session, issue #86)", () =
     downToV17(sql);
     expect(sql.all("SELECT name FROM pragma_table_info('sessions') WHERE name = 'grant_id'")).toEqual([]);
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "19" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.all("SELECT id, via_grant, grant_id FROM sessions")).toEqual([{ id: "s_old", via_grant: 1, grant_id: null }]);
   });
 
@@ -936,7 +946,7 @@ describe("schema version 19 (a handle per local session, issue #98)", () => {
     const cols = () => sql.all<{ name: string }>("SELECT name FROM pragma_table_info('users')").map((c) => c.name);
     for (const c of ["parent", "harness_session", "retired_at"]) expect(cols()).not.toContain(c);
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "19" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.all("SELECT handle, parent, harness_session, retired_at FROM users")).toEqual([
       { handle: "alice", parent: null, harness_session: null, retired_at: null },
     ]);

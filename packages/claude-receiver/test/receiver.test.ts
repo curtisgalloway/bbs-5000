@@ -14,6 +14,29 @@ import {
 import { makeReceiver, rowCount, signed, startBody, T0 } from "./helpers.ts";
 
 describe("start: one session per attempt", () => {
+  it("persists the recovery alarm before creating, including concurrent duplicates", async () => {
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const scheduled = new Promise<void>(resolve => { entered = resolve; });
+    const { receiver, provider } = makeReceiver({ setAlarm: async () => { entered(); await gate; } });
+    const b = startBody("att_gate"), h = await signed(b, T0);
+    const first = receiver.handleStart(h, b);
+    await scheduled;
+    expect(provider.creates).toHaveLength(0);
+    expect((await receiver.handleStart(h, b)).status).toBe(200);
+    expect(provider.creates).toHaveLength(0);
+    release();
+    await (await first).work;
+    expect(provider.creates).toHaveLength(1);
+  });
+
+  it("does not call the provider if alarm persistence fails", async () => {
+    const { receiver, provider } = makeReceiver({ setAlarm: async () => { throw new Error("storage unavailable"); } });
+    const b = startBody("att_no_alarm");
+    await expect(receiver.handleStart(await signed(b, T0), b)).rejects.toThrow("storage unavailable");
+    expect(provider.creates).toHaveLength(0);
+  });
+
   it("creates once for concurrent duplicate requests (case 1)", async () => {
     const { receiver, provider } = makeReceiver();
     provider.hold();
@@ -133,6 +156,28 @@ describe("ambiguous creates are reconciled, never repeated (case 3)", () => {
   });
 });
 
+describe("alarm persistence failures", () => {
+  it("propagates a failed create-tail alarm through background work", async () => {
+    let calls = 0;
+    const f = makeReceiver({ setAlarm: async () => { if (++calls > 1) throw new Error("alarm failed"); } });
+    f.provider.next = { kind: "ambiguous", actuallyCreated: false };
+    const b = startBody("att_tail_alarm");
+    const out = await f.receiver.handleStart(await signed(b, T0), b);
+    await expect(out.work).rejects.toThrow("alarm failed");
+  });
+
+  it("propagates recovery and tick alarm failures to their callers", async () => {
+    let fail = false;
+    const f = makeReceiver({ setAlarm: async () => { if (fail) throw new Error("alarm failed"); } });
+    f.provider.next = { kind: "hang" };
+    const b = startBody("att_recover_alarm");
+    await f.receiver.handleStart(await signed(b, T0), b);
+    fail = true;
+    await expect(f.receiver.recover()).rejects.toThrow("alarm failed");
+    await expect(f.receiver.tick()).rejects.toThrow("alarm failed");
+  });
+});
+
 describe("restart recovery (case 4)", () => {
   it("treats a CREATING row from a dead instance as ambiguous and reconciles it", async () => {
     const first = makeReceiver();
@@ -140,17 +185,21 @@ describe("restart recovery (case 4)", () => {
     const b = startBody("att_4");
     const out = await first.receiver.handleStart(await signed(b, T0), b);
     expect(out.status).toBe(202);
+    // No second request is needed: the original request persisted this alarm
+    // before creating. Simulate eviction, then the scheduled alarm's wake.
+    expect(first.alarms.at(-1)).toBe(T0 + CREATING_STALE_MS);
+    first.clock.advance(CREATING_STALE_MS);
     // The create reached the provider and made a session, then the instance died.
     first.provider.sessions.set("sesn_dead", { metadata: { bbs_attempt_id: "att_4" }, created_at: T0 + 1 });
 
     const second = makeReceiver({ sql: first.sql, provider: first.provider, clock: first.clock });
-    second.receiver.recover();
+    await second.receiver.recover();
     expect(second.receiver.get("att_4")).toMatchObject({
       state: "AMBIGUOUS",
       next_check_at: T0 + RECONCILE_INTERVAL_MS,
     });
     // The AMBIGUOUS report is due now; the lookup a minute later.
-    expect(second.alarms.at(-1)).toBe(T0);
+    expect(second.alarms.at(-1)).toBe(first.clock.t);
     expect(first.provider.finds).toHaveLength(0); // recovery itself makes no calls
     first.clock.advance(RECONCILE_INTERVAL_MS);
     await second.receiver.tick();
@@ -167,7 +216,7 @@ describe("restart recovery (case 4)", () => {
     await receiver.tick();
     expect(receiver.get("att_4b")?.state).toBe("CREATING");
     // Our own running create never makes the alarm due in the past.
-    expect(receiver.nextWakeAt()).toBeUndefined();
+    expect(receiver.nextWakeAt()).toBe(clock.t + CREATING_STALE_MS);
     provider.release();
     await out.work;
     expect(receiver.get("att_4b")?.state).toBe("PROMPTED");

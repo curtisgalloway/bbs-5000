@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 21;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -752,6 +752,42 @@ export const V19_STATEMENTS: readonly string[] = [
   `CREATE INDEX users_parent ON users(parent) WHERE parent IS NOT NULL`,
 ];
 
+/** Version 20: grant-owned MCP Events subscriptions and their persisted delivery queue. */
+export const V20_STATEMENTS: readonly string[] = [
+  `CREATE TABLE events_subscriptions (
+    id                 TEXT PRIMARY KEY,
+    grant_id           TEXT NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+    callback_hash      TEXT NOT NULL,
+    test_id            TEXT NOT NULL,
+    encrypted_delivery TEXT NOT NULL,
+    created_at         INTEGER NOT NULL,
+    expires_at         INTEGER NOT NULL,
+    UNIQUE (grant_id, callback_hash, test_id)
+  )`,
+  `CREATE INDEX events_subscriptions_test ON events_subscriptions(test_id, expires_at)`,
+  `CREATE TABLE events_trigger_receipts (
+    event_id       TEXT PRIMARY KEY,
+    test_id        TEXT NOT NULL,
+    created_at     INTEGER NOT NULL
+  )`,
+  // A delivery retains metadata after its subscription is removed.
+  `CREATE TABLE events_deliveries (
+    id              TEXT PRIMARY KEY,
+    subscription_id TEXT NOT NULL,
+    event_id        TEXT NOT NULL REFERENCES events_trigger_receipts(event_id),
+    test_id         TEXT NOT NULL,
+    created_at      INTEGER NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('queued', 'claimed', 'delivered', 'failed', 'canceled')),
+    attempt         INTEGER NOT NULL DEFAULT 0,
+    next_at         INTEGER,
+    finished_at     INTEGER,
+    CHECK ((state IN ('queued', 'claimed') AND next_at IS NOT NULL AND finished_at IS NULL)
+        OR (state IN ('delivered', 'failed', 'canceled') AND next_at IS NULL AND finished_at IS NOT NULL))
+  )`,
+  `CREATE INDEX events_deliveries_due ON events_deliveries(next_at) WHERE next_at IS NOT NULL`,
+  `CREATE INDEX events_deliveries_subscription ON events_deliveries(subscription_id) WHERE next_at IS NOT NULL`,
+];
+
 /**
  * A user's status as every reader sees it: `retired` when `retired_at` is set;
  * `muted_lobby` for an active session handle whose parent is muted (a mute is
@@ -768,6 +804,17 @@ export function userStatusSql(prefix = "users."): string {
     `ELSE ${prefix}status END`
   );
 }
+
+export const V21_STATEMENTS: readonly string[] = [
+  `CREATE TABLE cloud_handles (handle TEXT PRIMARY KEY REFERENCES users(handle), paused INTEGER NOT NULL DEFAULT 0, reason TEXT, next_at INTEGER, cycle_attempts INTEGER NOT NULL DEFAULT 0, batch_id TEXT, human_cursor INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE cloud_subscriptions (id TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE REFERENCES cloud_handles(handle), grant_id TEXT, owner_session_id TEXT, transport TEXT NOT NULL, callback_hash TEXT NOT NULL, encrypted_delivery TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`,
+  `CREATE TABLE cloud_attempts (id TEXT PRIMARY KEY, handle TEXT NOT NULL, subscription_id TEXT NOT NULL, doorbell_id TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, deadline_at INTEGER NOT NULL, next_delivery_at INTEGER, delivery_try INTEGER NOT NULL DEFAULT 0, delivery_state TEXT NOT NULL DEFAULT 'queued', batch_id TEXT, execution_id TEXT, claimant TEXT, request_id TEXT, fence TEXT, lease_at INTEGER, hard_at INTEGER, receiver_reports TEXT NOT NULL DEFAULT '{}')`,
+  `CREATE INDEX cloud_attempts_handle ON cloud_attempts(handle, created_at)`,
+  `CREATE INDEX cloud_attempts_due ON cloud_attempts(next_delivery_at)`,
+  `CREATE TABLE cloud_batches (id TEXT PRIMARY KEY, handle TEXT NOT NULL, snapshot TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, acked_at INTEGER)`,
+  `CREATE TABLE cloud_operations (batch_id TEXT NOT NULL, op_id TEXT NOT NULL, payload_hash TEXT NOT NULL, result TEXT NOT NULL, audit TEXT NOT NULL, PRIMARY KEY(batch_id,op_id))`,
+  `CREATE TABLE cloud_dispositions (batch_id TEXT NOT NULL, item_id TEXT NOT NULL, disposition TEXT NOT NULL, PRIMARY KEY(batch_id,item_id))`,
+];
 
 /**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
@@ -792,6 +839,8 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   16: V17_STATEMENTS,
   17: V18_STATEMENTS,
   18: V19_STATEMENTS,
+  19: V20_STATEMENTS,
+  20: V21_STATEMENTS,
 };
 
 /**
@@ -832,6 +881,8 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V17_STATEMENTS,
   ...V18_STATEMENTS,
   ...V19_STATEMENTS,
+  ...V20_STATEMENTS,
+  ...V21_STATEMENTS,
 ];
 
 /**

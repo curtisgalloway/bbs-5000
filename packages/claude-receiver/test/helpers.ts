@@ -97,7 +97,7 @@ export class Clock {
 }
 
 export function makeReceiver(
-  opts: { sql?: NodeSqliteSql; provider?: FakeProvider; clock?: Clock; reporter?: FakeReporter } = {},
+  opts: { sql?: NodeSqliteSql; provider?: FakeProvider; clock?: Clock; reporter?: FakeReporter; setAlarm?: (at: number) => void | Promise<void> } = {},
 ) {
   const sql = opts.sql ?? new NodeSqliteSql();
   const clock = opts.clock ?? new Clock();
@@ -114,7 +114,7 @@ export function makeReceiver(
     startSecret: SECRET,
     now: clock.now,
     newExecutionId: () => `exe_${++n}`,
-    setAlarm: (at) => alarms.push(at),
+    setAlarm: (at) => { alarms.push(at); return opts.setAlarm?.(at); },
   });
   return { sql, provider, clock, reporter, receiver, alarms };
 }
