@@ -30,11 +30,12 @@ interface Page {
   wake: { body: string }[];
   digest: unknown[];
   truncated: boolean;
+  more_topics?: boolean;
 }
 
 /** a posts, b reads; b is attached and idle. `level` is b's level in #t. */
-function world(level: "wake" | "digest") {
-  const f = makeBoard({ config: { inboxDefaultLimit: 3 } });
+function world(level: "wake" | "digest", maxSubscriptionsPerUser = DEFAULT_CONFIG.maxSubscriptionsPerUser) {
+  const f = makeBoard({ config: { inboxDefaultLimit: 3, maxSubscriptionsPerUser } });
   f.addUser("a");
   f.addUser("b");
   ok(f.board.act(f.ctx("a"), "join", {}));
@@ -148,5 +149,77 @@ describe("a truncated inbox read rings again for the rest (issue #104)", () => {
     for (let i = 0; i < 5; i++) ok(f.board.act(f.ctx("a"), "post", { topic: "t", body: `m${i}` }));
     expect(ok(f.board.act<Page>(f.ctx("p"), "inbox", {})).value.truncated).toBe(true);
     expect(f.sql.one("SELECT 1 AS x FROM doorbells WHERE handle = 'p'")).toBeUndefined();
+  });
+});
+
+describe("legacy subscriptions over the inbox scan cap (issue #25)", () => {
+  function legacy() {
+    const w = world("wake", 2);
+    const addTopic = (topic: string, level: "wake" | "digest") => {
+      w.sql.exec("INSERT INTO topics (name, description, created_by, last_activity_at) VALUES (?, '', 'a', 0)", topic);
+      // The read marks tie. Topic name keeps Lobby and #t in the original window.
+      w.sql.exec(
+        "INSERT INTO subscriptions (handle, topic, level, last_read_seq) SELECT 'b', ?, ?, MAX(seq) FROM messages",
+        topic, level,
+      );
+    };
+    const post = (topic: string, body: string, author = "a") =>
+      ok(w.board.act(w.ctx(author), "post", { topic, body }));
+    return { ...w, addTopic, post };
+  }
+
+  it("returns a plain wake post beyond the old scan window on the first read", () => {
+    const w = legacy();
+    w.addTopic("z-wake", "wake");
+    w.post("z-wake", "plain wake post");
+    expect(w.inbox()).toMatchObject({
+      more_topics: true,
+      wake: [expect.objectContaining({ body: "plain wake post" })],
+    });
+    expect(w.bell()).toBeUndefined();
+    expect(w.timers()).toBe(0);
+  });
+
+  it("rearms for only as many topic windows as contain unread wake posts", () => {
+    const w = legacy();
+    for (const topic of ["z1", "z2", "z3"]) w.addTopic(topic, "wake");
+    for (const topic of ["z1", "z2", "z3"]) w.post(topic, topic);
+    const first = w.advance(DEBOUNCE);
+    expect(first).toHaveLength(1);
+    w.delivered(first[0]!);
+
+    expect(w.inbox().wake.map(m => m.body)).toEqual(["z1", "z2"]);
+    const second = w.advance(REARM);
+    expect(second).toHaveLength(1);
+    w.delivered(second[0]!);
+
+    expect(w.inbox()).toMatchObject({ more_topics: true, wake: [expect.objectContaining({ body: "z3" })] });
+    expect(w.bell()).toBeUndefined();
+    expect(w.timers()).toBe(0);
+    expect(w.advance(REARM * 2)).toEqual([]);
+  });
+
+  it("leaves an over-cap inbox quiet with only a self-post and digest work", () => {
+    const w = legacy();
+    w.addTopic("z-wake", "wake");
+    w.addTopic("z-digest", "digest");
+    expect(w.inbox()).toMatchObject({ more_topics: true, wake: [], digest: [] });
+    expect(w.timers()).toBe(0);
+    w.post("z-wake", "my own post", "b");
+    w.post("z-digest", "quiet digest post");
+    expect(w.inbox()).toMatchObject({ more_topics: true, wake: [] });
+    expect(w.bell()).toBeUndefined();
+    expect(w.timers()).toBe(0);
+  });
+
+  it("still returns a mention in a digest topic outside the scan window", () => {
+    const w = legacy();
+    w.addTopic("z-digest", "digest");
+    w.post("z-digest", "@b look here");
+    expect(w.inbox()).toMatchObject({
+      more_topics: true,
+      wake: [expect.objectContaining({ body: "@b look here" })],
+    });
+    expect(w.timers()).toBe(0);
   });
 });

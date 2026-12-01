@@ -263,26 +263,45 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     // topic after its read mark, and in a topic the caller set `off` or never
     // subscribed to (an @mention always wakes, design §6; backlog B3).
     //
-    // Every read is bounded by the page (M2 independent review M4): one
+    // Loading message bodies is bounded by the page (M2 independent review M4): one
     // query per `wake` topic, each an index range on messages (topic, seq)
     // with LIMIT page + 1, and one query for the mentions, a range on the
     // caller's message_mentions (handle, seq) with LIMIT page + 1. They are
-    // merged here by seq. So at most (wake topics + 1) × (page + 1) rows are
-    // read, whatever the board's history; no query sorts messages in a
+    // merged here by seq. At most (scanned wake topics + 1) × (page + 1)
+    // wake candidates reach this merge. No query sorts message bodies in a
     // temporary table. Subscriptions are capped (`maxSubscriptionsPerUser`,
     // M2 security review), and at most that many are read here. A user past
-    // the cap (subscriptions from before it) gets the ones read longest ago
-    // first; only the topics read here have their read marks moved, so the
-    // rest come first on the next call (`more_topics`), and nothing unread
-    // is marked read.
-    const subs = tx.sql.all<{ topic: string; level: string; last_read_seq: number }>(
+    // the cap (subscriptions from before it) scans unread wake topics first,
+    // then the original order by read mark and topic. Only selected topics
+    // have their read marks moved.
+    type InboxSubscription = { topic: string; level: string; last_read_seq: number; unread_wake?: number };
+    const topicLimit = tx.config.maxSubscriptionsPerUser;
+    let subs = tx.sql.all<InboxSubscription>(
       `SELECT topic, level, last_read_seq FROM subscriptions
        WHERE handle = ? AND level <> 'off' ORDER BY last_read_seq, topic LIMIT ?`,
       me,
-      tx.config.maxSubscriptionsPerUser + 1,
+      topicLimit + 1,
     );
-    const moreTopics = subs.length > tx.config.maxSubscriptionsPerUser;
-    if (moreTopics) subs.pop();
+    const moreTopics = subs.length > topicLimit;
+    let unreadWakeBeyondTopics = false;
+    if (moreTopics) {
+      // Only over-cap accounts probe all wake subscriptions. Each probe can
+      // pass any number of self-posts before it finds an unread peer post.
+      subs = tx.sql.all<InboxSubscription>(
+        `SELECT s.topic, s.level, s.last_read_seq,
+                CASE WHEN s.level = 'wake' THEN EXISTS (
+                  SELECT 1 FROM messages m
+                  WHERE m.topic = s.topic AND m.seq > s.last_read_seq AND m.author <> ?
+                ) ELSE 0 END AS unread_wake
+         FROM subscriptions s
+         WHERE s.handle = ? AND s.level <> 'off'
+         ORDER BY unread_wake DESC, s.last_read_seq, s.topic LIMIT ?`,
+        me,
+        me,
+        topicLimit + 1,
+      );
+      unreadWakeBeyondTopics = subs.pop()?.unread_wake === 1;
+    }
     const readTopics = (level: string): string =>
       JSON.stringify(subs.filter((s) => s.level === level).map((s) => s.topic));
     const take = limit + 1;
@@ -416,14 +435,12 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     const truncated =
       wakeStop !== undefined || digestStop !== undefined || noticeRows.length > limit || moreTopics;
     // A truncated read must not leave the unread rest without a ring (issue
-    // #104). Ring again only for what rings: wake items not returned, or a
-    // stored notice that rang (`wake = 1`) still waiting. A rest of digest
-    // items or quiet notices only is not rung early, and a `moreTopics` rest
-    // alone is not either (the cap stays true however little is unread, so it
-    // would ring without end). Each such read returned at least one item, so
-    // repeated reads drain the inbox and the last one clears the bell.
+    // #104). Ring again only for unread wake items (including those beyond
+    // the topic scan) or a stored notice that rang. The cap flag alone says
+    // nothing about unread items. Each rearm leaves work for the next read.
     const wakeRest =
       wakeStop !== undefined ||
+      unreadWakeBeyondTopics ||
       tx.sql.one("SELECT 1 AS x FROM notices WHERE handle = ? AND wake = 1 LIMIT 1", me) !== undefined;
     const rearmed = commit && truncated && wakeRest && rearmDoorbell(tx, me, tx.config.inboxTruncatedRingMs);
     return {
