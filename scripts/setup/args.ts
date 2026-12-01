@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const USAGE =
-  "usage: npm run setup -- [--domain <name>] [--handle <name>] [--dry-run] [--rotate-admin-token] [--change-hosts] [--link-cli] [--require-approval [--approver-allow-synced]] [--json]";
+  "usage: npm run setup -- [--domain <name>] [--handle <name>] [--dry-run] [--rotate-admin-token | --keep-admin] [--change-hosts] [--link-cli] [--require-approval [--approver-allow-synced]] [--json]";
 
 export interface Parsed {
   domain?: string;
@@ -16,6 +16,8 @@ export interface Parsed {
   requireApproval?: true;
   /** Let a passkey that syncs between devices approve too. Present only when given, with `--require-approval`. */
   approverAllowSynced?: true;
+  /** Deploy without touching or checking the admin credential, from a machine that holds no token. Present only when given. */
+  keepAdmin?: true;
 }
 
 /** Parse argv; returns an error message instead of throwing. */
@@ -35,6 +37,7 @@ export function parseArgs(argv: readonly string[]): Parsed | string {
     else if (a === "--json") out.json = true;
     else if (a === "--require-approval") out.requireApproval = true;
     else if (a === "--approver-allow-synced") out.approverAllowSynced = true;
+    else if (a === "--keep-admin") out.keepAdmin = true;
     else if (a === "--domain" || a.startsWith("--domain=")) {
       const v = value("--domain");
       if (!v) return `--domain needs a value\n${USAGE}`;
@@ -47,6 +50,9 @@ export function parseArgs(argv: readonly string[]): Parsed | string {
   }
   if (out.approverAllowSynced && !out.requireApproval) {
     return `--approver-allow-synced only means something with --require-approval\n${USAGE}`;
+  }
+  if (out.keepAdmin && out.rotateAdminToken) {
+    return `--keep-admin leaves the admin credential alone and --rotate-admin-token replaces it; give one\n${USAGE}`;
   }
   return out;
 }

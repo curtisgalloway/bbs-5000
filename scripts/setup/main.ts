@@ -3,7 +3,7 @@
 
 /**
  * Entry point for `npm run setup -- [--domain <name>] [--handle <name>]
- * [--dry-run] [--rotate-admin-token] [--change-hosts] [--link-cli] [--json]`. Wires the real effects into
+ * [--dry-run] [--rotate-admin-token | --keep-admin] [--change-hosts] [--link-cli] [--json]`. Wires the real effects into
  * `runSetup`; the logic and its tests live in setup.ts.
  */
 
@@ -118,6 +118,7 @@ const outcome = await runSetup(
     linkCli: parsed.linkCli,
     ...(parsed.requireApproval ? { requireApproval: true } : {}),
     ...(parsed.approverAllowSynced ? { approverAllowSynced: true } : {}),
+    ...(parsed.keepAdmin ? { keepAdmin: true } : {}),
     repoRoot,
     cliConfigPath: configPath(process.env),
   },

@@ -125,7 +125,8 @@ npm run setup -- --domain example.com --dry-run                # show everything
 ```
 
 `--handle` is the admin's name on the board (default `admin`); `--rotate-admin-token`
-replaces the board's admin credential; `--change-hosts` allows a deploy whose hostnames
+replaces the board's admin credential; `--keep-admin` deploys without touching or checking
+it, for a machine that should not hold the admin token (see below); `--change-hosts` allows a deploy whose hostnames
 differ from the last one; `--link-cli` puts the `bbs` command on your PATH (see below);
 `--require-approval` makes the board require a passkey's approval for certain human-only
 actions (see "Requiring a passkey's approval" below); `--approver-allow-synced`, only with
@@ -235,6 +236,17 @@ deployment (`curl <api>/health`), fix the cause, and run setup again.
   `--rotate-admin-token` to replace the admin credential: the old token stops working, and
   a changed handle retires the old admin and their web sessions.
 - *`--rotate-admin-token`* always makes a new token and sets both secrets.
+- *`--keep-admin`* is for deploying from a machine that should not hold the admin token,
+  such as a dedicated deploy host. The board must already have an admin (an earlier run
+  without the flag, from the machine that holds the token). Setup then never reads or
+  writes the `bbs` config, never runs `bbs whoami` and never sets secrets, and it does not
+  compare `--handle` with the board's admin, so the value is not checked. It still waits for
+  `/health` to report the new build id, but it skips the later wait for the board itself to
+  report that build (that needs a token); run `bbs whoami` from a machine that has one and
+  look at `server.build`. The closing text says to approve web sign-ins from the machine
+  that holds the admin token. On a board with no admin yet, setup deploys and then stops
+  (status 3): the first deploy runs without the flag. `--keep-admin` together with
+  `--rotate-admin-token` is a usage error (status 2), refused before anything runs.
 - *Hostnames*: setup remembers the last deploy's hostnames in the generated
   `wrangler.deploy.jsonc`. If this run's domain (or domain versus `workers.dev`) differs, it
   stops before deploying; `--change-hosts` allows the change. Without that file (a new

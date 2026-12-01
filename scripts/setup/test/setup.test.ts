@@ -30,6 +30,10 @@ interface World {
   fetches: string[];
   clock: { t: number };
   sleeps: number[];
+  /** Every path the fake file system was asked to read. */
+  reads: string[];
+  /** How many times `bbs whoami` was run. */
+  whoamiCalls: { n: number };
 }
 
 interface Script {
@@ -66,6 +70,8 @@ function world(script: Script = {}): World {
   const writes: World["writes"] = [];
   const fetches: string[] = [];
   const sleeps: number[] = [];
+  const reads: string[] = [];
+  const whoamiCalls = { n: 0 };
   const clock = { t: 1000 };
   let bbsPath = script.bbsPath;
   let whoamiPolls = 0;
@@ -96,7 +102,10 @@ function world(script: Script = {}): World {
       return { status: r.status, text: async () => r.body };
     },
     fs: {
-      readText: (p) => files.get(p),
+      readText: (p) => {
+        reads.push(p);
+        return files.get(p);
+      },
       writeText: (path, text, mode) => {
         writes.push({ path, text, mode });
         files.set(path, text);
@@ -113,13 +122,14 @@ function world(script: Script = {}): World {
     resolveCommand: (name) => (name === "bbs" ? bbsPath : undefined),
     async whoami() {
       whoamiPolls += 1;
+      whoamiCalls.n += 1;
       const r = (script.whoami ?? (() => ({ code: 0, value: { handle: "admin", kind: "human", admin: true } })))(files.get(CLI_CONFIG));
       if (r.value === undefined || "server" in r.value) return r;
       const build = (script.boardBuild ?? ((c) => c.build))({ build: deployedBuild(), polls: whoamiPolls });
       return { ...r, value: { ...r.value, server: build === undefined ? {} : { build } } };
     },
   };
-  return { deps, calls, logs, writes, files, fetches, clock, sleeps };
+  return { deps, calls, logs, writes, files, fetches, clock, sleeps, reads, whoamiCalls };
 }
 
 const opts = (o: Partial<Options> = {}): Options => ({
@@ -373,6 +383,72 @@ describe("setup: a board that already has an admin", () => {
     const w = world({ secrets: JSON.stringify([{ name: "BBS_AUDIT_GCS_KEY", type: "secret_text" }]) });
     expect((await runSetup(opts({ domain: "example.com" }), w.deps)).summary.token).toBe("created");
     expect(noBulk(w)).toBe(false);
+  });
+});
+
+describe("setup: --keep-admin", () => {
+  it("on a board with an admin: sets no secrets, never touches the CLI config or whoami, still waits for /health", async () => {
+    const w = world({
+      secrets: ADMIN_LISTED,
+      files: SAVED,
+      health: (c) => (c.polls < 3 ? { status: 200, body: marker("old") } : { status: 200, body: marker(c.build) }),
+    });
+    const r = await runSetup(opts({ domain: "example.com", keepAdmin: true }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(noBulk(w)).toBe(true);
+    expect(w.reads).not.toContain(CLI_CONFIG);
+    expect(w.writes.some((x) => x.path === CLI_CONFIG || x.path.includes(".bak-"))).toBe(false);
+    expect(w.whoamiCalls.n).toBe(0);
+    expect(w.fetches).toHaveLength(3);
+    expect(r.summary.token).toBe("kept (not checked)");
+    expect(r.summary.board_build).toBe("not checked");
+    const text = w.logs.join("\n");
+    expect(text).toContain("Admin credential: left as it is (--keep-admin); not checked from this machine.");
+    expect(text).toMatch(/its own build was not checked.*bbs whoami/);
+    expect(text).toMatch(/approve web sign-ins from the machine that holds the admin token/);
+    expect(text).not.toContain("Done. Next:");
+  });
+
+  it("does not compare --handle with the board's admin", async () => {
+    const w = world({ secrets: ADMIN_LISTED });
+    const r = await runSetup(opts({ domain: "example.com", keepAdmin: true, handle: "someone-else" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(noBulk(w)).toBe(true);
+  });
+
+  it("on a board with no admin: stops after the deploy with a precondition exit, setting no secrets", async () => {
+    const w = world({ secrets: "[]" });
+    const r = await runSetup(opts({ domain: "example.com", keepAdmin: true }), w.deps);
+    expect(r.code).toBe(EXIT.precondition);
+    expect(noBulk(w)).toBe(true);
+    expect(w.reads).not.toContain(CLI_CONFIG);
+    expect(w.writes.some((x) => x.path === CLI_CONFIG)).toBe(false);
+    expect(w.whoamiCalls.n).toBe(0);
+    expect(w.logs.join("\n")).toMatch(/no admin yet.*without --keep-admin/);
+    expectDeployedAdminUnchanged(w);
+  });
+
+  it("is refused together with --rotate-admin-token, before running anything", async () => {
+    const w = world({ secrets: ADMIN_LISTED });
+    const r = await runSetup(opts({ domain: "example.com", keepAdmin: true, rotateAdminToken: true }), w.deps);
+    expect(r.code).toBe(EXIT.usage);
+    expect(w.calls).toEqual([]);
+    expect(w.reads).toEqual([]);
+  });
+
+  it("the dry run lists its effect in the admin rules", async () => {
+    const w = world();
+    const r = await runSetup(opts({ domain: "example.com", dryRun: true, keepAdmin: true }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    expect(w.calls).toEqual([]);
+    expect(w.logs.join("\n")).toMatch(/--keep-admin: on a board that has the secret/);
+  });
+
+  it("never lets a token reach a log line or a file", async () => {
+    const w = world({ secrets: ADMIN_LISTED, files: SAVED });
+    await runSetup(opts({ domain: "example.com", keepAdmin: true }), w.deps);
+    expect(w.logs.join("\n")).not.toContain("bbs_saved");
+    expect(w.writes.filter((x) => x.text.includes("bbs_saved"))).toEqual([]);
   });
 });
 
