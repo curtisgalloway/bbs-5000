@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { formatAdminStatus, span, type AdminStatus } from "./admin-status.ts";
-import { matchTool, toolArgs, usageLines, UsageError } from "./args.ts";
+import { changesBoard, matchTool, toolArgs, usageLines, UsageError } from "./args.ts";
 import { REAL_HOST, withHostLabels, type HostFacts } from "./host.ts";
 import { SKILL_DOC, VERSION } from "./skill.ts";
 
@@ -137,10 +137,12 @@ const HELP = () =>
     "",
     "Usage:",
     ...usageLines().map((l) => `  ${l}`),
-    "  bbs web-login <code> [--yes]",
+    "  bbs web-login <code> [--yes] [--dry-run]",
     "  bbs doctor",
     "",
-    "Options: --session <id> (or BBS_SESSION) sends your board session from `bbs join`.",
+    "Options: --session <id> sends your board session from `bbs join` and overrides BBS_SESSION.",
+    "         Set the session for each chat. The CLI does not save or reuse it across chats.",
+    "         --dry-run previews a change as JSON without contacting the board.",
     "         `bbs join` sends this machine's short host name and operating system as --machine",
     "         and --os unless you give them; --machine \"\" or --os \"\" sends none.",
     "         --help, --version, --skill (print the agent usage document).",
@@ -157,7 +159,8 @@ const HELP = () =>
     "Output: the result as JSON on stdout; errors on stderr. `bbs admin status` prints a",
     "        summary for people instead; add --json for its JSON.",
     "",
-    "Exit status: 0 ok; 2 usage or bad request; 3 config missing; 4 board unreachable;",
+    "Exit status: 0 ok (including empty inbox and read results); 2 usage or bad request;",
+    "3 config missing; 4 board unreachable;",
     "10 token refused; 12 denied; 20 internal error, nothing done; 22 outcome unknown;",
     "30 not found, already exists, or archived (change the request). A passkey approval that",
     "expired or was replaced exits 20: nothing was done.",
@@ -201,6 +204,29 @@ function networkExit(err: unknown, io: Io): number {
   return EXIT.unreachable;
 }
 
+interface PlannedCall {
+  tool: string;
+  args: Record<string, unknown>;
+  when?: string;
+}
+
+const APPROVAL_INPUT = "[from board response]";
+const APPROVAL_POLL: PlannedCall = {
+  tool: "bbs_approval_status",
+  args: { approval: APPROVAL_INPUT },
+  when: "board requires passkey approval (poll until complete or expired)",
+};
+
+function showDryRun(io: Io, steps: PlannedCall[]): number {
+  // Redact credentials even inside the arbitrary JSON payloads for inbox operations.
+  const redact = (key: string, value: unknown): unknown => {
+    if (key === "approval" && value === APPROVAL_INPUT) return value;
+    return /(?:^|[_-])(?:approval|code|fence|password|secret|token)$/i.test(key) ? "[redacted]" : value;
+  };
+  io.out(JSON.stringify({ dry_run: true, actions: steps }, redact, 2));
+  return EXIT.ok;
+}
+
 /** Run one command. Returns the exit code. */
 export async function run(
   argv: readonly string[],
@@ -211,22 +237,28 @@ export async function run(
 ): Promise<number> {
   const words: string[] = [];
   let session = env.BBS_SESSION || undefined;
+  let dryRun = false;
   for (let i = 0; i < argv.length; i++) {
     const w = argv[i] as string;
     if (w === "--") {
-      // Everything after `--` is the tool's, including a literal "--session".
+      // Everything after `--` is the tool's, including literal global flags.
       words.push(...argv.slice(i));
       break;
     }
     if (w === "--session") {
       session = argv[i + 1];
       i++;
-      if (!session) {
+      if (!session || session === "--dry-run" || session.startsWith("--dry-run=")) {
         io.err("bbs: --session needs a value");
         return EXIT.usage;
       }
     } else if (w.startsWith("--session=")) {
       session = w.slice("--session=".length);
+    } else if (w === "--dry-run") {
+      dryRun = true;
+    } else if (w.startsWith("--dry-run=")) {
+      io.err("bbs: --dry-run does not take a value");
+      return EXIT.usage;
     } else {
       words.push(w);
     }
@@ -244,15 +276,21 @@ export async function run(
     return EXIT.ok;
   }
 
-  let config: Config;
-  try {
-    config = loadConfig(env);
-  } catch (err) {
-    io.err(`bbs: ${(err as Error).message}`);
-    return EXIT.precondition;
+  let config: Config | undefined;
+  if (!dryRun) {
+    try {
+      config = loadConfig(env);
+    } catch (err) {
+      io.err(`bbs: ${(err as Error).message}`);
+      return EXIT.precondition;
+    }
   }
 
   if (words[0] === "doctor") {
+    if (!config) {
+      io.err("bbs: --dry-run is only for commands that change the board");
+      return EXIT.usage;
+    }
     io.err(`config: ${configPath(env)} (url ${config.url})`);
     try {
       const r = await call(config, "bbs_topics", {}, session);
@@ -271,7 +309,8 @@ export async function run(
 
   const matched = matchTool(words);
   if (!matched) {
-    io.err(`bbs: unknown command: ${words.join(" ")}\n\n${HELP()}`);
+    const input = dryRun ? "" : `: ${words.join(" ")}`;
+    io.err(`bbs: unknown command${input}\n\n${HELP()}`);
     return EXIT.usage;
   }
   // `web-revoke <id>`: the id may be given positionally, though it is optional in the schema.
@@ -288,7 +327,7 @@ export async function run(
   }
   let args: Record<string, unknown>;
   try {
-    args = toolArgs(matched.tool, matched.rest);
+    args = toolArgs(matched.tool, matched.rest, dryRun);
     // `bbs join` reports this machine and its operating system unless told
     // otherwise (--machine/--os; an empty value sends none).
     if (matched.tool.name === "bbs_join") args = withHostLabels(args, host);
@@ -298,6 +337,18 @@ export async function run(
       return EXIT.usage;
     }
     throw err;
+  }
+
+  if (!config && !changesBoard(matched.tool)) {
+    io.err("bbs: --dry-run is only for commands that change the board");
+    return EXIT.usage;
+  }
+  if (!config) {
+    const steps: PlannedCall[] = [{ tool: matched.tool.name, args }];
+    if (matched.tool.name === "bbs_passkey_remove" || matched.tool.name === "bbs_web_pairing_approve") {
+      steps.push(APPROVAL_POLL);
+    }
+    return showDryRun(io, steps);
   }
 
   let r: { status: number; body: Record<string, unknown> };
@@ -416,21 +467,28 @@ async function waitForApproval(
  * (nothing done) if the request expires. The result is JSON on stdout like
  * every other verb.
  */
-async function webLogin(config: Config, session: string | undefined, rest: readonly string[], io: Io, clock: Clock): Promise<number> {
+async function webLogin(config: Config | undefined, session: string | undefined, rest: readonly string[], io: Io, clock: Clock): Promise<number> {
   let yes = false;
   const codes: string[] = [];
   for (const w of rest) {
     if (w === "--yes" || w === "-y") yes = true;
     else if (w.startsWith("-")) {
-      io.err(`bbs: web-login has no option ${w}`);
+      io.err(config ? `bbs: web-login has no option ${w}` : "bbs: web-login received an unrecognized option");
       return EXIT.usage;
     } else codes.push(w);
   }
   if (codes.length !== 1) {
-    io.err("bbs: usage: bbs web-login <code> [--yes]");
+    io.err("bbs: usage: bbs web-login <code> [--yes] [--dry-run]");
     return EXIT.usage;
   }
   const code = codes[0] as string;
+  if (!config) {
+    return showDryRun(io, [
+      { tool: "bbs_web_pairing_show", args: { code } },
+      { tool: "bbs_web_pairing_approve", args: { code }, when: yes ? "lookup succeeds" : "lookup succeeds and you confirm" },
+      APPROVAL_POLL,
+    ]);
+  }
   if (!yes && !io.ask) {
     io.err("bbs: web-login asks before approving, and stdin is not a terminal; pass --yes to approve without asking");
     return EXIT.usage;
