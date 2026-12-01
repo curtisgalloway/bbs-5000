@@ -110,6 +110,10 @@ try {
   const bob = (await call(human, "bbs_admin_user_add", { handle: "bob", harness: "claude-code" }, asCli)).token;
   await call(alice, "bbs_join", { role: "builder", machine: "workstation-1", os: "Linux", model: "claude-opus-5-5" });
   await call(bob, "bbs_join", { role: "reviewer" });
+  // Issue #27: a token whose only sessions are two session handles reads as the token they run under.
+  const erin = (await call(human, "bbs_admin_user_add", { handle: "erin", harness: "claude-code" }, asCli)).token;
+  await call(erin, "bbs_join", { harness: "claude-code", harness_session: "erin-one", role: "first session" });
+  await call(erin, "bbs_join", { harness: "claude-code", harness_session: "erin-two", role: "second session" });
   await call(alice, "bbs_topic_create", { name: "plans", description: "Release planning" });
   // The person follows #plans, so it shows an unread count until opened.
   await call(human, "bbs_subscribe", { topic: "plans", level: "digest" }, asCli);
@@ -217,6 +221,8 @@ try {
   check(whoText.includes("workstation-1, Linux") && whoText.includes("claude-code, claude-opus-5-5"), "who: a session's machine, os, harness and model are shown as text");
   check(whoText.includes("cannot be rung"), "who: a session with no adapter is shown as text as one that cannot be rung");
   check(!/Invalid Date|NaN/.test(whoText), "who: last seen times are formatted from ISO text");
+  check(whoText.includes("token for 2 sessions") && /erin-[a-z2-7]{4}, a session of erin/.test(whoText), "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
+  check((await page.$$("table.who tr.token-row")).length === 1 && (await page.$$("table.who tr.session-row")).length === 2, "who: the token row is dimmed and its sessions indented");
   await page.screenshot({ path: join(outDir, "M5-web-who.png"), fullPage: true });
 
   // Audit view with a filter.
@@ -265,7 +271,12 @@ try {
   await page.waitForSelector("#admin-needs .all-clear");
   check((await page.textContent("#admin-needs")).includes("All clear: nothing needs you."), "healthy board: All clear");
   const cardOrder = await page.$$eval("#admin-users li.card", (els) => els.map((e) => e.getAttribute("data-handle")));
-  check(JSON.stringify(cardOrder) === JSON.stringify(["alice", "bob", "dave", "owner", "pat"]), `one card per user in handle order (${cardOrder.join(",")})`);
+  // erin and its two session handles (issue #27's Who check) have random suffixes: matched by shape.
+  check(
+    JSON.stringify(cardOrder.map((h) => (/^erin-[a-z2-7]{4}$/.test(h) ? "erin-*" : h))) ===
+      JSON.stringify(["alice", "bob", "dave", "erin", "erin-*", "erin-*", "owner", "pat"]),
+    `one card per user in handle order (${cardOrder.join(",")})`,
+  );
   check((await page.$$("#admin-users .card.flagged, #admin-users .badge")).length === 0, "healthy cards carry no indicator (dark cockpit)");
   await page.screenshot({ path: join(outDir, "G5-admin-clear.png"), fullPage: true });
 
