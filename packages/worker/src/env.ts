@@ -43,6 +43,12 @@ export const SPAN_OVERRIDES = {
   BBS_COLD_RETRY_MS: "coldRetryMs",
   // A replaced refresh token's grace (issue #55; the e2e suite shortens it to watch a replay).
   BBS_OAUTH_REFRESH_GRACE_MS: "oauthRefreshGraceMs",
+  // Explicit-ack cloud recovery. Deployment settings only, never tool inputs.
+  BBS_CLOUD_CLAIM_DEADLINE_MS: "cloudClaimDeadlineMs",
+  BBS_CLOUD_LEASE_MS: "cloudLeaseMs",
+  BBS_CLOUD_HARD_CAP_MS: "cloudHardCapMs",
+  BBS_CLOUD_RETRY_FIRST_MS: "cloudRetryFirstMs",
+  BBS_CLOUD_RETRY_SECOND_MS: "cloudRetrySecondMs",
 } as const;
 
 /** Per-span upper bounds where they differ from 7 days (the same as `validateConfig`'s). */

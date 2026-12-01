@@ -14,6 +14,8 @@
  * the `meta` rows and the Lobby topic before the first `act`.
  */
 
+import { reqTopic } from "./params.ts";
+import { adminCloudEnable, adminCloudResume, cloudSubscribe, cloudRegisterReceiver, cloudUnsubscribe, cloudNextDue, cloudClaimDeliveries, cloudSubscriptionAllowed, cloudFinishDelivery, cloudReceiverReport, inboxClaim, inboxRenew, inboxAck, inboxMutation, inboxColdTarget, cloudStatus, guardCloudAction, type CloudSubscribeInput, type CloudDelivery, type CloudFinishInput, type CloudReceiverReportInput, type CloudReceiverReportDisposition } from "./actions/cloud.ts";
 import {
   chainValueAfter,
   GENESIS_HASH,
@@ -24,6 +26,22 @@ import {
   type Sha256,
 } from "./audit.ts";
 import { lobbyUnmute } from "./actions/admin.ts";
+import {
+  eventsClaimDeliveries,
+  eventsFinishDelivery,
+  eventsNextDue,
+  eventsStatus,
+  eventsSubscribe,
+  eventsSubscriptionAllowed,
+  eventsTrigger,
+  eventsUnsubscribe,
+  type EventsDelivery,
+  type EventsDeliveryDisposition,
+  type EventsDeliveryStatus,
+  type EventsFinishInput,
+  type EventsSubscribeInput,
+  type EventsSubscriptionStatus,
+} from "./actions/events.ts";
 import {
   archiveScan,
   archiveScanSchedule,
@@ -190,6 +208,13 @@ import {
 /** Actions callable through `act`. */
 export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze({
   join,
+  admin_cloud_enable: adminCloudEnable,
+  admin_cloud_resume: adminCloudResume,
+  inbox_claim: inboxClaim,
+  inbox_renew: inboxRenew,
+  inbox_ack: inboxAck,
+  inbox_act: { name: "inbox_act", kind: "change", run: (tx, p) => inboxMutation(tx, p, PUBLIC_ACTIONS) },
+  cloud_status: cloudStatus,
   topic_create: topicCreate,
   topics,
   post,
@@ -1108,6 +1133,82 @@ export class Board implements AuditExporter, ColdExporter {
     return this.#run(ctx, "oauth_decide", oauthDecide, params, () => this.#loadActor(ctx), { userCall: true });
   }
 
+  cloudSubscribe(ctx: CallContext, params: CloudSubscribeInput): ActResult<{ id: string; expiresAt: number }> {
+    const grantCtx = eventsGrantContext(ctx);
+    return this.#run(grantCtx, cloudSubscribe.name, cloudSubscribe, params, () => this.#loadActor(grantCtx), { userCall: true }) as ActResult<{ id: string; expiresAt: number }>;
+  }
+  cloudRegisterReceiver(ctx: CallContext, params: Omit<CloudSubscribeInput, "ownerSessionId"> & { handle: string }): ActResult<{ id: string; expiresAt: number | null }> {
+    return this.#run(ctx, cloudRegisterReceiver.name, cloudRegisterReceiver, params, () => this.#loadActor(ctx), { userCall: true }) as ActResult<{ id: string; expiresAt: number | null }>;
+  }
+  cloudUnsubscribe(ctx: CallContext, params: { id: string; ownerSessionId: string }): ActResult<{ id: string; removed: boolean }> {
+    const grantCtx = eventsGrantContext(ctx);
+    return this.#run(grantCtx, cloudUnsubscribe.name, cloudUnsubscribe, params, () => this.#loadActor(grantCtx), { userCall: true }) as ActResult<{ id: string; removed: boolean }>;
+  }
+  cloudNextDue(transport: "mcp" | "receiver" = "mcp"): number | null { return cloudNextDue(this.#sql, this.#now(), this.config.doorbellDebounceMs, transport); }
+  cloudClaimDeliveries(params: { transport?: "mcp" | "receiver" } = {}): ActResult<{ deliveries: CloudDelivery[] }> | null {
+    const due = this.cloudNextDue(params.transport);
+    if (due === null || due > this.#now()) return null;
+    return this.#run(SYSTEM_CTX, cloudClaimDeliveries.name, cloudClaimDeliveries, params, () => SYSTEM_ACTOR) as ActResult<{ deliveries: CloudDelivery[] }>;
+  }
+  cloudSubscriptionAllowed(delivery: CloudDelivery): boolean { return cloudSubscriptionAllowed(this.#sql, this.#now(), delivery); }
+  cloudFinishDelivery(params: CloudFinishInput): ActResult<{ disposition: string }> {
+    return this.#run(SYSTEM_CTX, cloudFinishDelivery.name, cloudFinishDelivery, params, () => SYSTEM_ACTOR) as ActResult<{ disposition: string }>;
+  }
+
+  /** Trusted receiver diagnostics only; the Worker verifies HMAC before calling this internal method. */
+  cloudReceiverReport(params: CloudReceiverReportInput): ActResult<{ disposition: CloudReceiverReportDisposition }> {
+    return this.#run(SYSTEM_CTX, cloudReceiverReport.name, cloudReceiverReport, params, () => SYSTEM_ACTOR) as ActResult<{ disposition: CloudReceiverReportDisposition }>;
+  }
+
+  /** MCP Events enrollments live under the OAuth grant across board sessions. */
+  eventsSubscribe(ctx: CallContext, params: EventsSubscribeInput): ActResult<{ id: string; expiresAt: number }> {
+    const grantCtx = eventsGrantContext(ctx);
+    return this.#run(grantCtx, eventsSubscribe.name, eventsSubscribe, params, () => this.#loadActor(grantCtx), {
+      userCall: true,
+    }) as ActResult<{ id: string; expiresAt: number }>;
+  }
+
+  eventsUnsubscribe(ctx: CallContext, params: { id: string }): ActResult<{ id: string; removed: boolean }> {
+    const grantCtx = eventsGrantContext(ctx);
+    return this.#run(grantCtx, eventsUnsubscribe.name, eventsUnsubscribe, params, () => this.#loadActor(grantCtx), {
+      userCall: true,
+    }) as ActResult<{ id: string; removed: boolean }>;
+  }
+
+  eventsTrigger(ctx: CallContext, params: { testId: string; eventId: string }): ActResult<{ eventId: string; queued: number }> {
+    return this.#run(ctx, eventsTrigger.name, eventsTrigger, params, () => this.#loadActor(ctx), {
+      userCall: true,
+    }) as ActResult<{ eventId: string; queued: number }>;
+  }
+
+  eventsStatus(ctx: CallContext): ActResult<{ subscriptions: EventsSubscriptionStatus[]; deliveries: EventsDeliveryStatus[] }> {
+    return this.#run(ctx, eventsStatus.name, eventsStatus, {}, () => this.#loadActor(ctx), {
+      userCall: true,
+    }) as ActResult<{ subscriptions: EventsSubscriptionStatus[]; deliveries: EventsDeliveryStatus[] }>;
+  }
+
+  eventsNextDue(): number | null {
+    return eventsNextDue(this.#sql, this.#now());
+  }
+
+  eventsClaimDeliveries(): ActResult<{ deliveries: EventsDelivery[] }> | null {
+    const due = this.eventsNextDue();
+    if (due === null || due > this.#now()) return null;
+    return this.#run(
+      SYSTEM_CTX, eventsClaimDeliveries.name, eventsClaimDeliveries, {}, () => SYSTEM_ACTOR,
+    ) as ActResult<{ deliveries: EventsDelivery[] }>;
+  }
+
+  eventsSubscriptionAllowed(delivery: EventsDelivery): boolean {
+    return eventsSubscriptionAllowed(this.#sql, this.#now(), delivery);
+  }
+
+  eventsFinishDelivery(params: EventsFinishInput): ActResult<{ disposition: EventsDeliveryDisposition }> {
+    return this.#run(
+      SYSTEM_CTX, eventsFinishDelivery.name, eventsFinishDelivery, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ disposition: EventsDeliveryDisposition }>;
+  }
+
   /**
    * Authenticate the client of a `POST /oauth/token` or `POST /oauth/revoke`
    * request (design §9 "Client authentication"). A public client (stored
@@ -1984,6 +2085,23 @@ export class Board implements AuditExporter, ColdExporter {
     return coldRestoreKey(this.#sql, ctx.handle, args);
   }
 
+  /** Read-only preflight for a fenced restore; the fence is checked again after external I/O. */
+  inboxColdRestoreTarget(ctx: CallContext, params: unknown): ActResult<{topic:string;key:string}|null> {
+    const def: ActionDef={name:"inbox_act",kind:"read",renewsLeases:()=>false,run:(tx,p)=>({value:inboxColdTarget(tx,p),audit:{}})};
+    return this.#run(ctx,"inbox_act",def,params,()=>this.#loadActor(ctx),{userCall:true}) as ActResult<{topic:string;key:string}|null>;
+  }
+
+  restoreInboxTopic(ctx: CallContext, params: unknown, target: {topic:string;key:string}, body: string|null, error?: string): ActResult {
+    const def: ActionDef={name:"inbox_act",kind:"change",run:(tx,p)=>inboxMutation(tx,p,{
+      ...PUBLIC_ACTIONS,
+      topic_unarchive: {...topicRestore,run:(inner,args)=>{
+        if(reqTopic(asRecord(args))!==target.topic)throw new BbsError("conflict","cold restore target changed");
+        return topicRestore.run(inner,{topic:target.topic,key:target.key,...(body!==null?{body}:{}),...(error!==undefined?{error}:{})});
+      }},
+    })};
+    return this.#run(ctx,"inbox_act",def,params,()=>this.#loadActor(ctx),{userCall:true});
+  }
+
   /**
    * Restore a cold topic from the object the shell read at `key` (or the
    * error reading it). Checked and audited like any user call
@@ -2149,6 +2267,7 @@ export class Board implements AuditExporter, ColdExporter {
           ...(this.#server ? { server: this.#server } : {}),
           approval: this.#approval,
         };
+        if (options.userCall) guardCloudAction(tx, action, def);
         const outcome: ActionOutcome = def.run(tx, params as Record<string, unknown>);
         // Doorbells and notices for this action's notification work, in the
         // same transaction, recorded on the same audit row (M2).
@@ -2240,6 +2359,8 @@ export class Board implements AuditExporter, ColdExporter {
    * audit rows carry the session and a `bbs_join` updates it in place. The
    * argument wins when both are present. One that names no such session (unknown,
    * ended, another handle's, malformed) is ignored: the call goes on unbound.
+   * A static agent on MCP may instead name its own live non-grant session.
+   * It never resolves a child handle or uses the MCP hash fallback.
    * Anywhere else both are dropped.
    */
   #bindMcpSession(actor: Actor, ctx: CallContext): CallContext {
@@ -2247,6 +2368,17 @@ export class Board implements AuditExporter, ColdExporter {
     if (rest.mcpSession === undefined && sessionArg === undefined) return ctx;
     if (rest.oauthGrant === undefined || actor.kind !== "agent") {
       const { mcpSession: _ignored, ...bare } = rest;
+      if (
+        actor.kind === "agent" && rest.via === "mcp" && rest.oauthGrant === undefined &&
+        rest.session === undefined && sessionArg !== undefined
+      ) {
+        const named = this.#sql.one<{ id: string }>(
+          "SELECT id FROM sessions WHERE id = ? AND handle = ? AND via_grant = 0 AND state <> 'gone'",
+          sessionArg,
+          actor.handle,
+        );
+        if (named) return { ...bare, session: named.id };
+      }
       return bare;
     }
     if (rest.session !== undefined) return rest;
@@ -2434,6 +2566,10 @@ const DISCONNECT_RANK: Record<DisconnectNotification["reason"] | "none", number>
 export function countsAsActivity(actor: Actor, ctx: CallContext, def: ActionDef): boolean {
   if (actor.kind !== "human" || ctx.via !== "web") return true;
   return def.kind === "change" && def.passive !== true;
+}
+
+function eventsGrantContext({ handle, via, requestId, oauthGrant }: CallContext): CallContext {
+  return { handle, via, requestId, oauthGrant };
 }
 
 /** A refusal as an `ActResult`, carrying the audit row (if any) the sign-in guards wrote. */

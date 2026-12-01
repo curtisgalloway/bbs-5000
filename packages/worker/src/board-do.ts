@@ -31,6 +31,9 @@ import {
   type Via,
 } from "@bbs-5000/core";
 import { DoSql } from "./do-sql.ts";
+import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
+import { deliverInboxEvent } from "./inbox-events.ts";
+import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
 import { R2ColdStore } from "./r2-cold-store.ts";
 import { auditSinkFromEnv, MAX_LEASE_MS, MIN_LEASE_MS, spansFromEnv, type AuditEnv } from "./env.ts";
@@ -53,7 +56,20 @@ export const WS_REQUEST_HEADER = "x-bbs-request-id";
 /** SHA-256 of the token the upgrade was authenticated with (M4b, B48). */
 export const WS_TOKEN_HASH_HEADER = "x-bbs-ws-token-sha256";
 
-export interface Env extends AuditEnv {
+export interface Env extends AuditEnv, ReceiverEnv {
+  /** Isolated test deployment only; never enabled by the normal setup command. */
+  BBS_MCP_EVENTS_TEST?: string;
+  /** Opt-in inbox wake transport; explicit-ack handles are enabled separately by a human admin. */
+  BBS_MCP_INBOX_EVENTS?: string;
+  BBS_CLOUD_CLAIM_DEADLINE_MS?: string;
+  BBS_CLOUD_LEASE_MS?: string;
+  BBS_CLOUD_HARD_CAP_MS?: string;
+  BBS_CLOUD_RETRY_FIRST_MS?: string;
+  BBS_CLOUD_RETRY_SECOND_MS?: string;
+  /** Base64 AES-256 key, stored as a deployment secret. */
+  BBS_MCP_EVENTS_KEY?: string;
+  /** Exact trusted HTTPS callback hostnames, comma separated. No wildcard domains. */
+  BBS_MCP_EVENTS_CALLBACK_HOSTS?: string;
   BOARD: DurableObjectNamespace<BoardDO>;
   /** The web view's static files (wrangler.jsonc `assets.binding`); the Worker serves them itself. */
   ASSETS: Fetcher;
@@ -213,10 +229,14 @@ export class BoardDO extends DurableObject<Env> {
 
   /** The earliest of the next timer and, with a sink, the next audit export or prune. */
   #nextAlarm(): number | null {
-    const timer = this.#board.nextTimerDue();
+    const ordinary = this.#board.nextTimerDue();
+    const events = this.#eventsEnabled() ? this.#board.eventsNextDue() : null;
     const cold = this.#nextColdDue();
     const earliest = (a: number | null, b: number | null): number | null =>
       a === null ? b : b === null ? a : Math.min(a, b);
+    const cloud = this.#inboxEventsEnabled() ? this.#board.cloudNextDue("mcp") : null;
+    const receiver = receiverConfig(this.env) ? this.#board.cloudNextDue("receiver") : null;
+    const timer = earliest(earliest(ordinary, events), earliest(cloud, receiver));
     if (!this.#sink) return earliest(timer, cold);
     let exp = this.#board.nextAuditExportDue();
     if (exp !== null) exp = Math.max(exp, this.#exportNotBefore);
@@ -269,7 +289,141 @@ export class BoardDO extends DurableObject<Env> {
     // Audit export last: it awaits the sink.
     await this.#exportAudit();
     await this.#exportCold();
+    await this.#deliverEvents();
+    await this.#deliverInboxEvents();
+    await this.#deliverReceiverEvents();
     await this.#syncAlarm();
+  }
+
+  #eventsEnabled(): boolean {
+    return this.env.BBS_MCP_EVENTS_TEST === "1" && validateMcpEventEncryptionKey(this.env.BBS_MCP_EVENTS_KEY);
+  }
+
+  #inboxEventsEnabled(): boolean {
+    return this.env.BBS_MCP_INBOX_EVENTS === "1" && validateMcpEventEncryptionKey(this.env.BBS_MCP_EVENTS_KEY);
+  }
+
+  async cloudSubscribe(ctx: CallContext, params: Parameters<Board["cloudSubscribe"]>[1]) {
+    if (!this.#inboxEventsEnabled()) throw new Error("MCP inbox events are disabled");
+    const result = this.#board.cloudSubscribe(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async cloudUnsubscribe(ctx: CallContext, params: Parameters<Board["cloudUnsubscribe"]>[1]) {
+    if (!this.#inboxEventsEnabled()) throw new Error("MCP inbox events are disabled");
+    const result = this.#board.cloudUnsubscribe(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async cloudRegisterReceiver(ctx: CallContext, params: Parameters<Board["cloudRegisterReceiver"]>[1]) {
+    const config = receiverConfig(this.env);
+    if (!config || !config.handles.has(params.handle)) throw new Error("Cloud receiver is disabled for this handle");
+    const result = this.#board.cloudRegisterReceiver(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async cloudReceiverReport(params: Parameters<Board["cloudReceiverReport"]>[0]) {
+    const config = receiverConfig(this.env);
+    if (!config || !config.handles.has(params.handle)) throw new Error("Cloud receiver is disabled for this handle");
+    // Called by the Worker only after authenticating the purpose-bound HMAC.
+    const result = this.#board.cloudReceiverReport(params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async #deliverReceiverEvents(): Promise<void> {
+    const config = receiverConfig(this.env);
+    if (!config) return;
+    const claimed = this.#board.cloudClaimDeliveries({ transport: "receiver" });
+    await this.#syncAlarm();
+    if (!claimed?.ok) return;
+    await Promise.all(claimed.value.deliveries.map(async (delivery) => {
+      const status = await deliverReceiverStart(delivery, this.env.BBS_MCP_EVENTS_KEY!, config, {
+        beforeSend: () => this.#board.cloudSubscriptionAllowed(delivery),
+      });
+      this.#board.cloudFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
+    }));
+  }
+
+  /** Core reserves starts and owns recovery; a successful webhook only records delivery. */
+  async #deliverInboxEvents(): Promise<void> {
+    if (!this.#inboxEventsEnabled()) return;
+    const claimed = this.#board.cloudClaimDeliveries({ transport: "mcp" });
+    // This call also advances due recovery deadlines, even when no delivery is returned.
+    await this.#syncAlarm();
+    if (!claimed?.ok) return;
+    await Promise.all(claimed.value.deliveries.map(async (delivery) => {
+      const status = await deliverInboxEvent(delivery, this.env.BBS_MCP_EVENTS_KEY!, {
+        callbackHosts: this.env.BBS_MCP_EVENTS_CALLBACK_HOSTS,
+        beforeSend: () => this.#board.cloudSubscriptionAllowed(delivery),
+      });
+      this.#board.cloudFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
+    }));
+  }
+
+  #requireEvents(): void {
+    if (!this.#eventsEnabled()) throw new Error("MCP Events test is disabled");
+  }
+
+  async eventsSubscribe(ctx: CallContext, params: Parameters<Board["eventsSubscribe"]>[1]) {
+    this.#requireEvents();
+    const result = this.#board.eventsSubscribe(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async eventsUnsubscribe(ctx: CallContext, params: Parameters<Board["eventsUnsubscribe"]>[1]) {
+    this.#requireEvents();
+    const result = this.#board.eventsUnsubscribe(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  async eventsTrigger(ctx: CallContext, params: Parameters<Board["eventsTrigger"]>[1]) {
+    this.#requireEvents();
+    const result = this.#board.eventsTrigger(ctx, params);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  eventsStatus(ctx: CallContext) {
+    this.#requireEvents();
+    return this.#board.eventsStatus(ctx);
+  }
+
+  /** Persistent claims, bounded concurrency, and a fresh authorization check before sending. */
+  async #deliverEvents(): Promise<void> {
+    if (!this.#eventsEnabled()) return;
+    const claimed = this.#board.eventsClaimDeliveries();
+    if (!claimed?.ok) return;
+    // Persist the claim-lease wakeup before awaiting outbound I/O. A restart
+    // or interrupted request must not leave unattended deliveries stranded.
+    await this.#syncAlarm();
+    await Promise.all(claimed.value.deliveries.map(async (delivery) => {
+      let status: "delivered" | "retry" | "failed" = "failed";
+      try {
+        const target = await decryptMcpEventDelivery(delivery.encryptedDelivery, delivery.subscriptionId, this.env.BBS_MCP_EVENTS_KEY!);
+        if (this.#board.eventsSubscriptionAllowed(delivery)) {
+          const result = await sendMcpEvent(target, delivery.subscriptionId, {
+            eventId: delivery.eventId,
+            name: MCP_TEST_EVENT_NAME,
+            timestamp: new Date(delivery.createdAt).toISOString(),
+            data: { test_id: delivery.testId },
+            cursor: null,
+          }, {
+            callbackHosts: this.env.BBS_MCP_EVENTS_CALLBACK_HOSTS,
+            beforeSend: () => this.#board.eventsSubscriptionAllowed(delivery),
+          });
+          status = result.accepted ? "delivered" : result.retryable ? "retry" : "failed";
+        } else status = "retry"; // Core cancels revoked claims; rotation retries with the current ciphertext.
+      } catch {
+        // Configuration and decryption errors are terminal; never log their inputs.
+      }
+      this.#board.eventsFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
+    }));
   }
 
   /**

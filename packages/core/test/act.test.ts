@@ -75,6 +75,14 @@ function scenario(f: Fixture) {
       f.clock.t + 60_000,
     );
   }
+  // Explicit-ack actions share a socket-authenticated fixture with an empty stable batch.
+  if (!f.sql.one("SELECT handle FROM users WHERE handle='cloud-runner'")) f.addUser("cloud-runner");
+  f.sql.exec("INSERT INTO sessions(id,handle,state,attached_at,ws_open) VALUES ('s_cloudfixture0001','cloud-runner','idle',?,1)",f.clock.t);
+  f.sql.exec("INSERT INTO cloud_handles(handle) VALUES ('cloud-runner')");
+  f.sql.exec("INSERT INTO cloud_batches(id,handle,snapshot,created_at) VALUES ('cb_scenario','cloud-runner',?,?)",JSON.stringify({selection:{wakeTopics:[],digestTopics:[],messageIds:[],noticeIds:[]},wake:[],digest:[],notices:[],wake_through_seq:0,digest_through_seq:0,dropped_notices:0,truncated:false}),f.clock.t);
+  f.sql.exec("INSERT INTO cloud_attempts(id,handle,subscription_id,doorbell_id,state,created_at,deadline_at,batch_id) VALUES ('ca_scenario','cloud-runner','local','d_scenario','pending',?,?,'cb_scenario')",f.clock.t,f.clock.t+60000);
+  const cloudCtx:CallContext={handle:"cloud-runner",via:"api",session:"s_cloudfixture0001"};
+  const cloudFence=()=>({batch_id:"cb_scenario",fence:f.sql.one<{fence:string}>("SELECT fence FROM cloud_attempts WHERE id='ca_scenario'")!.fence});
   const items: {
     as: string;
     action: string;
@@ -138,6 +146,13 @@ function scenario(f: Fixture) {
     // Issue #55: connector approvals (the request, decision and token calls are not tools).
     { as: ADMIN, action: "oauth_grants", params: {}, target: ["user", ADMIN], audited: false },
     { as: ADMIN, action: "oauth_grant_revoke", params: { id: "og_scenario" }, target: ["oauth_grant", "og_scenario"], audited: true },
+    { as: ADMIN, action:"admin_cloud_enable", params:{handle:"cloud-runner"}, target:["user","cloud-runner"], audited:true },
+    { as:"cloud-runner", action:"cloud_status", params:{}, target:["user","cloud-runner"], audited:false, ctx:cloudCtx },
+    { as:"cloud-runner", action:"inbox_claim", params:{attempt_id:"ca_scenario",execution_id:"scenario",request_id:"scenario"}, target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
+    { as:"cloud-runner", action:"inbox_renew", params:cloudFence, target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
+    { as:"cloud-runner", action:"inbox_act", params:()=>({...cloudFence(),op_id:"set-role",action:"role_set",args:{role:"coordinator"}}), target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
+    { as:"cloud-runner", action:"inbox_ack", params:()=>({...cloudFence(),dispositions:[]}), target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
+    { as:ADMIN, action:"admin_cloud_resume", params:{handle:"cloud-runner"}, target:["user","cloud-runner"], audited:true },
   ];
   return items.map((s) => ({ ...s, ctx: s.ctx ?? f.ctx(s.as) }));
 }
@@ -157,7 +172,7 @@ describe("act", () => {
     ok(f.board.act(f.ctx("bob"), "join", {}));
     for (const s of scenario(f)) {
       const before = f.auditRows().length;
-      const r = f.board.act(s.ctx, s.action, s.params);
+      const r = f.board.act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
       expect(r.ok, `${s.action}: ${r.ok ? "" : r.error.message}`).toBe(true);
       const rows = f.auditRows().slice(before);
       expect(rows, s.action).toHaveLength(s.audited ? 1 : 0);
@@ -352,7 +367,7 @@ describe("guard: no table is written outside act", () => {
     if (!rec) throw new Error("no recorder");
     f.addUser("alice");
     f.addUser("bob");
-    for (const s of scenario(f)) f.board.act(s.ctx, s.action, s.params);
+    for (const s of scenario(f)) f.board.act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
     // Failures and denials too.
     f.board.act(f.ctx("alice"), "post", { topic: "missing", body: "x" });
     f.board.act(f.ctx("alice"), "audit", {});

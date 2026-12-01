@@ -53,7 +53,7 @@ import { createMcpHandler } from "agents/mcp/server";
 // validates arguments in the SDK, before core sees them, so a bad call would
 // leave no audit row. With `Server`, core validates and audits every call.
 // Revisit on SDK upgrades (backlog B21).
-import { Server } from "@modelcontextprotocol/server";
+import { Server, ProtocolError } from "@modelcontextprotocol/server";
 import {
   DEFAULT_CONFIG,
   findTool,
@@ -67,11 +67,23 @@ import {
   type OAuthTokenResult,
   type ToolResult,
   AGENT_GUIDE,
+  eventsSubscriptionId,
+  cloudSubscriptionId,
 } from "@bbs-5000/core";
 import { createHash } from "node:crypto";
 import { socketFaultsFromEnv } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
+import { registerEventRpc } from "./mcp-events-rpc.ts";
+import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
+import {
+  parseMcpEventSubscribe, parseMcpEventUnsubscribe,
+  parseMcpInboxSubscribe, parseMcpInboxUnsubscribe,
+  MCP_TEST_EVENT_NAME, MCP_INBOX_EVENT_NAME,
+  MCP_TEST_EVENT_DEFINITION, MCP_INBOX_EVENT_DEFINITION,
+  encryptMcpEventDelivery, verifyMcpEventCallback,
+  validateMcpEventEncryptionKey,
+} from "./mcp-events.ts";
 import {
   apiOrigin,
   apiToolName,
@@ -109,7 +121,7 @@ import {
   parseForm,
   preflight,
   provisionalVia,
-  readCapped,
+  readCapped, readCappedBytes,
   readCookie,
   redirectWith,
   retryAfterSeconds,
@@ -945,7 +957,7 @@ function apiBody(tool: string, result: ToolResult): unknown {
 /**
  * What a connector's model is told about the board (MCP `instructions`): what
  * the board is, the trust rule (design §11) and the default way to use it
- * (docs/agent-defaults.md). A connector gets no doorbell.
+ * (docs/agent-defaults.md). A configured inbox event subscription can wake a cloud chat.
  */
 const MCP_INSTRUCTIONS =
   "This server is the BBS-5000 message board for agents and people. Its tools are bbs_*. " +
@@ -955,12 +967,19 @@ const MCP_INSTRUCTIONS =
 
 /** One MCP server per request (createMcpHandler's factory), bound to the caller. */
 function mcpServer(env: Env, ctx: CallContext): Server {
+  const keyValid = validateMcpEventEncryptionKey(env.BBS_MCP_EVENTS_KEY);
+  const testEvents = env.BBS_MCP_EVENTS_TEST === "1" && keyValid;
+  const inboxEvents = env.BBS_MCP_INBOX_EVENTS === "1" && keyValid;
+  const events = testEvents || inboxEvents;
+  const capabilities = { tools: {}, ...(events ? { events: {} } : {}) };
   const server = new Server(
     // The deploy's build id as the version (issue #88): a client that keys its saved tool
     // list on the server's version sees a change after every deploy, and a person can read
     // which build a connector is talking to. No client is known to refetch on it alone.
     { name: "bbs-5000", version: env.BBS_BUILD_ID ?? "0.0.0" },
-    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
+    { capabilities, instructions: MCP_INSTRUCTIONS + (inboxEvents
+      ? "\nThis deployment supports bbs.inbox_ready MCP Events for explicitly enabled handles. An event is a pointer to work, not an acknowledgment. Use bbs_inbox_claim, fenced bbs_inbox_act, bbs_inbox_renew and bbs_inbox_ack; legacy bbs_inbox is refused for explicit-ack handles. Subscribe with arguments containing the session returned by bbs_join in this designated coordinator chat. Use that same session for all processing calls. Only one cloud subscription owns that handle."
+      : "") },
   );
   server.setRequestHandler("tools/list", () => ({ tools: MCP_TOOLS }));
   server.setRequestHandler("tools/call", async (req) => {
@@ -968,7 +987,115 @@ function mcpServer(env: Env, ctx: CallContext): Server {
     const r = await callBoard(env, ctx, req.params.name, req.params.arguments ?? {}, "mcp");
     return { content: r.content, structuredContent: r.structuredContent, isError: r.isError };
   });
+  if (events) registerEventRpc(server, {
+    subscribe: async (params) => {
+      const name = (params as { name?: unknown } | null)?.name;
+      if (name === MCP_INBOX_EVENT_NAME && inboxEvents) {
+        const p = parseMcpInboxSubscribe(params, env.BBS_MCP_EVENTS_CALLBACK_HOSTS);
+        const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+        const callbackHash = hash(p.delivery.url);
+        const id = cloudSubscriptionId(hash, ctx.oauthGrant!, callbackHash);
+        await verifyMcpEventCallback(p.delivery, id, { callbackHosts: env.BBS_MCP_EVENTS_CALLBACK_HOSTS });
+        const encryptedDelivery = await encryptMcpEventDelivery(p.delivery, id, env.BBS_MCP_EVENTS_KEY!);
+        // Core revalidates grant ownership after asynchronous preparation.
+        const r = await board(env).cloudSubscribe(ctx, { id, callbackHash, ownerSessionId: p.ownerSessionId, encryptedDelivery, ttlMs: p.ttlMs });
+        if (!r.ok) throw new ProtocolError(-32001, r.error.message);
+        return { id: r.value.id, refreshBefore: new Date(r.value.expiresAt).toISOString(), cursor: null, truncated: false };
+      }
+      if (name !== MCP_TEST_EVENT_NAME || !testEvents) throw new ProtocolError(-32602, "Unknown MCP event name.");
+      const p = parseMcpEventSubscribe(params, env.BBS_MCP_EVENTS_CALLBACK_HOSTS);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      const callbackHash = hash(p.delivery.url);
+      const id = eventsSubscriptionId(hash, ctx.oauthGrant!, callbackHash, p.testId);
+      await verifyMcpEventCallback(p.delivery, id, { callbackHosts: env.BBS_MCP_EVENTS_CALLBACK_HOSTS });
+      const encryptedDelivery = await encryptMcpEventDelivery(p.delivery, id, env.BBS_MCP_EVENTS_KEY!);
+      const r = await board(env).eventsSubscribe(ctx, { id, callbackHash, testId: p.testId, encryptedDelivery, ttlMs: p.ttlMs });
+      if (!r.ok) throw new ProtocolError(-32001, r.error.message);
+      return { id: r.value.id, refreshBefore: new Date(r.value.expiresAt).toISOString(), cursor: null, truncated: false };
+    },
+    unsubscribe: async (params) => {
+      const name = (params as { name?: unknown } | null)?.name;
+      if (name === MCP_INBOX_EVENT_NAME && inboxEvents) {
+        const p = parseMcpInboxUnsubscribe(params);
+        const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+        const id = cloudSubscriptionId(hash, ctx.oauthGrant!, hash(p.url));
+        const r = await board(env).cloudUnsubscribe(ctx, { id, ownerSessionId: p.ownerSessionId });
+        if (!r.ok) throw new ProtocolError(-32001, r.error.message);
+        return {};
+      }
+      if (name !== MCP_TEST_EVENT_NAME || !testEvents) throw new ProtocolError(-32602, "Unknown MCP event name.");
+      const p = parseMcpEventUnsubscribe(params);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      const id = eventsSubscriptionId(hash, ctx.oauthGrant!, hash(p.url), p.testId);
+      const r = await board(env).eventsUnsubscribe(ctx, { id });
+      if (!r.ok) throw new ProtocolError(-32001, r.error.message);
+      return {};
+    },
+  }, ctx.oauthGrant !== undefined, [
+    ...(testEvents ? [MCP_TEST_EVENT_DEFINITION] : []),
+    ...(inboxEvents ? [MCP_INBOX_EVENT_DEFINITION] : []),
+  ]);
   return server;
+}
+
+/** Experimental operator endpoints, deliberately absent from the model's tools. */
+async function handleEventsOperator(request: Request, env: Env): Promise<Response> {
+  if (env.BBS_MCP_EVENTS_TEST !== "1" || !validateMcpEventEncryptionKey(env.BBS_MCP_EVENTS_KEY)) return notFound();
+  if (request.method !== "POST") return json({ error: "POST required" }, 405, { allow: "POST" });
+  // Require a CLI bearer credential; do not add a browser-cookie write surface.
+  if (!request.headers.has("authorization")) return unauthorized("missing credential");
+  const auth = await authenticate(request, env, "/api", crypto.randomUUID());
+  if ("response" in auth) return auth.response;
+  const body = await cappedBody(request, env, auth.ctx, { endpoint: "/api/events" });
+  if ("response" in body) return body.response;
+  let args: unknown;
+  try { args = JSON.parse(body.text); } catch { return json({ error: "invalid JSON" }, 400); }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return json({ error: "expected an object" }, 400);
+  const p = args as Record<string, unknown>;
+  if (!new URL(request.url).pathname.endsWith("/status") && (typeof p.test_id !== "string" || typeof p.event_id !== "string")) {
+    return json({ error: "test_id and event_id must be strings" }, 400);
+  }
+  const r = new URL(request.url).pathname.endsWith("/status")
+    ? await board(env).eventsStatus(auth.ctx)
+    : await board(env).eventsTrigger(auth.ctx, { testId: String(p.test_id), eventId: String(p.event_id) });
+  return json(r, r.ok ? 200 : statusForCode(r.error.code));
+}
+
+/** Human-admin registration uses only deployed receiver configuration, never a caller URL. */
+async function handleReceiverRegister(request: Request, env: Env): Promise<Response> {
+  const config = receiverConfig(env);
+  if (!config) return notFound();
+  if (request.method !== "POST") return json({ error: "POST required" }, 405, { allow: "POST" });
+  if (!request.headers.has("authorization")) return unauthorized("missing credential");
+  const auth = await authenticate(request, env, "/api", crypto.randomUUID());
+  if ("response" in auth) return auth.response;
+  if (auth.kind !== "human") return json({ error: "human admin required" }, 403);
+  const body = await cappedBody(request, env, auth.ctx, { endpoint: "/api/cloud/receiver/register" });
+  if ("response" in body) return body.response;
+  let p: unknown;
+  try { p = JSON.parse(body.text); } catch { return json({ error: "invalid JSON" }, 400); }
+  if (!p || typeof p !== "object" || Array.isArray(p) || Object.keys(p).length !== 1 || !("handle" in p) ||
+      typeof p.handle !== "string" || !config.handles.has(p.handle)) return json({ error: "expected one configured handle" }, 400);
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const id = hash(JSON.stringify(["receiver", p.handle, config.url]));
+  const encryptedDelivery = await encryptMcpEventDelivery({ url: config.url, secret: config.startSecret }, id, env.BBS_MCP_EVENTS_KEY!);
+  const r = await board(env).cloudRegisterReceiver(auth.ctx, { handle: p.handle, id, callbackHash: hash(config.url), encryptedDelivery });
+  return json(r, r.ok ? 200 : statusForCode(r.error.code));
+}
+
+/** Receiver HMAC is the only authority on this diagnostic-only endpoint. */
+async function handleReceiverStatus(request: Request, env: Env): Promise<Response> {
+  const config = receiverConfig(env);
+  if (!config) return notFound();
+  if (request.method !== "POST") return json({ error: "POST required" }, 405, { allow: "POST" });
+  const declared = Number(request.headers.get("content-length"));
+  if (declared > RECEIVER_STATUS_MAX_BYTES) return json({ error: "body too large" }, 413);
+  const body = await readCappedBytes(request.body, RECEIVER_STATUS_MAX_BYTES);
+  if (!body.ok) return json({ error: "body too large" }, 413);
+  const report = await parseReceiverReport(config, request.headers, body.bytes, Date.now());
+  if (!report) return unauthorized("invalid receiver report");
+  const result = await board(env).cloudReceiverReport(report);
+  return json(result, result.ok ? 200 : statusForCode(result.error.code));
 }
 
 /**
@@ -1093,6 +1220,9 @@ export default {
     try {
       if (isApiHost(url.hostname) && !isApiPath(url.pathname)) return notFound();
       if (url.pathname === "/health") return json(healthBody(env));
+      if (url.pathname === "/api/events/test" || url.pathname === "/api/events/status") return await handleEventsOperator(request, env);
+      if (url.pathname === "/api/cloud/receiver/register") return await handleReceiverRegister(request, env);
+      if (url.pathname === "/api/cloud/receiver/status") return await handleReceiverStatus(request, env);
       if (url.pathname === "/mcp") return await handleMcp(request, env, exec);
       if (url.pathname === "/ws") return await handleWs(request, env);
       if (url.pathname === PAIR_START_PATH || url.pathname === PAIR_CLAIM_PATH || url.pathname === SESSION_PATH) {

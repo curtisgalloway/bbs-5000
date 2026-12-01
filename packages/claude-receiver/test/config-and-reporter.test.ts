@@ -55,6 +55,20 @@ describe("HttpStatusReporter", () => {
     expect((await verify("status-secret", "start", new Headers(c.headers), c.body, now)).ok).toBe(false);
   });
 
+  it("never follows a redirect carrying the signed diagnostic body", async () => {
+    let calls = 0;
+    const r = new HttpStatusReporter({
+      url: "https://board.example.com/api/cloud/receiver/status", secret: "status-secret", now: () => 0,
+      fetch: async (_url, init) => {
+        calls++;
+        expect(init.redirect).toBe("manual");
+        return new Response(null, { status: 307, headers: { location: "https://other.example.com/" } });
+      },
+    });
+    expect(await r.report({ attempt_id: "a", handle: "h", state: "FAILED", execution_id: "e", session_id: null, error: null })).toBe(false);
+    expect(calls).toBe(1);
+  });
+
   it("returns false instead of throwing when the board is unreachable", async () => {
     const r = new HttpStatusReporter({
       url: "https://board.invalid/x",

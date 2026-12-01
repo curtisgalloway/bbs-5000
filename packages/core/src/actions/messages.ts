@@ -6,7 +6,7 @@
 import { rearmDoorbell } from "../notify.ts";
 import { asParams, foldHandle, optBool, optInt, reqString, reqTopic } from "../params.ts";
 import { wrapMessage, type MessageRow } from "../peer.ts";
-import { BbsError, denied, type ActionDef } from "../types.ts";
+import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
 import { ADMIN_LOG, checkBreaker, checkLobbyPost } from "./admin.ts";
 import { getTopic, insertMessage, LOBBY, requireActiveTopic } from "./common.ts";
 
@@ -241,6 +241,12 @@ export const inbox: ActionDef = {
   name: "inbox",
   kind: "change",
   run(tx, input) {
+    return readInbox(tx, input, true);
+  },
+};
+
+/** Shared pure selection for explicit acknowledgment; only legacy reads commit here. */
+export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     const p = asParams(input);
     const limit =
       optInt(p, "limit", 1, tx.config.inboxMaxLimit) ?? tx.config.inboxDefaultLimit;
@@ -361,7 +367,7 @@ export const inbox: ActionDef = {
     // moves only through its digest items; its mentions are tracked by the
     // mention cursor, so they are neither repeated nor skipped.
     // Only the topics read above (M2 security review, second round).
-    tx.sql.exec(
+    if (commit) tx.sql.exec(
       `UPDATE subscriptions SET last_read_seq = ?
        WHERE handle = ? AND level = 'wake' AND last_read_seq < ?
          AND topic IN (SELECT value FROM json_each(?))`,
@@ -370,7 +376,7 @@ export const inbox: ActionDef = {
       wakeThrough,
       readTopics("wake"),
     );
-    tx.sql.exec(
+    if (commit) tx.sql.exec(
       `UPDATE subscriptions SET last_read_seq = ?
        WHERE handle = ? AND level = 'digest' AND last_read_seq < ?
          AND topic IN (SELECT value FROM json_each(?))`,
@@ -379,7 +385,7 @@ export const inbox: ActionDef = {
       digestThrough,
       readTopics("digest"),
     );
-    if (wakeThrough > mentionCursor) {
+    if (commit && wakeThrough > mentionCursor) {
       tx.sql.exec(
         `INSERT INTO mention_cursors (handle, seq) VALUES (?, ?)
          ON CONFLICT (handle) DO UPDATE SET seq = excluded.seq`,
@@ -396,17 +402,17 @@ export const inbox: ActionDef = {
     );
     const noticePage = noticeRows.slice(0, limit);
     const lastNotice = noticePage.at(-1);
-    if (lastNotice) {
+    if (commit && lastNotice) {
       tx.sql.exec("DELETE FROM notices WHERE handle = ? AND id <= ?", me, Number(lastNotice.id));
     }
     // Notices the per-user cap dropped since the last call (M2 security review).
-    const drops = tx.sql.all<{ n: number }>("DELETE FROM notice_drops WHERE handle = ? RETURNING n", me);
+    const drops = commit ? tx.sql.all<{ n: number }>("DELETE FROM notice_drops WHERE handle = ? RETURNING n", me) : tx.sql.all<{ n: number }>("SELECT n FROM notice_drops WHERE handle = ?", me);
     const droppedNotices = Number(drops[0]?.n ?? 0);
-    const cleared = tx.sql.all<{ handle: string }>(
+    const cleared = commit ? tx.sql.all<{ handle: string }>(
       "DELETE FROM doorbells WHERE handle = ? RETURNING handle",
       me,
-    );
-    tx.sql.exec("DELETE FROM timers WHERE kind = 'doorbell' AND ref = ?", me);
+    ) : [];
+    if (commit) tx.sql.exec("DELETE FROM timers WHERE kind = 'doorbell' AND ref = ?", me);
     const truncated =
       wakeStop !== undefined || digestStop !== undefined || noticeRows.length > limit || moreTopics;
     // A truncated read must not leave the unread rest without a ring (issue
@@ -419,9 +425,10 @@ export const inbox: ActionDef = {
     const wakeRest =
       wakeStop !== undefined ||
       tx.sql.one("SELECT 1 AS x FROM notices WHERE handle = ? AND wake = 1 LIMIT 1", me) !== undefined;
-    const rearmed = truncated && wakeRest && rearmDoorbell(tx, me, tx.config.inboxTruncatedRingMs);
+    const rearmed = commit && truncated && wakeRest && rearmDoorbell(tx, me, tx.config.inboxTruncatedRingMs);
     return {
       value: {
+        ...(!commit ? { selection: { wakeTopics: JSON.parse(readTopics("wake")) as string[], digestTopics: JSON.parse(readTopics("digest")) as string[], noticeIds: noticePage.map(n => Number(n.id)), messageIds: [...wakePage, ...digestPage].map(m => Number(m.seq)) } } : {}),
         wake: wakePage.map(wrapMessage),
         digest: digestPage.map(wrapMessage),
         notices: noticePage.map(noticeValue),
@@ -448,5 +455,4 @@ export const inbox: ActionDef = {
         },
       },
     };
-  },
-};
+}

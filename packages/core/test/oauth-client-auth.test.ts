@@ -757,6 +757,15 @@ describe("upgrading from schema version 9 and the configuration", () => {
     const sql = new NodeSqliteSql();
     migrate(sql, 0);
     for (const stmt of [
+      "DROP TABLE cloud_dispositions",
+      "DROP TABLE cloud_operations",
+      "DROP TABLE cloud_batches",
+      "DROP TABLE cloud_attempts",
+      "DROP TABLE cloud_subscriptions",
+      "DROP TABLE cloud_handles",
+      "DROP TABLE events_deliveries",
+      "DROP TABLE events_trigger_receipts",
+      "DROP TABLE events_subscriptions",
       "DROP INDEX users_parent",
       "DROP INDEX users_parent_harness_session",
       "ALTER TABLE users DROP COLUMN retired_at",

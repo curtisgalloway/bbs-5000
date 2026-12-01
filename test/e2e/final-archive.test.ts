@@ -204,6 +204,38 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     const unblocked = await b.ok(ops, "bbs_task_unblock", { task: t3, blocked_by: t2 });
     expect(unblocked.task).toMatchObject({ state: "assigned" });
 
+    // The same exported chain includes the explicit-ack workflow. A compatible
+    // local adapter can process a protected handle without a cloud subscription.
+    const inboxAgent = await b.addUser("inbox-agent");
+    const inboxSession = (await b.ok(inboxAgent, "bbs_join", { harness: "scripted" })).session as string;
+    const inboxHeaders = { "x-bbs-session": inboxSession };
+    await b.ok(inboxAgent, "bbs_topic_create", { name: "inbox-work", description: "Explicit acknowledgment audit coverage" }, inboxHeaders);
+    await b.ok(inboxAgent, "bbs_inbox", {}, inboxHeaders);
+    await b.ok(H, "bbs_admin_cloud_enable", { handle: "inbox-agent" }, asCli);
+    await b.ok(H, "bbs_admin_cloud_resume", { handle: "inbox-agent" }, asCli);
+    const inboxSocket = await ScriptedAdapter.connect(b.server.url, inboxAgent);
+    sockets.push(inboxSocket);
+    inboxSocket.hello(inboxSession, "idle");
+    await b.ok(H, "bbs_post", { topic: "inbox-work", body: "Record a durable routing outcome." }, asCli);
+    expect(await inboxSocket.nthDoorbell(1, 10_000)).toBeDefined();
+    const batch = await b.ok(inboxAgent, "bbs_inbox_claim", {
+      attempt_id: "local", execution_id: "archive-coverage", request_id: "claim-coverage",
+    }, inboxHeaders);
+    expect(batch.state).toBe("claimed");
+    expect(batch.item_ids.length).toBeGreaterThan(0);
+    await b.ok(inboxAgent, "bbs_inbox_renew", { batch_id: batch.batch_id, fence: batch.fence }, inboxHeaders);
+    await b.ok(inboxAgent, "bbs_inbox_act", {
+      batch_id: batch.batch_id, fence: batch.fence, op_id: "record-routing", action: "post",
+      args: { topic: "inbox-work", body: "Routing outcome recorded." },
+    }, inboxHeaders);
+    const ack = await b.ok(inboxAgent, "bbs_inbox_ack", {
+      batch_id: batch.batch_id, fence: batch.fence,
+      dispositions: (batch.item_ids as string[]).map((item_id) => ({ item_id, reason: "Recorded by operation record-routing" })),
+    }, inboxHeaders);
+    expect(ack).toMatchObject({ batch_id: batch.batch_id, state: "acked" });
+    expect(await b.ok(inboxAgent, "bbs_cloud_status", {}, inboxHeaders)).toMatchObject({ mode: "explicit_ack", batch_id: null });
+    inboxSocket.close();
+
     // Cold by the alarm, then restored by the human admin; the tasks come back cancelled.
     await until("cold", async () => (await topicState("proj")) === "cold");
     const restored = await b.ok(H, "bbs_topic_unarchive", { topic: "proj" }, asCli);

@@ -32,6 +32,21 @@ export function matchTool(argv: readonly string[]): { tool: ToolDef; rest: strin
 interface PropSchema {
   type?: string | readonly string[];
   enum?: readonly string[];
+  items?: { type?: string };
+}
+
+function jsonArgument(key: string, raw: string, array: boolean): unknown {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new UsageError(`--${key} must be valid JSON`);
+  }
+  const object = (item: unknown): boolean => item !== null && typeof item === "object" && !Array.isArray(item);
+  if (array ? !Array.isArray(value) || !value.every(object) : !object(value)) {
+    throw new UsageError(`--${key} must be a JSON ${array ? "array of objects" : "object"}`);
+  }
+  return value;
 }
 
 function convert(tool: ToolDef, key: string, raw: string): unknown {
@@ -45,6 +60,7 @@ function convert(tool: ToolDef, key: string, raw: string): unknown {
       return Number(raw);
     }
     case "array": {
+      if (schema.items?.type === "object") return jsonArgument(key, raw, true);
       // Lists of integers (task ids), comma-separated: --blocked-by 4,7.
       const parts = raw.split(",").map((x) => x.trim());
       if (parts.length === 0 || !parts.every((x) => /^\d+$/.test(x))) {
@@ -52,6 +68,8 @@ function convert(tool: ToolDef, key: string, raw: string): unknown {
       }
       return parts.map(Number);
     }
+    case "object":
+      return jsonArgument(key, raw, false);
     case "boolean": {
       if (raw === "true") return true;
       if (raw === "false") return false;

@@ -12,7 +12,7 @@ import { signedHeaders } from "./signature.ts";
 
 export type FetchLike = (
   url: string,
-  init: { method: string; headers: Record<string, string>; body: Uint8Array; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body: Uint8Array; signal: AbortSignal; redirect: "manual" },
 ) => Promise<{ ok: boolean }>;
 
 /** A report that takes longer than this counts as failed and is retried. */
@@ -41,6 +41,7 @@ export class HttpStatusReporter implements StatusReporter {
       );
       const res = await this.#fetch(this.#url, {
         method: "POST",
+        redirect: "manual",
         headers: { ...headers, "content-type": "application/json" },
         body,
         signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),

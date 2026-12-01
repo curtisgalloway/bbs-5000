@@ -112,7 +112,11 @@ export const connectorIdle: ActionDef = {
     const ended: string[] = [];
     let next: number | null = null;
     for (const row of live) {
-      const expires = Number(row.last) + tx.config.connectorSessionIdleMs;
+      const cloudOwner = tx.sql.one<{ until_at: number }>(
+        "SELECT MIN(c.expires_at,g.expires_at) AS until_at FROM cloud_subscriptions c JOIN oauth_grants g ON g.id=c.grant_id WHERE c.owner_session_id=? AND c.expires_at>? AND g.expires_at>?",
+        row.id,tx.now,tx.now,
+      );
+      const expires = Math.max(Number(row.last) + tx.config.connectorSessionIdleMs, cloudOwner?.until_at ?? 0);
       if (expires <= tx.now) {
         tx.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE id = ?", tx.now, row.id);
         ended.push(row.id);
@@ -169,6 +173,12 @@ export function joinsAsSessionHandle(actor: Actor, ctx: CallContext): boolean {
  * it (`sessions.ws_open`, the fact `liveSession` in `notify.ts` picks a ring's
  * target by), else `none`.
  */
+function cloudMode(tx: Parameters<ActionDef["run"]>[0], handle: string) {
+  const enabled=!!tx.sql.one("SELECT handle FROM cloud_handles WHERE handle=?",handle);
+  const live=!!tx.sql.one("SELECT s.id FROM cloud_subscriptions s JOIN cloud_handles h ON h.handle=s.handle LEFT JOIN oauth_grants g ON g.id=s.grant_id WHERE s.handle=? AND h.paused=0 AND (s.expires_at>? OR (s.transport='receiver' AND s.expires_at IS NULL)) AND (s.grant_id IS NULL OR g.expires_at>?)",handle,tx.now,tx.now);
+  return enabled ? { inbox_mode: "explicit_ack", cloud_subscription_active: live, note: "Explicit acknowledgment is enabled. Inspect bbs_cloud_status, claim the event attempt with bbs_inbox_claim, renew before expiry, write through bbs_inbox_act, then acknowledge every item with bbs_inbox_ack. Keep this session ID on every call." } : {};
+}
+
 function wakeOf(wsOpen: number | null | undefined): "adapter" | "none" {
   return Number(wsOpen) === 1 ? "adapter" : "none";
 }
@@ -255,6 +265,9 @@ export const join: ActionDef = {
     }
 
     if (role !== undefined) {
+      if (tx.sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", me)) {
+        throw denied("explicit-ack inbox mode requires inbox_act with a current batch fence to set a role; join without role");
+      }
       tx.sql.exec(
         "UPDATE users SET role = ?, role_set_by = ? WHERE handle = ?",
         role,
@@ -299,6 +312,7 @@ export const join: ActionDef = {
               ?.ws_open,
           ),
           ...(tx.ctx.oauthGrant !== undefined ? { note: SESSION_NOTE } : {}),
+          ...cloudMode(tx,me),
         },
         audit: { targetType: "session", targetId: session, session, detail },
       };
@@ -314,6 +328,12 @@ export const join: ActionDef = {
     // session id. Every other join replaces all of the handle's live sessions.
     const viaGrant = tx.ctx.oauthGrant !== undefined;
     const mcp = viaGrant ? tx.ctx.mcpSession : undefined;
+    // An older provider start must not evict the session holding a newer valid
+    // batch claim. Updating that same session returned above remains allowed.
+    if (!viaGrant && tx.sql.one(
+      "SELECT a.id FROM cloud_attempts a JOIN cloud_handles h ON h.handle=a.handle WHERE a.handle=? AND a.state='claimed' AND a.lease_at>? AND a.hard_at>? LIMIT 1",
+      me,tx.now,tx.now,
+    )) throw new BbsError("conflict", "a live inbox claim owns this handle's session; wait for expiry or an administrator handoff");
     const replaced = viaGrant
       ? []
       : tx.sql.all<{ id: string }>(
@@ -464,6 +484,7 @@ export const join: ActionDef = {
         first_join: firstJoin,
         wake: "none",
         ...(viaGrant ? { note: SESSION_NOTE } : {}),
+        ...cloudMode(tx,me),
         ...(sessionHandle !== undefined && parent !== undefined ? { note: sessionHandleNote(me, parent) } : {}),
       },
       audit: {
@@ -585,6 +606,7 @@ export const who: ActionDef = {
         admin: Number(u.is_admin) === 1,
         status: u.status,
         ...(u.parent !== null ? { parent: u.parent } : {}),
+        ...cloudMode(tx,u.handle),
         last_seen: u.last_seen === null ? null : Number(u.last_seen),
         session: session ? session.state : "offline",
         machine: session?.machine ?? null,

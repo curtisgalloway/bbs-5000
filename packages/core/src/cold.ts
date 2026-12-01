@@ -125,6 +125,19 @@ export async function callToolWithCold(
 ): Promise<ToolResult> {
   const { ctx, args } = takeSessionArg(ctx0, args0, surface);
   const tool = findTool(name);
+  if (store && tool?.action === "inbox_act" && tool.surfaces.includes(surface) &&
+      typeof args === "object" && args !== null && "action" in args && args.action === "topic_unarchive") {
+    const checked=board.inboxColdRestoreTarget(ctx,args);
+    if(!checked.ok)return toToolResult(tool,checked);
+    if(checked.value){
+      const target=checked.value;
+      let body:string|null=null;
+      let error:string|undefined;
+      try { body=await store.get(target.key); if(body===null)error=`no object at ${target.key}`; }
+      catch(err){error=err instanceof Error?err.message:String(err);}
+      return toToolResult(tool,board.restoreInboxTopic(ctx,args,target,body,error));
+    }
+  }
   if (store && tool?.action === "topic_unarchive" && tool.surfaces.includes(surface)) {
     const target = board.coldRestoreTarget(ctx, args);
     if (target) {

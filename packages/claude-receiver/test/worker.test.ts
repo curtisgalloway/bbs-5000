@@ -38,6 +38,7 @@ function fakeState(db = new DatabaseSync(":memory:")): ReceiverStateLike & { ala
         alarms.push(at);
       },
     },
+    waitUntil: () => {},
     blockConcurrencyWhile: async <T>(fn: () => Promise<T>): Promise<T> => fn(),
   };
 }
@@ -96,6 +97,23 @@ describe("ReceiverObject", () => {
     expect(res.status).toBe(401);
     const n = state.db.prepare("SELECT COUNT(*) AS n FROM receiver_attempts").get() as { n: number };
     expect(n.n).toBe(0);
+  });
+
+  it("cancels an oversized chunked body before consuming the rest", async () => {
+    const state = fakeState();
+    const obj = new ReceiverObject(state, env());
+    let pulls = 0, canceled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { pulls++; controller.enqueue(new Uint8Array(MAX_BODY_BYTES)); },
+      cancel() { canceled = true; },
+    }, { highWaterMark: 0 });
+    const request = new Request("https://receiver.example.com/v1/start", {
+      method: "POST", body, duplex: "half",
+    } as RequestInit);
+    expect((await obj.fetch(request)).status).toBe(413);
+    expect(canceled).toBe(true);
+    expect(pulls).toBe(2);
+    expect(state.db.prepare("SELECT COUNT(*) AS n FROM receiver_attempts").get()).toMatchObject({ n: 0 });
   });
 
   it("recovers a CREATING row left by a dead instance when it starts", async () => {

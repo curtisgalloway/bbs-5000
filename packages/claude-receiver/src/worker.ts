@@ -45,6 +45,7 @@ export interface ReceiverStorageLike {
 
 export interface ReceiverStateLike {
   storage: ReceiverStorageLike;
+  waitUntil(promise: Promise<unknown>): void;
   blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
 }
 
@@ -90,14 +91,34 @@ function randomId(): string {
 }
 
 async function readBody(request: Request): Promise<Uint8Array | undefined> {
-  const buf = new Uint8Array(await request.arrayBuffer());
-  return buf.byteLength > MAX_BODY_BYTES ? undefined : buf;
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const body = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) { body.set(chunk, at); at += chunk.byteLength; }
+  return body;
 }
 
 export class ReceiverObject {
   readonly #receiver: Receiver;
+  readonly #state: ReceiverStateLike;
 
   constructor(state: ReceiverStateLike, env: ReceiverEnv) {
+    this.#state = state;
     const now = () => Date.now();
     const reporter =
       env.BBS_RECEIVER_STATUS_URL && env.BBS_RECEIVER_STATUS_SECRET
@@ -117,11 +138,11 @@ export class ReceiverObject {
       now,
       newExecutionId: randomId,
       // Durable Object output gates hold responses until this write lands.
-      setAlarm: (at) => void state.storage.setAlarm(at),
+      setAlarm: (at) => state.storage.setAlarm(at),
     });
     // A fresh instance means any CREATING row belongs to a dead one. recover()
-    // is synchronous and makes no network calls, so it cannot hold the gate
-    // long; lookups and reports run from the alarm it arms.
+    // awaits only alarm persistence; lookups and reports run from the alarm
+    // it arms, outside the initialization gate.
     void state.blockConcurrencyWhile(async () => this.#receiver.recover());
   }
 
@@ -130,7 +151,7 @@ export class ReceiverObject {
     if (!body) return json(413, { error: "body too large" });
     const out = await this.#receiver.handleStart(request.headers, body);
     // The create keeps running after the response; see StartOutcome.work.
-    void out.work;
+    if (out.work) this.#state.waitUntil(out.work);
     return json(out.status, out.body);
   }
 

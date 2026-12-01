@@ -7,6 +7,14 @@ import { asParams, optBool, optInt, optString, optTime, optTopic } from "../para
 import { denied, type ActionDef } from "../types.ts";
 import { chainState } from "./audit-export.ts";
 
+/** Session IDs identify connector chats; agent audit reads must not disclose another chat's authority. */
+function redactSessions(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(/s_[A-Za-z0-9_-]{16}/g, "[session redacted]");
+  if (Array.isArray(value)) return value.map(redactSessions);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key,item]) => [String(redactSessions(key)),redactSessions(item)]));
+  return value;
+}
+
 export const auditRead: ActionDef = {
   name: "audit",
   kind: "audited_read",
@@ -77,7 +85,7 @@ export const auditRead: ActionDef = {
     });
     return {
       // The recorded chain state, so the archive can be verified against it (M6a review m3).
-      value: { events, ...(tail ? { more_before: moreBefore } : {}), chain: chainState(tx.sql) },
+      value: { events: tx.actor.kind === "agent" ? redactSessions(events) : events, ...(tx.actor.kind === "agent" ? { sessions_redacted: true } : {}), ...(tail ? { more_before: moreBefore } : {}), chain: chainState(tx.sql) },
       audit: {
         targetType: "audit",
         ...(topic !== undefined ? { topic } : {}),
