@@ -709,6 +709,9 @@ export function passkeyList(doc, passkeys, confirmId) {
         where,
         " ",
         approves,
+        p.can_approve === false
+          ? h(doc, "p", { class: "note" }, ["For an approver, use a hardware security key with approval off. Dismiss any password manager prompt."])
+          : "",
         h(doc, "p", { class: "note" }, [`Added ${formatTime(p.created_at)}. Last used ${p.last_used_at === null ? "never" : formatTime(p.last_used_at)}.`]),
         control,
       ]);

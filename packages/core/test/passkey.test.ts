@@ -80,6 +80,34 @@ function why(r: ActResult): string {
   return r.ok ? "ok" : r.error.message;
 }
 
+describe("registration authenticator choice", () => {
+  it("validates the choice and uses the security-key options only when requested", () => {
+    const f = makeFixture();
+    const s = pairingSession(f);
+    const rp = { rpId: RP, origin: ORIGIN, source: SOURCE };
+    const selection = { residentKey: "required", requireResidentKey: true, userVerification: "required" };
+    for (const args of [rp, { ...rp, authenticator: "any" }]) {
+      const result = f.board.passkeyRegisterStart(s.ctx, args);
+      expect(result).toMatchObject({ ok: true, value: { authenticatorSelection: selection } });
+      if (!result.ok) throw new Error(result.error.message);
+      expect(result.value).not.toHaveProperty("hints");
+      expect(result.value).not.toHaveProperty("authenticatorSelection.authenticatorAttachment");
+    }
+    expect(f.board.passkeyRegisterStart(s.ctx, { ...rp, authenticator: "security-key" })).toMatchObject({
+      ok: true,
+      value: {
+        authenticatorSelection: { ...selection, authenticatorAttachment: "cross-platform" },
+        hints: ["security-key"],
+      },
+    });
+    for (const authenticator of ["cross-platform", "", true, null, ["security-key"]]) {
+      expect(f.board.passkeyRegisterStart(s.ctx, { ...rp, authenticator })).toMatchObject({
+        ok: false, error: { code: "bad_request" },
+      });
+    }
+  });
+});
+
 describe.each<Alg>(["ES256", "RS256"])("register and sign in with %s", (alg) => {
   it("registers from a pairing session, then signs a new browser in; the session is a passkey session", async () => {
     const f = makeFixture();

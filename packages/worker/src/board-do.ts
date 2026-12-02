@@ -479,7 +479,7 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   /** A person in a web session asks to register a passkey (issue #54); see `Board.passkeyRegisterStart`. */
-  async passkeyRegisterStart(ctx: CallContext, info: { rpId: string; origin: string; source: string }): Promise<ActResult> {
+  async passkeyRegisterStart(ctx: CallContext, info: { rpId: string; origin: string; source: string; authenticator?: unknown }): Promise<ActResult> {
     const result = this.#board.passkeyRegisterStart(ctx, info);
     // The call may have armed the prune timer or added audit rows.
     await this.#syncAlarm();

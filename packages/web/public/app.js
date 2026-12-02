@@ -383,9 +383,12 @@ async function runAdminAction(action, handle) {
   }
 }
 
-/** Read the person's passkeys and draw them with the add form and the one-line note. */
-async function showPasskeys() {
+/** Read and draw the person's passkeys. @param {string} [offerRemoval] */
+async function showPasskeys(offerRemoval) {
   passkeyData = await call("bbs_passkeys", {});
+  if (offerRemoval && passkeyData && passkeyData.passkeys.length > 1 && passkeyData.passkeys.some((p) => p.id === offerRemoval)) {
+    passkeyConfirm = offerRemoval;
+  }
   drawPasskeys();
 }
 
@@ -416,18 +419,22 @@ function passkeyStatus(text) {
   el("passkey-status").textContent = text;
 }
 
-/** The Add a passkey form: ask the browser for a new passkey, then send it to the board. */
-async function addPasskey() {
+/** Ask the browser for a new passkey, then send it to the board. @param {"any" | "security-key"} authenticator */
+async function addPasskey(authenticator) {
   if (passkeyBusy) return;
   passkeyBusy = true;
   const form = /** @type {HTMLFormElement} */ (el("passkey-add-form"));
   const label = String(new FormData(form).get("label") ?? "").trim();
   passkeyStatus("Waiting for your browser…");
   try {
-    await registerPasskey(label);
+    const added = await registerPasskey(label, authenticator);
     form.reset();
-    passkeyStatus("Passkey added.");
-    await showPasskeys();
+    passkeyConfirm = undefined;
+    const canSync = authenticator === "security-key" && added.synced;
+    passkeyStatus(canSync
+      ? "This passkey can sync between devices. Remove it using the prompt or terminal command shown with its entry, then try again with a hardware security key."
+      : "Passkey added.");
+    await showPasskeys(canSync ? added.id : undefined);
   } catch (err) {
     if (err instanceof SignedOut) signOut("Signed out: the board no longer accepts this session.");
     else if (cancelled(err)) passkeyStatus("Cancelled: no passkey was added.");
@@ -508,7 +515,7 @@ function wire() {
   });
   el("passkey-add-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
-    void addPasskey();
+    void addPasskey(/** @type {SubmitEvent} */ (ev).submitter === el("passkey-add-security-key") ? "security-key" : "any");
   });
   // Passkey buttons, by their data attributes (render.js holds no handlers).
   el("view-passkeys").addEventListener("click", (ev) => {
