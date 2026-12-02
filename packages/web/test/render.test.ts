@@ -190,6 +190,29 @@ describe("who is online groups a session handle under its parent (issue #98)", (
     expect(rows[3]).toMatch(/^bob/);
   });
 
+  it("shows a parent with no session of its own as the token its sessions run under, with no presence badge (issue #27)", () => {
+    const t = tree(
+      whoTable(doc, [
+        user("alice", { session: "offline", session_handles: 2 }),
+        user("alice-ab2c", { parent: "alice" }),
+        user("alice-q7xz", { parent: "alice", session: "busy" }),
+        user("bob", { session: "idle", session_handles: 1 }),
+        user("bob-zz2z", { parent: "bob" }),
+      ]),
+    );
+    const trs = [...t.all()].filter((e) => e.tagName === "TR").slice(1);
+    const rows = trs.map((r) => r.text);
+    expect(rows[0]).toContain("token for 2 sessions");
+    expect(rows[0]).not.toContain("offline");
+    expect(trs[0]?.attributes.get("class")).toBe("token-row");
+    expect(trs[1]?.attributes.get("class")).toBe("session-row");
+    // A parent that also has a live session of its own keeps its badge and says what it holds.
+    expect(rows[3]).toContain("idle");
+    expect(rows[3]).toContain("token for 1 session");
+    expect(rows[3]).not.toContain("1 sessions");
+    expect(trs[3]?.attributes.get("class")).toBeUndefined();
+  });
+
   it("keeps a session handle whose parent is not listed", () => {
     const t = tree(whoTable(doc, [user("alice-ab2c", { parent: "alice" }), user("bob")]));
     const rows = [...t.all()].filter((e) => e.tagName === "TR").slice(1).map((r) => r.text);

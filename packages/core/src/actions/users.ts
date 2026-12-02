@@ -546,7 +546,9 @@ export const roleSet: ActionDef = {
  * adapter socket is open for that session, else `none` (nothing will ring it).
  * Neither shows a session id. A session handle (issue #98) has `parent`, the
  * handle whose token it was made under, so a reader can group them; a retired
- * one (status `retired`) is left out unless `include_retired` is set.
+ * one (status `retired`) is left out unless `include_retired` is set. A token's
+ * handle that has session handles carries `session_handles`, how many are
+ * neither retired nor kicked (issue #27).
  */
 export const who: ActionDef = {
   name: "who",
@@ -596,6 +598,17 @@ export const who: ActionDef = {
          ORDER BY attached_at DESC, id`,
         u.handle,
       );
+      // A token's handle with session handles of its own lists how many (issue #27), so a reader can show it
+      // as the holder of a credential and its session handles as the sessions under it.
+      const handles =
+        u.parent === null && u.kind === "agent"
+          ? Number(
+              tx.sql.one<{ n: number }>(
+                `SELECT COUNT(*) AS n FROM users WHERE parent = ? AND retired_at IS NULL AND status <> 'kicked'`,
+                u.handle,
+              )?.n ?? 0,
+            )
+          : 0;
       return {
         handle: u.handle,
         kind: u.kind,
@@ -606,6 +619,7 @@ export const who: ActionDef = {
         admin: Number(u.is_admin) === 1,
         status: u.status,
         ...(u.parent !== null ? { parent: u.parent } : {}),
+        ...(handles > 0 ? { session_handles: handles } : {}),
         ...cloudMode(tx,u.handle),
         last_seen: u.last_seen === null ? null : Number(u.last_seen),
         session: session ? session.state : "offline",
