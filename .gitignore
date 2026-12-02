@@ -8,4 +8,5 @@ dist/
 coverage/
 .web-check/
 packages/worker/wrangler.deploy.jsonc
+packages/claude-receiver/wrangler.deploy.jsonc
 .mcp-events-test/

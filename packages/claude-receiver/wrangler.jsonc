@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Curtis Galloway
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Claude receiver for cloud wake (issue #20). Deployed by
+// `npm run cloud-wake` (scripts/cloud-wake), which adds the receiver's hostname
+// (wake.<domain>) in a generated, gitignored wrangler.deploy.jsonc and sets the
+// Worker secrets listed in README.md. A bare `wrangler deploy` of this file
+// publishes nothing reachable.
+{
+  "name": "bbs-5000-receiver",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  // One object per configured handle: each handle's attempts share one
+  // single-threaded SQLite store (src/worker.ts).
+  "durable_objects": {
+    "bindings": [{ "name": "RECEIVER", "class_name": "ReceiverObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReceiverObject"] }]
+}

@@ -22,6 +22,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/worker/tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
     "setup": "node scripts/setup/main.ts",
+    "cloud-wake": "node scripts/cloud-wake/main.ts",
     "test": "vitest run",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "test:coverage": "vitest run --coverage"
