@@ -9,8 +9,8 @@
  * Routes: POST /v1/start (signed by the board). Everything else is 404.
  *
  * Typed against small structural interfaces rather than the Workers types,
- * like the board's `DoSql`, so the shell is testable under Node. Not deployed
- * yet; a wrangler config comes with live activation.
+ * like the board's `DoSql`, so the shell is testable under Node. Deployed by
+ * `npm run cloud-wake` with ../wrangler.jsonc.
  */
 
 import type { Row, Sql, SqlValue } from "@bbs-5000/core";

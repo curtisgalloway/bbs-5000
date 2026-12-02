@@ -76,8 +76,10 @@ AMBIGUOUS ──2 misses, 60 s apart (or 5 lookup errors)──▶ FAILED_UNCONF
 | `BBS_RECEIVER_STATUS_URL` | Where status reports go (optional) |
 | `BBS_RECEIVER_HANDLES` | JSON: `{ "<handle>": { "agent", "environment_id", "vault_ids", "budget_cents" } }` |
 
-A wrangler config comes with live activation. Configure the board side using the
-[receiver bridge deployment instructions](../../docs/deploy.md#optional-claude-receiver-bridge).
+`wrangler.jsonc` is the Worker config; `npm run cloud-wake` deploys it at
+`wake.<domain>`, provisions the Managed Agents resources and sets these secrets and
+the board's ([switching on the Claude receiver](../../docs/deploy.md#switching-on-the-claude-receiver)).
+The agent's system prompt is `coordinator-system-prompt.md`.
 Use separate start and status secrets on both sides.
 
 ## Tests
