@@ -22,7 +22,7 @@ function setup(config = {}) {
     const ctx = { ...context, session: joined.session };
     const sub = { ownerSessionId: joined.session, id: cloudSubscriptionId(sha256, "grant", sha256("callback")), callbackHash: sha256("callback"), encryptedDelivery: "encrypted" };
     value(f.board.cloudSubscribe(context, sub));
-    const post = (body = "hello") => value(f.board.act(f.ctx("peer"), "post", { topic: "work", body }));
+    const post = (body = "hello", topic = "work") => value(f.board.act(f.ctx("peer"), "post", { topic, body }));
     const delivery = () => { f.clock.advance(f.board.config.doorbellDebounceMs); return value(f.board.cloudClaimDeliveries()).deliveries[0]!; };
     const claim = (d: CloudDelivery, execution = "run", request = "claim") => value(f.board.act<Record<string, unknown>>(ctx, "inbox_claim", { attempt_id: d.attemptId, execution_id: execution, request_id: request }));
     return { ...f, ctx, context, sub, post, delivery, claim };
@@ -79,6 +79,32 @@ describe("explicit-ack cloud inbox", () => {
         expect(f.board.act(f.ctx, "inbox_act", mutation).ok).toBe(false);
         const next = f.delivery();
         expect(f.claim(next, "next", "next").wake).toEqual(expect.arrayContaining([expect.objectContaining({ body: "later" })]));
+    });
+    it("acknowledges scanned wake topics and delivers the next topic window", () => {
+        const f = setup({ maxSubscriptionsPerUser: 2 });
+        for (const topic of ["z1", "z2"]) {
+            f.sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES (?, 'peer', 0)", topic);
+            f.sql.exec("INSERT INTO subscriptions (handle, topic, level) VALUES ('coordinator', ?, 'wake')", topic);
+        }
+        f.post("work");
+        for (const topic of ["z1", "z2"]) f.post(topic, topic);
+        const readMarks = () => f.sql.all<{ topic: string; last_read_seq: number }>(
+            "SELECT topic, last_read_seq FROM subscriptions WHERE handle = 'coordinator' AND level = 'wake' ORDER BY topic",
+        );
+        const ack = (batch: Record<string, unknown>) => value(f.board.act(f.ctx, "inbox_ack", {
+            batch_id: batch.batch_id, fence: batch.fence, dispositions: dispositions(batch),
+        }));
+        const before = readMarks();
+        const first = f.claim(f.delivery());
+        expect(first.wake).toEqual([expect.objectContaining({ body: "work" }), expect.objectContaining({ body: "z1" })]);
+        expect(readMarks()).toEqual(before);
+        expect(ack(first)).toMatchObject({ state: "acked" });
+        expect(readMarks().find(mark => mark.topic === "z2")).toEqual(before.find(mark => mark.topic === "z2"));
+
+        const second = f.claim(f.delivery(), "next", "next");
+        expect(second.wake).toEqual([expect.objectContaining({ body: "z2" })]);
+        expect(ack(second)).toMatchObject({ state: "acked" });
+        expect(f.sql.one("SELECT id FROM doorbells WHERE handle = 'coordinator'")).toBeUndefined();
     });
     it("refuses another execution or session and mismatched operation replay", () => {
         const f = setup();
