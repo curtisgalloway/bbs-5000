@@ -5,11 +5,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TOOLS } from "@bbs-5000/core";
+import { PUBLIC_ACTIONS, TOOLS } from "@bbs-5000/core";
 import { CLI_TOOLS, matchTool, toolArgs, UsageError } from "../src/args.ts";
 import { formatAdminStatus, span, type AdminStatus } from "../src/admin-status.ts";
 import { osLabel, shortHostName, withHostLabels, type HostFacts } from "../src/host.ts";
 import { exitFor, loadConfig, run } from "../src/main.ts";
+
+afterEach(() => vi.unstubAllGlobals());
 
 function tool(name: string) {
   const t = TOOLS.find((x) => x.name === name);
@@ -90,6 +92,19 @@ describe("task verbs (M3)", () => {
 });
 
 describe("exit codes", () => {
+  it.each([
+    [["inbox"], { wake: [], digest: [], notices: [], dropped_notices: 0 }],
+    [["read", "work"], { messages: [], more: false }],
+  ])("exits 0 and preserves empty JSON lists for %j", async (argv, value) => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, value })));
+    const out = vi.fn();
+    const err = vi.fn();
+    const env = { BBS_CONFIG: "/nonexistent/bbs.json", BBS_URL: "http://board.test", BBS_TOKEN: "t" };
+    expect(await run(argv, env, { out, err })).toBe(0);
+    expect(out).toHaveBeenCalledExactlyOnceWith(JSON.stringify(value, null, 2));
+    expect(err).not.toHaveBeenCalled();
+  });
+
   it("map board errors to the cli-conventions bands", () => {
     expect(exitFor("bad_request")).toBe(2);
     expect(exitFor("unauthorized")).toBe(10);
@@ -209,6 +224,38 @@ describe("every verb parses a typical command line (F traceability)", () => {
     expect(toolArgs(m!.tool, m!.rest)).toEqual(args);
   });
 
+  it.each(LINES)("handles --dry-run for %j without contacting the board", async (words, name, args) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const out = vi.fn();
+    const err = vi.fn();
+    const host: HostFacts = {
+      hostname: () => "workstation-1.example",
+      platform: () => "linux",
+      type: () => "Linux",
+      release: () => "6.0",
+    };
+    const env = { BBS_CONFIG: "/nonexistent/bbs.json", BBS_TOKEN: "private-token", BBS_SESSION: "private-session" };
+    const change = PUBLIC_ACTIONS[tool(name).action]?.kind === "change";
+    expect(await run([...words, "--dry-run"], env, { out, err }, host)).toBe(change ? 0 : 2);
+    expect(fetch).not.toHaveBeenCalled();
+    if (!change) {
+      expect(out).not.toHaveBeenCalled();
+      return;
+    }
+    expect(err).not.toHaveBeenCalled();
+    expect(out).toHaveBeenCalledTimes(1);
+    const printed = out.mock.calls[0]![0] as string;
+    expect(printed).not.toMatch(/private-token|private-session/);
+    const previewArgs = {
+      ...args,
+      ...(name === "bbs_join" ? { machine: "workstation-1", os: "Linux" } : {}),
+      ...("fence" in args ? { fence: "[redacted]" } : {}),
+      ...("code" in args ? { code: "[redacted]" } : {}),
+    };
+    expect(JSON.parse(printed)).toMatchObject({ dry_run: true, actions: expect.arrayContaining([{ tool: name, args: previewArgs }]) });
+  });
+
   it("rejects malformed or wrongly shaped structured inbox arguments", () => {
     for (const raw of ["{broken", "null", "[]", '"text"']) {
       expect(() => toolArgs(tool("bbs_inbox_act"), ["batch", "fence", "op", "post", "--args", raw])).toThrow(UsageError);
@@ -221,6 +268,97 @@ describe("every verb parses a typical command line (F traceability)", () => {
   it("topic mark-read is not a cli verb (the web view's read mark, /api only)", () => {
     expect(matchTool(["topic", "mark-read", "t", "3"])?.tool.name).not.toBe("bbs_topic_mark_read");
     expect(() => toolArgs(tool("bbs_topic_keep"), ["t", "maybe"])).toThrow("must be true or false");
+  });
+});
+
+describe("--dry-run command handling", () => {
+  it("previews web-login in order without fetching, prompting, or disclosing its code", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const out = vi.fn();
+    const ask = vi.fn();
+    const err = vi.fn();
+    expect(await run(["web-login", "ABCD-2345", "--dry-run"], {}, { out, ask, err })).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(err).not.toHaveBeenCalled();
+    expect(out).toHaveBeenCalledTimes(1);
+    const printed = out.mock.calls[0]![0] as string;
+    expect(printed).not.toContain("ABCD-2345");
+    expect(JSON.parse(printed)).toEqual({
+      dry_run: true,
+      actions: [
+        { tool: "bbs_web_pairing_show", args: { code: "[redacted]" } },
+        { tool: "bbs_web_pairing_approve", args: { code: "[redacted]" }, when: "lookup succeeds and you confirm" },
+        { tool: "bbs_approval_status", args: { approval: "[from board response]" }, when: expect.stringContaining("board requires passkey approval") },
+      ],
+    });
+  });
+
+  it.each([
+    ["post", "work", "--dry-run"],
+    ["post", "work", "hello", "--reply-to", "bad", "--dry-run"],
+    ["web-login", "--dry-run"],
+    ["doctor", "--dry-run"],
+    ["--dry-run=false", "post", "work", "hello"],
+    ["post", "work", "hello", "--session", "--dry-run"],
+  ])("refuses invalid preview arguments %s %s", async (...argv) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const out = vi.fn();
+    const err = vi.fn();
+    expect(await run(argv, {}, { out, err })).toBe(2);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(out).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalled();
+  });
+
+  it("keeps flag-like text in positional and named payloads", async () => {
+    const fetch = vi.fn(async (_url, _init) => Response.json({ ok: true, value: {} }));
+    vi.stubGlobal("fetch", fetch);
+    const env = { BBS_CONFIG: "/nonexistent/bbs.json", BBS_URL: "http://board.test", BBS_TOKEN: "t" };
+    const io = { out: vi.fn(), err: vi.fn() };
+    expect(await run(["post", "work", "--", "--dry-run"], env, io)).toBe(0);
+    expect(await run(["post", "work", "--body=--dry-run"], env, io)).toBe(0);
+    expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+      { topic: "work", body: "--dry-run" },
+      { topic: "work", body: "--dry-run" },
+    ]);
+    const before = fetch.mock.calls.length;
+    expect(await run(["--dry-run", "post", "work", "--", "--dry-run"], {}, io)).toBe(0);
+    expect(fetch.mock.calls).toHaveLength(before);
+    expect(JSON.parse(io.out.mock.calls.at(-1)![0]).actions[0].args.body).toBe("--dry-run");
+  });
+
+  it.each([
+    [["web-logn", "ABCD-2345"], "unknown command"],
+    [["web-login", "--code=ABCD-2345"], "unrecognized option"],
+    [["post", "work", "hello", "--ABCD-2345"], "unrecognized option"],
+    [["post", "work", "hello", "--unexpected=ABCD-2345"], "unrecognized option"],
+  ])("does not echo argument values in dry-run errors for %j", async (argv, diagnostic) => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const io = { out: vi.fn(), err: vi.fn() };
+    expect(await run([...argv, "--dry-run"], {}, io)).toBe(2);
+    expect(io.err).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(diagnostic));
+    expect(io.err).not.toHaveBeenCalledWith(expect.stringContaining("ABCD-2345"));
+    expect(io.out).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("redacts credentials nested in the generic inbox action payload", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const io = { out: vi.fn(), err: vi.fn() };
+    const args = { topic: "work", body: "hello", unrecognized: [{ inbox_fence: "secret-fence", access_token: "secret-token" }] };
+    expect(await run(["inbox", "act", "batch", "fence", "op", "post", JSON.stringify(args), "--dry-run"], {}, io)).toBe(0);
+    const printed = io.out.mock.calls[0]![0] as string;
+    expect(printed).not.toMatch(/secret-fence|secret-token/);
+    expect(JSON.parse(printed).actions[0].args.args).toEqual({
+      ...args,
+      unrecognized: [{ inbox_fence: "[redacted]", access_token: "[redacted]" }],
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -254,21 +392,27 @@ describe("config precedence, session flag and options (F review N17-N20)", () =>
     });
   });
 
-  it("--session=<id> and --session <id> send the session header; BBS_SESSION is the default", async () => {
+  it("uses a session only when supplied and prefers --session over BBS_SESSION", async () => {
     const seen: { url: string; session: string | null }[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       seen.push({ url, session: new Headers(init.headers).get("x-bbs-session") });
-      return new Response(JSON.stringify({ ok: true, value: { topics: [] } }), { status: 200 });
+      const value = url.endsWith("/bbs_join") ? { session: "s_join" } : { topics: [] };
+      return Response.json({ ok: true, value });
     });
     const io = { out: () => undefined, err: () => undefined };
     const env = { BBS_URL: "http://board.test/", BBS_TOKEN: "t", BBS_SESSION: "s_env" };
     expect(await run(["topics", "--session=s_eq"], env, io)).toBe(0);
     expect(await run(["--session", "s_sp", "topics"], env, io)).toBe(0);
     expect(await run(["topics"], env, io)).toBe(0);
+    const otherChat = { ...env, BBS_SESSION: undefined };
+    expect(await run(["join", "--machine=", "--os="], otherChat, io)).toBe(0);
+    expect(await run(["topics"], otherChat, io)).toBe(0);
     expect(seen).toEqual([
       { url: "http://board.test/api/bbs_topics", session: "s_eq" },
       { url: "http://board.test/api/bbs_topics", session: "s_sp" },
       { url: "http://board.test/api/bbs_topics", session: "s_env" },
+      { url: "http://board.test/api/bbs_join", session: null },
+      { url: "http://board.test/api/bbs_topics", session: null },
     ]);
   });
 
