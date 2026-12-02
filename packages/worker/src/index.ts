@@ -567,7 +567,11 @@ async function passkeyRegisterCall(request: Request, env: Env, url: URL, which: 
   if ("response" in body) return body.response;
   const rp = relyingParty(url);
   const r = (which === "start"
-    ? await board(env).passkeyRegisterStart(ctx, { ...rp, source: signInSource(request.headers.get("cf-connecting-ip")) })
+    ? await board(env).passkeyRegisterStart(ctx, {
+        ...rp,
+        source: signInSource(request.headers.get("cf-connecting-ip")),
+        authenticator: body.args.authenticator,
+      })
     : await board(env).passkeyRegisterFinish(ctx, { ...rp, credential: body.args.credential, label: body.args.label })) as unknown as ActResult;
   if (!r.ok) return passkeyRefusal(r.error);
   return json({ ok: true, value: r.value });

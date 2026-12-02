@@ -9,13 +9,17 @@
  * `--reply_to`). No verb is defined here.
  */
 
-import { TOOLS, type ToolDef } from "@bbs-5000/core";
+import { PUBLIC_ACTIONS, TOOLS, type ToolDef } from "@bbs-5000/core";
 
 export class UsageError extends Error {
   override readonly name = "UsageError";
 }
 
 export const CLI_TOOLS: readonly ToolDef[] = TOOLS.filter((t) => t.surfaces.includes("cli"));
+
+export function changesBoard(tool: ToolDef): boolean {
+  return PUBLIC_ACTIONS[tool.action]?.kind === "change";
+}
 
 /** The tool whose `cli` words start `argv`, preferring the longest match. */
 export function matchTool(argv: readonly string[]): { tool: ToolDef; rest: string[] } | undefined {
@@ -88,7 +92,7 @@ function isBoolean(tool: ToolDef, key: string): boolean {
 }
 
 /** Turn the words after the verb into the tool's arguments object. */
-export function toolArgs(tool: ToolDef, rest: readonly string[]): Record<string, unknown> {
+export function toolArgs(tool: ToolDef, rest: readonly string[], dryRun = false): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   const positional: string[] = [];
   for (let i = 0; i < rest.length; i++) {
@@ -103,6 +107,9 @@ export function toolArgs(tool: ToolDef, rest: readonly string[]): Record<string,
     }
     const eq = word.indexOf("=");
     const name = (eq === -1 ? word.slice(2) : word.slice(2, eq)).replaceAll("-", "_");
+    if (dryRun && !Object.hasOwn(tool.inputSchema.properties, name)) {
+      throw new UsageError(`${tool.cli.join(" ")} received an unrecognized option`);
+    }
     let value: string;
     if (eq !== -1) {
       value = word.slice(eq + 1);
@@ -141,6 +148,7 @@ export function usageLines(): string[] {
       .map((k) => `[--${k.replaceAll("_", "-")} ...]`);
     // `admin status` prints a summary for people; --json gives its JSON (G5).
     const extra = t.name === "bbs_admin_status" ? ["[--json]"] : [];
+    if (changesBoard(t)) extra.push("[--dry-run]");
     return `bbs ${[...t.cli, ...req, ...opt, ...extra].join(" ")}`;
   }).sort();
 }

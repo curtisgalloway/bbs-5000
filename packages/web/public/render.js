@@ -235,7 +235,7 @@ export function taskBoard(doc, tasks) {
  * @typedef {{ handle: string, kind: string, role: string, status: string, session: string,
  *   coordinator: boolean, admin: boolean, last_seen: string | null, harness: string | null,
  *   machine?: string | null, os?: string | null, model?: string | null,
- *   parent?: string, sessions?: { wake: string }[] }} User
+ *   parent?: string, session_handles?: number, sessions?: { wake: string }[] }} User
  */
 
 /**
@@ -284,9 +284,35 @@ function handleText(u) {
   return u.parent === undefined ? u.handle : `${u.handle}, a session of ${u.parent}`;
 }
 
+/** How many session handles a token's handle holds; 0 for any other. @param {User} u */
+const heldSessions = (u) => (typeof u.session_handles === "number" && u.session_handles > 0 ? u.session_handles : 0);
+
+/**
+ * A token's handle with session handles and no live session of its own (issue
+ * #27): it is the credential its sessions run under, not a session itself, so
+ * it gets no presence badge, only text saying so ("token for 3 sessions").
+ * @param {User} u
+ */
+const tokenOnly = (u) => u.kind === "agent" && heldSessions(u) > 0 && u.session === "offline";
+
+/**
+ * The session cell for an agent: its own session state, and for a token's
+ * handle how many sessions run under its token, as text.
+ * @param {Doc} doc
+ * @param {User} u
+ */
+function agentSessionCell(doc, u) {
+  const n = heldSessions(u);
+  const held = `token for ${n} session${n === 1 ? "" : "s"}`;
+  if (tokenOnly(u)) return h(doc, "span", { class: "token-holder" }, [held]);
+  if (n === 0) return sessionBadge(doc, u.session);
+  return h(doc, "span", {}, [sessionBadge(doc, u.session), ` (own session); ${held}`]);
+}
+
 /**
  * Who is online: session state and account status, both as text and shape.
- * Session handles are listed under their parent.
+ * Session handles are listed under their parent, indented; a parent with no
+ * live session of its own reads as the token they run under (issue #27).
  * @param {Doc} doc
  * @param {User[]} users
  */
@@ -299,14 +325,14 @@ export function whoTable(doc, users) {
       "tbody",
       {},
       groupedByParent(users).map((u) =>
-        h(doc, "tr", {}, [
+        h(doc, "tr", tokenOnly(u) ? { class: "token-row" } : u.parent !== undefined ? { class: "session-row" } : {}, [
           h(doc, "td", {}, [handleText(u)]),
           h(doc, "td", {}, [kindBadge(doc, u.kind)]),
           // People never join a session (review m2): show when they were last active.
           h(doc, "td", {}, [
             u.kind === "human"
               ? h(doc, "span", { class: "last-seen" }, [`last seen ${formatTime(u.last_seen)}`])
-              : sessionBadge(doc, u.session),
+              : agentSessionCell(doc, u),
           ]),
           h(doc, "td", {}, [u.kind === "human" ? "" : wakeText(u)]),
           h(doc, "td", {}, [statusBadge(doc, u.status)]),
@@ -683,6 +709,9 @@ export function passkeyList(doc, passkeys, confirmId) {
         where,
         " ",
         approves,
+        p.can_approve === false
+          ? h(doc, "p", { class: "note" }, ["For an approver, use a hardware security key with approval off. Dismiss any password manager prompt."])
+          : "",
         h(doc, "p", { class: "note" }, [`Added ${formatTime(p.created_at)}. Last used ${p.last_used_at === null ? "never" : formatTime(p.last_used_at)}.`]),
         control,
       ]);

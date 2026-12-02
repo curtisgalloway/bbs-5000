@@ -67,6 +67,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright-core";
 import { api, makeRunDir, ROOT, sleep, startWrangler } from "../test/e2e/harness.ts";
 import { ScriptedAdapter } from "../test/e2e/scripted-adapter.ts";
@@ -110,6 +111,10 @@ try {
   const bob = (await call(human, "bbs_admin_user_add", { handle: "bob", harness: "claude-code" }, asCli)).token;
   await call(alice, "bbs_join", { role: "builder", machine: "workstation-1", os: "Linux", model: "claude-opus-5-5" });
   await call(bob, "bbs_join", { role: "reviewer" });
+  // Issue #27: a token whose only sessions are two session handles reads as the token they run under.
+  const erin = (await call(human, "bbs_admin_user_add", { handle: "erin", harness: "claude-code" }, asCli)).token;
+  await call(erin, "bbs_join", { harness: "claude-code", harness_session: "erin-one", role: "first session" });
+  await call(erin, "bbs_join", { harness: "claude-code", harness_session: "erin-two", role: "second session" });
   await call(alice, "bbs_topic_create", { name: "plans", description: "Release planning" });
   // The person follows #plans, so it shows an unread count until opened.
   await call(human, "bbs_subscribe", { topic: "plans", level: "digest" }, asCli);
@@ -217,6 +222,8 @@ try {
   check(whoText.includes("workstation-1, Linux") && whoText.includes("claude-code, claude-opus-5-5"), "who: a session's machine, os, harness and model are shown as text");
   check(whoText.includes("cannot be rung"), "who: a session with no adapter is shown as text as one that cannot be rung");
   check(!/Invalid Date|NaN/.test(whoText), "who: last seen times are formatted from ISO text");
+  check(whoText.includes("token for 2 sessions") && /erin-[a-z2-7]{4}, a session of erin/.test(whoText), "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
+  check((await page.$$("table.who tr.token-row")).length === 1 && (await page.$$("table.who tr.session-row")).length === 2, "who: the token row is dimmed and its sessions indented");
   await page.screenshot({ path: join(outDir, "M5-web-who.png"), fullPage: true });
 
   // Audit view with a filter.
@@ -265,7 +272,12 @@ try {
   await page.waitForSelector("#admin-needs .all-clear");
   check((await page.textContent("#admin-needs")).includes("All clear: nothing needs you."), "healthy board: All clear");
   const cardOrder = await page.$$eval("#admin-users li.card", (els) => els.map((e) => e.getAttribute("data-handle")));
-  check(JSON.stringify(cardOrder) === JSON.stringify(["alice", "bob", "dave", "owner", "pat"]), `one card per user in handle order (${cardOrder.join(",")})`);
+  // erin and its two session handles (issue #27's Who check) have random suffixes: matched by shape.
+  check(
+    JSON.stringify(cardOrder.map((h) => (/^erin-[a-z2-7]{4}$/.test(h) ? "erin-*" : h))) ===
+      JSON.stringify(["alice", "bob", "dave", "erin", "erin-*", "erin-*", "owner", "pat"]),
+    `one card per user in handle order (${cardOrder.join(",")})`,
+  );
   check((await page.$$("#admin-users .card.flagged, #admin-users .badge")).length === 0, "healthy cards carry no indicator (dark cockpit)");
   await page.screenshot({ path: join(outDir, "G5-admin-clear.png"), fullPage: true });
 
@@ -356,6 +368,19 @@ try {
     const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 } });
     const p = await ctx.newPage();
     const passkeyErrors = [];
+    await p.addInitScript(() => {
+      const credentials = navigator.credentials;
+      const create = credentials.create.bind(credentials);
+      credentials.create = (options) => {
+        const key = options?.publicKey;
+        window.passkeyCreationOptions = {
+          selection: key?.authenticatorSelection,
+          hints: key?.hints,
+          attestation: key?.attestation,
+        };
+        return create(options);
+      };
+    });
     p.on("dialog", (d) => {
       dialogs.push(d.message());
       void d.dismiss();
@@ -366,16 +391,23 @@ try {
     p.on("pageerror", (e) => passkeyErrors.push(String(e)));
     const cdp = await ctx.newCDPSession(p);
     await cdp.send("WebAuthn.enable");
-    const addAuthenticator = async () =>
+    const addAuthenticator = async (backupEligible = false) =>
       (
         await cdp.send("WebAuthn.addVirtualAuthenticator", {
-          options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+          options: {
+            protocol: "ctap2",
+            transport: backupEligible ? "usb" : "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            automaticPresenceSimulation: true,
+            defaultBackupEligibility: backupEligible,
+          },
         })
       ).authenticatorId;
-    const firstAuthenticator = await addAuthenticator();
-    const addPasskey = async (label) => {
+    const addPasskey = async (label, securityKey = false) => {
       await p.fill("#passkey-add-form input[name=label]", label);
-      await p.click("#passkey-add-form button[type=submit]");
+      await p.click(securityKey ? "#passkey-add-security-key" : "#passkey-add");
       try {
         await p.waitForFunction((l) => document.getElementById("passkey-list")?.textContent?.includes(l), label, { timeout: 15_000 });
       } catch (err) {
@@ -390,7 +422,33 @@ try {
     await p.goto(localUrl + "/#passkeys");
     await p.waitForSelector("#passkey-add-form:not([hidden])");
     check((await p.textContent("#passkey-list")).includes("No passkeys yet."), "passkeys: none yet, and Add a passkey is offered in a pairing session");
+    const syncedUsb = await addAuthenticator(true);
+    await addPasskey("Sole synced key", true);
+    const expectedSelection = { residentKey: "required", requireResidentKey: true, userVerification: "required" };
+    const keyOptions = await p.evaluate(() => window.passkeyCreationOptions);
+    check(isDeepStrictEqual(keyOptions, {
+      selection: { ...expectedSelection, authenticatorAttachment: "cross-platform" },
+      hints: ["security-key"],
+      attestation: "none",
+    }), "passkeys: security-key options reach the browser credential API");
+    const soleList = await call(human, "bbs_passkeys", {}, asCli);
+    const sole = soleList.passkeys[0];
+    check(soleList.passkeys.length === 1 && sole.label === "Sole synced key" && sole.synced === true && sole.can_approve === false,
+      "passkeys: the first security-key registration can return a synced credential that cannot approve");
+    check((await p.textContent("#passkey-status")).includes("terminal command")
+      && (await p.textContent("#passkey-list")).includes(`bbs passkey remove ${sole.id}`)
+      && (await p.$$("#passkey-list button")).length === 0,
+      "passkeys: the sole synced key offers its exact CLI removal command");
+    await call(human, "bbs_passkey_remove", { id: sole.id }, asCli);
+    await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: syncedUsb });
+    const firstAuthenticator = await addAuthenticator();
     await addPasskey("Check key");
+    const standardOptions = await p.evaluate(() => window.passkeyCreationOptions);
+    check(isDeepStrictEqual(standardOptions, {
+      selection: expectedSelection,
+      hints: undefined,
+      attestation: "none",
+    }), "passkeys: ordinary registration keeps unrestricted authenticator options at the browser credential API");
     const listed = await p.textContent("#passkey-list");
     check(/synced between devices|device-bound/.test(listed) && listed.includes("Last used never"), "passkeys: the list says in words whether the passkey syncs, and that it was never used");
     check((await p.textContent("#passkey-list")).includes("bbs passkey remove") && (await p.$$("#passkey-list button")).length === 0, "passkeys: the only passkey has no remove button, only the CLI command");
@@ -606,12 +664,12 @@ try {
     const cdp = await ctx.newCDPSession(p);
     await cdp.send("WebAuthn.enable");
     // Chrome allows one internal authenticator, so the device-bound approver is a USB security key.
-    const addAuthenticator = async (synced) =>
+    const addAuthenticator = async (synced, transport = synced ? "internal" : "usb") =>
       (
         await cdp.send("WebAuthn.addVirtualAuthenticator", {
           options: {
             protocol: "ctap2",
-            transport: synced ? "internal" : "usb",
+            transport,
             hasResidentKey: true,
             hasUserVerification: true,
             isUserVerified: true,
@@ -621,9 +679,9 @@ try {
           },
         })
       ).authenticatorId;
-    const addPasskey = async (label) => {
+    const addPasskey = async (label, securityKey = false) => {
       await p.fill("#passkey-add-form input[name=label]", label);
-      await p.click("#passkey-add-form button[type=submit]");
+      await p.click(securityKey ? "#passkey-add-security-key" : "#passkey-add");
       try {
         await p.waitForFunction((l) => document.getElementById("passkey-list")?.textContent?.includes(l), label, { timeout: 15_000 });
       } catch (err) {
@@ -640,8 +698,15 @@ try {
     await addPasskey("Synced key");
     const syncedCredentials = (await cdp.send("WebAuthn.getCredentials", { authenticatorId: syncedAuthenticator })).credentials;
     await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: syncedAuthenticator });
+    const backupEligibleKey = await addAuthenticator(true, "usb");
+    await addPasskey("Backup-eligible key", true);
+    check((await p.textContent("#passkey-status")).includes("can sync between devices"), "approval: a backup-eligible result from Add a security key is reported immediately");
+    await p.click('#passkey-list li:has-text("Backup-eligible key") button[data-passkey-action=confirm]');
+    await p.waitForFunction(() => !document.getElementById("passkey-list")?.textContent?.includes("Backup-eligible key"));
+    await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: backupEligibleKey });
     const approverAuthenticator = await addAuthenticator(false);
-    await addPasskey("Approver key");
+    await addPasskey("Approver key", true);
+    check(await p.isVisible('#passkey-list li:has-text("Approver key") .passkey-approves'), "approval: Add a security key creates a credential that can approve");
     const before = await call(human, "bbs_passkeys", {}, asCli);
     const byLabel = (list, label) => list.passkeys.find((k) => k.label === label);
     check(byLabel(before, "Synced key")?.synced === true && byLabel(before, "Approver key")?.synced === false, "approval: a synced and a device-bound passkey are registered");
