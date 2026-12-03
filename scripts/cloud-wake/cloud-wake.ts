@@ -107,7 +107,21 @@ export function hosts(domain: string) {
 
 /** Env var holding each handle's board token: BBS_CLOUD_TOKEN_<HANDLE>, upper-cased, '-' as '_'. */
 export function tokenVar(handle: string): string {
-  return `BBS_CLOUD_TOKEN_${handle.toUpperCase().replace(/-/g, "_")}`;
+  return handleVar("BBS_CLOUD_TOKEN", handle);
+}
+
+function handleVar(prefix: string, handle: string): string {
+  return `${prefix}_${handle.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/** Optional per-handle model: BBS_CLOUD_MODEL_<HANDLE>, else --model. */
+export function modelVar(handle: string): string {
+  return handleVar("BBS_CLOUD_MODEL", handle);
+}
+
+/** Optional per-handle budget in cents: BBS_CLOUD_BUDGET_CENTS_<HANDLE>, else --budget-cents. */
+export function budgetVar(handle: string): string {
+  return handleVar("BBS_CLOUD_BUDGET_CENTS", handle);
 }
 
 const SECRET_MIN = 32;
@@ -124,6 +138,8 @@ interface Inputs {
   startSecret: string;
   statusSecret: string;
   tokens: Record<string, string>;
+  models: Record<string, string>;
+  budgets: Record<string, number>;
 }
 
 export function readInputs(o: Options, env: Deps["env"]): Inputs {
@@ -136,10 +152,20 @@ export function readInputs(o: Options, env: Deps["env"]): Inputs {
   if (!strong(statusSecret)) missing.push(`BBS_CLOUD_RECEIVER_STATUS_SECRET (${SECRET_MIN}-${SECRET_MAX} bytes)`);
   if (strong(startSecret) && startSecret === statusSecret) missing.push("distinct start and status secrets");
   const tokens: Record<string, string> = {};
+  const models: Record<string, string> = {};
+  const budgets: Record<string, number> = {};
   for (const h of o.handles) {
     const t = env[tokenVar(h)];
     if (!t) missing.push(tokenVar(h));
     else tokens[h] = t;
+    models[h] = env[modelVar(h)] || o.model;
+    const b = env[budgetVar(h)];
+    if (b === undefined || b === "") budgets[h] = o.budgetCents;
+    else {
+      const n = Number(b);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new StepError(EXIT.usage, `${budgetVar(h)} must be a whole number from 1 to 1000`);
+      budgets[h] = n;
+    }
   }
   if (!o.dryRun) {
     if (!env["CLOUDFLARE_API_TOKEN"]) missing.push("CLOUDFLARE_API_TOKEN");
@@ -148,7 +174,7 @@ export function readInputs(o: Options, env: Deps["env"]): Inputs {
   if (missing.length && !o.dryRun) {
     throw new StepError(EXIT.missing, `missing from the environment: ${missing.join(", ")}`);
   }
-  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens };
+  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens, models, budgets };
 }
 
 export function receiverDeployConfig(checkedIn: string, wakeHost: string): string {
@@ -185,7 +211,7 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const input = readInputs(o, deps.env);
   const system = deps.readFile("packages/claude-receiver/coordinator-system-prompt.md").replace(/^<!--[\s\S]*?-->\s*/, "");
 
-  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.join(", ")}. Model: ${o.model}.`);
+  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.map((x) => `${x} (${input.models[x]}, ${input.budgets[x]}c)`).join(", ")}.`);
   if (o.dryRun) {
     deps.log("Dry run: nothing is created, deployed or set. Would:");
     deps.log(`  1. provision Managed Agents environment, vault (token for ${h.api}/mcp) and agent per handle`);
@@ -204,10 +230,10 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const api = deps.managedAgents(input.apiKey);
   const handleConfig: Record<string, Omit<Provisioned, "created" | "updated"> & { budget_cents: number }> = {};
   for (const handle of o.handles) {
-    const p = await provision(api, { boardApi: h.api, handle, boardToken: input.tokens[handle] as string, model: o.model, system });
+    const p = await provision(api, { boardApi: h.api, handle, boardToken: input.tokens[handle] as string, model: input.models[handle] as string, system });
     for (const c of p.created) deps.log(`${handle}: created ${c}`);
     for (const u of p.updated) deps.log(`${handle}: updated ${u}`);
-    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: o.budgetCents };
+    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: input.budgets[handle] as number };
   }
 
   // 2. Receiver Worker.
