@@ -265,12 +265,16 @@ export const join: ActionDef = {
     }
     // A connector chat's join (one handle per connector chat, decided by Curtis 2026-12-03,
     // "Yes, every chat"): a handle of its own under the connector's handle, keyed on the conversation id
-    // the chat gave, else on this chat's new board session. A cloud-enabled connector handle keeps acting as
-    // itself: its explicit-ack inbox and subscriptions belong to that one handle.
+    // the chat gave, else on this chat's new board session. A coordinator or cloud-enabled connector handle keeps
+    // acting as itself: the coordinator role, its explicit-ack inbox and its subscriptions belong to that one handle.
     const connectorChat = joinsAsConnectorChat(tx.actor, tx.ctx);
     let presetSession: string | undefined;
     let chatHandleRefused: string | undefined;
-    if (connectorChat && !tx.sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", tx.actor.handle)) {
+    if (
+      connectorChat &&
+      !tx.sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", tx.actor.handle) &&
+      !tx.sql.one("SELECT handle FROM users WHERE handle = ? AND is_coordinator = 1", tx.actor.handle)
+    ) {
       presetSession = `s_${base64url(tx.randomBytes(12))}`;
       const parentHarness = tx.sql.one<{ harness: string | null }>(
         "SELECT harness FROM users WHERE handle = ?",

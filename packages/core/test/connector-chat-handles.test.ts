@@ -90,6 +90,14 @@ describe("a connector chat's join", () => {
     expect(again.session).not.toBe(a.session);
   });
 
+  it("a coordinator connector handle keeps acting as itself", () => {
+    const f = world();
+    f.sql.exec("UPDATE users SET is_coordinator = 1 WHERE handle = 'claude-ai'");
+    const j = join(f, GRANT);
+    expect(j.handle).toBe("claude-ai");
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM users WHERE parent = 'claude-ai'")).toEqual({ n: 0 });
+  });
+
   it("a cloud-enabled connector handle keeps acting as itself", () => {
     const f = world();
     f.sql.exec("INSERT INTO cloud_handles(handle) VALUES ('claude-ai')");
