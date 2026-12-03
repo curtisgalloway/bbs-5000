@@ -10,3 +10,4 @@ coverage/
 packages/worker/wrangler.deploy.jsonc
 packages/claude-receiver/wrangler.deploy.jsonc
 .mcp-events-test/
+packages/github-relay/wrangler.deploy.jsonc
