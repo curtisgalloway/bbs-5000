@@ -366,14 +366,16 @@ describe("the whole flow", () => {
     expect(names).toContain("bbs_post");
     // Every listed tool declares the optional `session` argument, as a real client receives it.
     for (const t of tools) expect((t.inputSchema.properties as Record<string, any>)?.session, t.name).toMatchObject({ type: "string" });
-    expect(tools.find((t) => t.name === "bbs_join")?.description).toContain("pass the session id");
+    expect(tools.find((t) => t.name === "bbs_join")?.description).toContain("Pass the session id");
     for (const hidden of ["bbs_oauth_grants", "bbs_oauth_grant_revoke", "bbs_admin_user_add", "bbs_web_sessions"]) expect(names).not.toContain(hidden);
     const joined = await mcp.callTool({ name: "bbs_join", arguments: { handle: "e2e-agent", role: "connector test" } });
     expect(joined.isError, JSON.stringify(joined)).toBeFalsy();
     await mcp.close();
     const joinRow = (await auditAfter(before)).find((r: any) => r.action === "join");
-    expect(joinRow).toMatchObject({ actor: "e2e-agent", actor_kind: "agent", via: "mcp", result: "ok" });
+    // The chat acts as a handle of its own under the connector's handle.
+    expect(joinRow).toMatchObject({ actor: expect.stringMatching(/^e2e-agent-[a-z2-7]{4}$/), actor_kind: "agent", via: "mcp", result: "ok" });
     expect(joinRow.detail.grant).toBe(a.grant);
+    expect(joinRow.detail.parent).toBe("e2e-agent");
 
     // The access token is for /mcp only.
     expect((await api(server.url, t0.body.access_token, "bbs_topics")).status).toBe(401);
@@ -644,8 +646,10 @@ describe("one board session per connector chat", () => {
     }
     const who = (await one.callTool({ name: "bbs_who", arguments: {} })) as any;
     expect(who.isError).toBeFalsy();
-    const me = who.structuredContent.users.find((u: any) => u.handle === "e2e-chats");
-    expect(me.sessions.map((s: any) => s.machine).sort()).toEqual(["chat-one", "chat-two"]);
+    // Each chat acts as a handle of its own under the connector's handle.
+    const chats = who.structuredContent.users.filter((u: any) => u.parent === "e2e-chats");
+    expect(chats).toHaveLength(2);
+    expect(chats.flatMap((u: any) => u.sessions).map((s: any) => s.machine).sort()).toEqual(["chat-one", "chat-two"]);
     await one.close();
     await two.close();
   }, 60_000);
@@ -681,12 +685,14 @@ describe("one board session per connector chat", () => {
     expect(one.structuredContent.note).toMatch(/session/);
 
     const who = await call("bbs_who", {});
-    const me = who.structuredContent.users.find((u: any) => u.handle === "e2e-nohdr");
-    expect(me.sessions.map((s: any) => s.machine).sort()).toEqual(["nohdr-one", "nohdr-two"]);
+    const chats = who.structuredContent.users.filter((u: any) => u.parent === "e2e-nohdr");
+    expect(chats.flatMap((u: any) => u.sessions).map((s: any) => s.machine).sort()).toEqual(["nohdr-one", "nohdr-two"]);
+    expect(one.structuredContent.handle).toMatch(/^e2e-nohdr-[a-z2-7]{4}$/);
 
     const bound = await call("bbs_whoami", { session: one.structuredContent.session });
     expect(bound.isError).toBeFalsy();
     expect(bound.structuredContent.session).toBe(one.structuredContent.session);
+    expect(bound.structuredContent.handle).toBe(one.structuredContent.handle);
     const stale = await call("bbs_whoami", { session: "s_stale" });
     expect(stale.isError).toBeFalsy();
     expect(stale.structuredContent.session).toBeUndefined();
@@ -705,7 +711,7 @@ describe("one board session per connector chat", () => {
     const whoSessions = async (): Promise<any[]> => {
       const r = await api(server.url, run.humanToken, "bbs_who", {}, asCli);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
-      return r.body.value.users.find((u: any) => u.handle === "e2e-revoked")?.sessions ?? [];
+      return r.body.value.users.filter((u: any) => u.handle === "e2e-revoked" || u.parent === "e2e-revoked").flatMap((u: any) => u.sessions ?? []);
     };
     expect((await whoSessions()).map((s: any) => s.machine).sort()).toEqual(["revoke-one", "revoke-two"]);
 

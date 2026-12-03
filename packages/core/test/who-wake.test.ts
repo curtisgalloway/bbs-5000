@@ -23,8 +23,9 @@ interface WhoSession {
 }
 
 function sessionsOf(f: Fixture, handle: string): WhoSession[] {
-  const r = ok<{ users: { handle: string; sessions: WhoSession[] }[] }>(f.board.act(f.ctx("watcher"), "who", {}));
-  return r.users.find((u) => u.handle === handle)?.sessions ?? [];
+  const r = ok<{ users: { handle: string; parent?: string; sessions?: WhoSession[] }[] }>(f.board.act(f.ctx("watcher"), "who", {}));
+  // A connector chat's sessions are its own handle's, under the connector's handle.
+  return r.users.filter((u) => u.handle === handle || u.parent === handle).flatMap((u) => u.sessions ?? []);
 }
 
 function world(): { f: Fixture; session: string } {

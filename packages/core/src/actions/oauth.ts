@@ -315,7 +315,8 @@ function armPrune(tx: Tx): void {
  * Every path that ends a grant goes through here, so a new one cannot forget the
  * sessions. A session ends as it does everywhere else: `state = 'gone'` and
  * `detached_at`. A live `via_grant` session with no `grant_id` was made before
- * schema version 18 and cannot be attributed: when the handle has no grant left
+ * schema version 18 and cannot be attributed (the handle's own, or a chat handle's
+ * under it): when the handle has no grant left
  * after this one, those end too; while another grant remains the idle timer
  * keeps them. Returns whether the grant existed and the ids of the sessions ended.
  */
@@ -338,10 +339,12 @@ function deleteGrant(tx: Tx, id: string): { existed: boolean; ended: string[] } 
       ...sql
         .all<{ id: string }>(
           `UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ?
-           WHERE handle = ? AND via_grant = 1 AND grant_id IS NULL AND state <> 'gone'
+           WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
+             AND via_grant = 1 AND grant_id IS NULL AND state <> 'gone'
              AND NOT EXISTS (SELECT 1 FROM oauth_grants WHERE handle = ?)
            RETURNING id`,
           tx.now,
+          grant.handle,
           grant.handle,
           grant.handle,
         )
@@ -577,7 +580,7 @@ function checkAgent(tx: Tx, handle: string): boolean {
   );
   if (!existing) return false;
   if (existing.kind !== "agent") throw denied(`${handle} is a person; a connector acts as an agent`);
-  // A connector keeps its one handle and a session per chat; a local session's handle has no token and is not its to use (issue #98).
+  // A session handle (a local session's or a connector chat's) has no token and is not a connector's to use (issue #98).
   if (existing.parent !== null) throw denied(`${handle} is a session handle of ${existing.parent}; a connector acts as an agent of its own`);
   if (existing.status === "kicked") throw new BbsError("conflict", `${handle} has been removed; reinstate it first`);
   return true;

@@ -577,9 +577,11 @@ describe("access token on /mcp (design §9 step 7)", () => {
     expect(auth(f, own)).toEqual({ ok: true, handle: "local-agent", kind: "agent" });
     const r = callAs(f, p, "join", { role: "connector" });
     expect(r.ok).toBe(true);
+    // The chat acts as a handle of its own under the connector's handle.
     const row = rowsOf(f, "join")[0];
-    expect(row).toMatchObject({ actor: "claude-ai", actor_kind: "agent", via: "mcp" });
+    expect(row).toMatchObject({ actor: expect.stringMatching(/^claude-ai-[a-z2-7]{4}$/), actor_kind: "agent", via: "mcp" });
     expect(JSON.parse(row?.detail as string).grant).toBe(p.grant);
+    expect(JSON.parse(row?.detail as string).parent).toBe("claude-ai");
     // A refused call carries it too.
     const denied = f.board.refuse({ handle: "claude-ai", via: "mcp", oauthGrant: p.grant }, "mcp", "nope");
     expect(denied.ok).toBe(false);

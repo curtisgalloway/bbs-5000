@@ -89,7 +89,13 @@ function joinVia(f: Fixture, handle: string, grant: string): string {
 
 const liveIds = (f: Fixture, handle = "claude-ai"): string[] =>
   f.sql
-    .all<{ id: string }>("SELECT id FROM sessions WHERE handle = ? AND state <> 'gone' ORDER BY attached_at, id", handle)
+    .all<{ id: string }>(
+      `SELECT id FROM sessions
+       WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?)) AND state <> 'gone'
+       ORDER BY attached_at, id`,
+      handle,
+      handle,
+    )
     .map((r) => r.id);
 
 const rowsOf = (f: Fixture, action: string) => f.auditRows().filter((r) => r.action === action);
@@ -145,12 +151,12 @@ describe("the admin revoke", () => {
     joinVia(f, "claude-ai", b.grant);
     f.addUser("coder");
     const who = () =>
-      (f.board.act(f.ctx("coder"), "who", {}) as unknown as { value: { users: { handle: string; sessions?: unknown[] }[] } }).value.users.find(
-        (u) => u.handle === "claude-ai",
-      );
-    expect(who()?.sessions).toHaveLength(1);
+      (f.board.act(f.ctx("coder"), "who", {}) as unknown as { value: { users: { handle: string; parent?: string; sessions?: unknown[] }[] } }).value.users
+        .filter((u) => u.handle === "claude-ai" || u.parent === "claude-ai")
+        .flatMap((u) => u.sessions ?? []);
+    expect(who()).toHaveLength(1);
     revoke(f, b.grant);
-    expect(who()?.sessions ?? []).toHaveLength(0);
+    expect(who()).toHaveLength(0);
   });
 
   it("frees a place under connectorSessionsMaxPerHandle, so a new join succeeds at the cap", () => {

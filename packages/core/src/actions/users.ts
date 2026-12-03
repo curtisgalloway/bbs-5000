@@ -151,6 +151,30 @@ function sessionHandleNote(handle: string, parent: string): string {
   );
 }
 
+/** Told to a connector chat that was given a handle of its own. */
+function connectorHandleNote(handle: string, parent: string): string {
+  return (
+    `This chat acts as ${handle}, a handle of its own under ${parent}, with its own inbox, mentions and tasks. ` +
+    `Pass this session id as \`session\` on every later call in this chat; without it a call acts as ${parent}. ` +
+    `@${handle} reaches this chat only. Joining again with the same harness_session gets this handle back. ` +
+    "This chat gets no doorbell: call `bbs_inbox` at the start of every turn that uses the board."
+  );
+}
+
+/**
+ * Whether a join by `actor` in `ctx` is a connector chat's join that is not
+ * bound to a session of its own: it acts as a handle of its own under the
+ * connector's handle (unless that handle is cloud-enabled).
+ */
+export function joinsAsConnectorChat(actor: Actor, ctx: CallContext): boolean {
+  return (
+    ctx.session === undefined &&
+    ctx.oauthGrant !== undefined &&
+    actor.kind === "agent" &&
+    actor.parent === undefined
+  );
+}
+
 /**
  * Whether a join that names a harness session, made by `actor` in `ctx`, is a
  * local session's join that acts as a session handle (issue #98): a local
@@ -194,15 +218,19 @@ function wakeOf(wsOpen: number | null | undefined): "adapter" | "none" {
  * the session handle of `(token's handle, harness_session)`, made on the first
  * join, and everything below (the role, the new session, the sessions it ends)
  * is that handle's, so the token's other sessions are left alone. The audit row
- * is the session handle's own call. A join without a `harness_session`, and a
- * connector's join, act as the token's handle exactly as before.
+ * is the session handle's own call. A join without a `harness_session` acts as
+ * the token's handle exactly as before. A connector chat's join not bound to a
+ * session of its own acts as the chat's own handle under the connector's
+ * (design §4, Session handles, item 11).
  */
 export const join: ActionDef = {
   name: "join",
   kind: "change",
   // A local session's join acts as its session handle, and records that handle's activity itself.
+  // So does a connector chat's join that is not bound to a session of its own (it gets a handle of its own, or records its activity itself).
   isActivity: (p, actor, ctx) =>
-    !((typeof p.harness_session === "string" || ctx.carriedHarnessSession !== undefined) && joinsAsSessionHandle(actor, ctx)),
+    !((typeof p.harness_session === "string" || ctx.carriedHarnessSession !== undefined) && joinsAsSessionHandle(actor, ctx)) &&
+    !joinsAsConnectorChat(actor, ctx),
   run(tx, input) {
     const p = asParams(input);
     const handle = optLabel(p, "handle", 64);
@@ -234,6 +262,34 @@ export const join: ActionDef = {
         tx.actor.handle,
       )?.harness;
       sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession, harness ?? parentHarness ?? null);
+    }
+    // A connector chat's join (one handle per connector chat, decided by Curtis 2026-12-03,
+    // "Yes, every chat"): a handle of its own under the connector's handle, keyed on the conversation id
+    // the chat gave, else on this chat's new board session. A coordinator or cloud-enabled connector handle keeps
+    // acting as itself: the coordinator role, its explicit-ack inbox and its subscriptions belong to that one handle.
+    const connectorChat = joinsAsConnectorChat(tx.actor, tx.ctx);
+    let presetSession: string | undefined;
+    let chatHandleRefused: string | undefined;
+    if (
+      connectorChat &&
+      !tx.sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", tx.actor.handle) &&
+      !tx.sql.one("SELECT handle FROM users WHERE handle = ? AND is_coordinator = 1", tx.actor.handle)
+    ) {
+      presetSession = `s_${base64url(tx.randomBytes(12))}`;
+      const parentHarness = tx.sql.one<{ harness: string | null }>(
+        "SELECT harness FROM users WHERE handle = ?",
+        tx.actor.handle,
+      )?.harness;
+      const label = harness ?? parentHarness ?? grantClientLabel(tx, tx.ctx.oauthGrant as string) ?? null;
+      try {
+        sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession ?? `chat:${presetSession}`, label);
+      } catch (e) {
+        // At the cap of live handles, or with a connector handle too long to name one, the chat acts as the
+        // connector's handle, as every chat did before, rather than losing the board. Both refusals are
+        // judged before any write, so nothing is left to undo.
+        if (!(e instanceof BbsError) || (e.code !== "rate_limited" && e.code !== "bad_request")) throw e;
+        chatHandleRefused = e.message;
+      }
     }
     const me = sessionHandle?.handle ?? tx.actor.handle;
     const parent = sessionHandle !== undefined ? tx.actor.handle : tx.actor.parent;
@@ -342,7 +398,7 @@ export const join: ActionDef = {
           me,
         );
 
-    const session = `s_${base64url(tx.randomBytes(12))}`;
+    const session = presetSession ?? `s_${base64url(tx.randomBytes(12))}`;
     // The limits are conditions of the INSERT, judged by the rows it changes: two
     // joins at a limit cannot both take the last place. A refusal rolls back
     // this call's other writes (the role, the ended sessions). `act` writes one
@@ -359,7 +415,8 @@ export const join: ActionDef = {
               WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
                 AND attached_at > ?) < ?
          AND (? = 0 OR (SELECT COUNT(*) FROM sessions
-                        WHERE handle = ? AND state <> 'gone' AND via_grant = 1) < ?)
+                        WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
+                          AND state <> 'gone' AND via_grant = 1) < ?)
        RETURNING id`,
       session,
       me,
@@ -376,18 +433,21 @@ export const join: ActionDef = {
       windowStart,
       tx.config.joinMaxPerWindow,
       viaGrant ? 1 : 0,
-      me,
+      rateOwner,
+      rateOwner,
       tx.config.connectorSessionsMaxPerHandle,
     );
     if (inserted.length === 0) {
       if (viaGrant) {
         const live = tx.sql.one<{ n: number }>(
-          "SELECT COUNT(*) AS n FROM sessions WHERE handle = ? AND state <> 'gone' AND via_grant = 1",
-          me,
+          `SELECT COUNT(*) AS n FROM sessions
+           WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?)) AND state <> 'gone' AND via_grant = 1`,
+          rateOwner,
+          rateOwner,
         );
         if (Number(live?.n ?? 0) >= tx.config.connectorSessionsMaxPerHandle) {
           throw denied(
-            `too many live connector sessions for ${me} (${tx.config.connectorSessionsMaxPerHandle}); ` +
+            `too many live connector sessions for ${rateOwner} (${tx.config.connectorSessionsMaxPerHandle}); ` +
               `one ends after ${formatSpan(tx.config.connectorSessionIdleMs)} without a call`,
             "rate_limited",
           );
@@ -409,8 +469,8 @@ export const join: ActionDef = {
       );
     }
     if (viaGrant) armConnectorIdle(tx, tx.now + tx.config.connectorSessionIdleMs);
-    if (sessionHandle !== undefined) {
-      armSessionHandleRetire(tx, tx.now + tx.config.sessionHandleRetireMs);
+    if (sessionHandle !== undefined || connectorChat) {
+      if (sessionHandle !== undefined) armSessionHandleRetire(tx, tx.now + tx.config.sessionHandleRetireMs);
       // The call is the session handle's own activity, not the token's (issue #27: `isActivity` kept act from recording it).
       tx.sql.exec("UPDATE users SET last_seen = ? WHERE handle = ?", tx.now, me);
       renewLeases(tx, me);
@@ -473,6 +533,7 @@ export const join: ActionDef = {
     if (lobbySeq !== undefined) detail.lobby_seq = lobbySeq;
     if (sessionHandle?.created) detail.session_handle_created = true;
     if (sessionHandle?.unretired) detail.unretired = true;
+    if (chatHandleRefused !== undefined) detail.chat_handle_refused = chatHandleRefused;
 
     return {
       value: {
@@ -485,7 +546,9 @@ export const join: ActionDef = {
         wake: "none",
         ...(viaGrant ? { note: SESSION_NOTE } : {}),
         ...cloudMode(tx,me),
-        ...(sessionHandle !== undefined && parent !== undefined ? { note: sessionHandleNote(me, parent) } : {}),
+        ...(sessionHandle !== undefined && parent !== undefined
+          ? { note: viaGrant ? connectorHandleNote(me, parent) : sessionHandleNote(me, parent) }
+          : {}),
       },
       audit: {
         targetType: "session",

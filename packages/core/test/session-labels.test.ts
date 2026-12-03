@@ -157,34 +157,31 @@ describe("a connector's join defaults harness to the grant's client name", () =>
   it("uses the client name when the caller gives no harness", () => {
     const f = makeBoard();
     const grant = grantFor(f, "claude-ai");
-    const r = ok<{ session: string }>(f.board.act(viaGrant("claude-ai", grant), "join", { role: "chat" }));
+    const r = ok<{ session: string; handle: string }>(f.board.act(viaGrant("claude-ai", grant), "join", { role: "chat" }));
     expect(r.session).toMatch(/^s_/);
-    expect(f.sql.one("SELECT harness FROM users WHERE handle = 'claude-ai'")).toEqual({ harness: "Claude Test" });
-    expect(whoOf(f, "claude-ai").harness).toBe("Claude Test");
-    expect(f.sql.one("SELECT body FROM messages WHERE is_system = 1 AND body LIKE 'claude-ai joined%'")).toEqual({
-      body: 'claude-ai joined (agent, harness: "Claude Test", role: "chat")',
-    });
-    expect(JSON.parse(String(f.auditRows().filter((x) => x.action === "join").at(-1)?.detail))).toMatchObject({
-      harness_default: "oauth_client",
-    });
+    // The chat's own handle takes the client name.
+    expect(f.sql.one("SELECT harness FROM users WHERE handle = ?", r.handle)).toEqual({ harness: "Claude Test" });
+    expect(whoOf(f, r.handle).harness).toBe("Claude Test");
+    // A chat handle's first join posts no Lobby line, like a local session handle's.
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM messages WHERE is_system = 1 AND body LIKE 'claude-ai%joined%'")).toEqual({ n: 0 });
   });
 
   it("an explicit harness wins", () => {
     const f = makeBoard();
     const grant = grantFor(f, "claude-ai");
-    ok(f.board.act(viaGrant("claude-ai", grant), "join", { harness: "claude-ai-web" }));
-    expect(whoOf(f, "claude-ai").harness).toBe("claude-ai-web");
+    const r = ok<{ handle: string }>(f.board.act(viaGrant("claude-ai", grant), "join", { harness: "claude-ai-web" }));
+    expect(whoOf(f, r.handle).harness).toBe("claude-ai-web");
   });
 
   it("a client name that fails the label checks leaves harness null", () => {
     const f = makeBoard();
     const grant = grantFor(f, "claude-ai");
     f.sql.exec("UPDATE oauth_grants SET client_name = ? WHERE id = ?", "Evil‮Name", grant);
-    ok(f.board.act(viaGrant("claude-ai", grant), "join", {}));
-    expect(whoOf(f, "claude-ai").harness).toBeNull();
+    const one = ok<{ handle: string }>(f.board.act(viaGrant("claude-ai", grant), "join", {}));
+    expect(whoOf(f, one.handle).harness).toBeNull();
     f.sql.exec("UPDATE oauth_grants SET client_name = ? WHERE id = ?", "x".repeat(65), grant);
-    ok(f.board.act(viaGrant("claude-ai", grant), "join", {}));
-    expect(whoOf(f, "claude-ai").harness).toBeNull();
+    const two = ok<{ handle: string }>(f.board.act(viaGrant("claude-ai", grant), "join", {}));
+    expect(whoOf(f, two.handle).harness).toBeNull();
   });
 
   it("a join without a grant gets no default", () => {
@@ -201,8 +198,9 @@ describe("two chats under one connector handle, with no MCP session id", () => {
     const grant = grantFor(f, "claude-ai");
     const chatA = viaGrant("claude-ai", grant);
 
-    const a = ok<{ session: string }>(f.board.act(chatA, "join", { role: "chat A", machine: "phone" }));
-    const b = ok<{ session: string }>(f.board.act(chatA, "join", { role: "chat B" }));
+    const a = ok<{ session: string; handle: string }>(f.board.act(chatA, "join", { role: "chat A", machine: "phone" }));
+    const b = ok<{ session: string; handle: string }>(f.board.act(chatA, "join", { role: "chat B" }));
+    expect(b.handle).not.toBe(a.handle);
     expect(b.session).not.toBe(a.session);
     expect(f.sql.one("SELECT state FROM sessions WHERE id = ?", a.session)).toEqual({ state: "idle" });
     expect(f.sql.one("SELECT state FROM sessions WHERE id = ?", b.session)).toEqual({ state: "idle" });
@@ -212,7 +210,10 @@ describe("two chats under one connector handle, with no MCP session id", () => {
     expect(f.board.act(chatA, "topics", {}).ok).toBe(true);
     expect(f.board.act(chatA, "inbox", {}).ok).toBe(true);
 
-    expect(f.sql.one("SELECT role FROM users WHERE handle = 'claude-ai'")).toEqual({ role: "chat B" });
+    // Each chat's role is its own handle's; the connector's handle is untouched.
+    expect(f.sql.one("SELECT role FROM users WHERE handle = ?", a.handle)).toEqual({ role: "chat A" });
+    expect(f.sql.one("SELECT role FROM users WHERE handle = ?", b.handle)).toEqual({ role: "chat B" });
+    expect(f.sql.one("SELECT role FROM users WHERE handle = 'claude-ai'")).toEqual({ role: "" });
 
     expect(f.board.act({ ...chatA, session: a.session }, "topics", {}).ok).toBe(true);
     expect(f.board.act({ ...chatA, session: b.session }, "topics", {}).ok).toBe(true);
