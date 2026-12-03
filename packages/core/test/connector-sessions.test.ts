@@ -40,7 +40,11 @@ const join = (f: Fixture, ctx: CallContext, args: Record<string, unknown> = {}):
 
 const live = (f: Fixture, handle = "claude-ai"): { id: string; mcp_session_hash: string | null }[] =>
   f.sql.all(
-    "SELECT id, mcp_session_hash FROM sessions WHERE handle = ? AND state <> 'gone' ORDER BY attached_at, id",
+    // A connector chat's session belongs to the chat's own handle under the connector's handle.
+    `SELECT id, mcp_session_hash FROM sessions
+     WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?)) AND state <> 'gone'
+     ORDER BY attached_at, id`,
+    handle,
     handle,
   );
 
@@ -52,8 +56,12 @@ interface WhoSession {
 }
 
 function whoSessions(f: Fixture, handle: string): WhoSession[] {
-  const r = ok<{ users: { handle: string; sessions: WhoSession[] }[] }>(f.board.act(f.ctx("coder"), "who", {}));
-  return r.users.find((u) => u.handle === handle)?.sessions ?? [];
+  const r = ok<{ users: { handle: string; parent?: string; sessions?: WhoSession[] }[] }>(f.board.act(f.ctx("coder"), "who", {}));
+  // Each chat has a handle of its own under the connector's handle; list all their sessions, newest first.
+  return r.users
+    .filter((u) => u.handle === handle || u.parent === handle)
+    .flatMap((u) => u.sessions ?? [])
+    .sort((a, b) => b.attached_at - a.attached_at);
 }
 
 describe("defaults", () => {
@@ -80,15 +88,17 @@ describe("joins through a grant", () => {
     expect(sessions.every((s) => typeof s.attached_at === "number")).toBe(true);
   });
 
-  it("bbs_who keeps the top-level fields of the newest session and shows no session id or hash", () => {
+  it("bbs_who lists each chat as its own handle under the connector's and shows no session id or hash", () => {
     const f = world();
-    join(f, chat(1), { machine: "chat-a" });
+    const a = ok<{ handle: string }>(join(f, chat(1), { machine: "chat-a" }));
     f.clock.advance(1_000);
-    join(f, chat(2), { machine: "chat-b" });
+    const b = ok<{ handle: string }>(join(f, chat(2), { machine: "chat-b" }));
+    expect(a.handle).not.toBe(b.handle);
     const r = ok<{ users: Record<string, unknown>[] }>(f.board.act(f.ctx("coder"), "who", {}));
-    const me = r.users.find((u) => u.handle === "claude-ai");
-    expect(me).toMatchObject({ session: "idle", machine: "chat-b" });
-    const text = JSON.stringify(me);
+    expect(r.users.find((u) => u.handle === a.handle)).toMatchObject({ parent: "claude-ai", session: "idle", machine: "chat-a" });
+    expect(r.users.find((u) => u.handle === b.handle)).toMatchObject({ parent: "claude-ai", session: "idle", machine: "chat-b" });
+    expect(r.users.find((u) => u.handle === "claude-ai")).toMatchObject({ session_handles: 2 });
+    const text = JSON.stringify(r.users);
     for (const secret of [sha256("mcp-1"), sha256("mcp-2"), ...live(f).map((s) => s.id)]) {
       expect(text).not.toContain(secret);
     }
@@ -134,12 +144,14 @@ describe("joins through a grant", () => {
     expect(whoSessions(f, "claude-ai").map((s) => s.machine)).toEqual(["chat-b", "chat-a"]);
   });
 
-  it("a join with an agent token (no grant) still replaces every live session", () => {
+  it("a join with an agent token (no grant) replaces the handle's own sessions and leaves the chats' alone", () => {
     const f = world();
-    join(f, chat(1));
-    join(f, chat(2));
+    const a = ok<{ session: string }>(join(f, chat(1)));
+    const b = ok<{ session: string }>(join(f, chat(2)));
+    const first = ok<{ session: string }>(f.board.act(f.ctx("claude-ai"), "join", {}));
     const token = ok<{ session: string }>(f.board.act(f.ctx("claude-ai"), "join", {}));
-    expect(live(f).map((s) => s.id)).toEqual([token.session]);
+    expect(live(f).map((s) => s.id).sort()).toEqual([a.session, b.session, token.session].sort());
+    expect(live(f).map((s) => s.id)).not.toContain(first.session);
   });
 
   it("an MCP session id sent without a grant is ignored", () => {
@@ -275,7 +287,7 @@ describe("the session argument", () => {
       expect(t.inputSchema.properties.session).toBeDefined();
       expect(t.inputSchema.additionalProperties).toBe(false);
     }
-    expect(listed.find((t) => t.name === "bbs_join")?.description).toMatch(/pass the session id/);
+    expect(listed.find((t) => t.name === "bbs_join")?.description).toMatch(/Pass the session id/);
     for (const t of TOOLS) expect(t.inputSchema.properties.session).toBeUndefined();
   });
 });

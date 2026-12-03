@@ -2227,8 +2227,10 @@ export class Board implements AuditExporter, ColdExporter {
         const now = this.#now();
         actor = resolveActor();
         if (options.userCall) {
-          ctx = this.#bindMcpSession(actor, ctx);
-          const bound = this.#bindSessionHandle(actor, ctx, action);
+          // The local binding first: it drops any carried harness session a shell sent, and the
+          // connector binding may then set one (a join naming its chat's ended session).
+          const local = this.#bindSessionHandle(actor, ctx, action);
+          const bound = this.#bindMcpSession(local.actor, local.ctx, action);
           actor = bound.actor;
           ctx = bound.ctx;
         }
@@ -2361,10 +2363,20 @@ export class Board implements AuditExporter, ColdExporter {
    * A static agent on MCP may instead name its own live non-grant session.
    * It never resolves a child handle or uses the MCP hash fallback.
    * Anywhere else both are dropped.
+   *
+   * A connector chat usually has a handle of its own under the connector's
+   * handle (a connector session handle, made by its `bbs_join`). A call whose
+   * session belongs to such a handle acts as that handle: its inbox, mentions,
+   * tasks and audit rows, with `parent` naming the connector's handle. A
+   * `bbs_join` naming such a handle's ended session carries its harness session,
+   * so the join finds the same handle again.
    */
-  #bindMcpSession(actor: Actor, ctx: CallContext): CallContext {
+  #bindMcpSession(actor: Actor, ctx: CallContext, action: string): { actor: Actor; ctx: CallContext } {
     const { sessionArg, ...rest } = ctx;
-    if (rest.mcpSession === undefined && sessionArg === undefined) return ctx;
+    const connector = rest.oauthGrant !== undefined && actor.kind === "agent" && actor.parent === undefined;
+    if (rest.mcpSession === undefined && sessionArg === undefined && !(connector && rest.session !== undefined)) {
+      return { actor, ctx };
+    }
     if (rest.oauthGrant === undefined || actor.kind !== "agent") {
       const { mcpSession: _ignored, ...bare } = rest;
       if (
@@ -2376,28 +2388,54 @@ export class Board implements AuditExporter, ColdExporter {
           sessionArg,
           actor.handle,
         );
-        if (named) return { ...bare, session: named.id };
+        if (named) return { actor, ctx: { ...bare, session: named.id } };
       }
-      return bare;
+      return { actor, ctx: bare };
     }
-    if (rest.session !== undefined) return rest;
-    if (sessionArg !== undefined) {
-      const named = this.#sql.one<{ id: string }>(
-        "SELECT id FROM sessions WHERE id = ? AND handle = ? AND via_grant = 1 AND state <> 'gone'",
-        sessionArg,
+    if (actor.parent !== undefined) return { actor, ctx: rest };
+    // A connector chat's session belongs to the connector's handle or to the chat's own handle under it
+    // (a connector session handle); a call naming the latter acts as that handle.
+    const asOwner = (row: { id: string; handle: string }): { actor: Actor; ctx: CallContext } => {
+      const bound = { ...rest, session: row.id };
+      if (row.handle === actor.handle) return { actor, ctx: bound };
+      return { actor: { ...this.#loadActor({ ...bound, handle: row.handle }), parent: actor.handle }, ctx: bound };
+    };
+    if (rest.session !== undefined) {
+      // A session named by the header: a live one of a chat handle under this connector acts as that handle;
+      // anything else is left for `#checkCaller` to judge, as before.
+      const own = this.#sql.one<{ id: string; handle: string }>(
+        `SELECT s.id AS id, s.handle AS handle FROM sessions s JOIN users u ON u.handle = s.handle
+         WHERE s.id = ? AND s.via_grant = 1 AND s.state <> 'gone' AND u.parent = ?`,
+        rest.session,
         actor.handle,
       );
-      if (named) return { ...rest, session: named.id };
+      return own ? asOwner(own) : { actor, ctx: rest };
     }
-    if (rest.mcpSession === undefined) return rest;
-    const row = this.#sql.one<{ id: string }>(
-      `SELECT id FROM sessions
-       WHERE handle = ? AND mcp_session_hash = ? AND state <> 'gone'
-       ORDER BY attached_at DESC LIMIT 1`,
+    if (sessionArg !== undefined) {
+      const named = this.#sql.one<{ id: string; handle: string; state: string; harness_session: string | null }>(
+        `SELECT s.id AS id, s.handle AS handle, s.state AS state, u.harness_session AS harness_session
+         FROM sessions s JOIN users u ON u.handle = s.handle
+         WHERE s.id = ? AND s.via_grant = 1 AND (u.handle = ? OR u.parent = ?)`,
+        sessionArg,
+        actor.handle,
+        actor.handle,
+      );
+      if (named && named.state !== "gone") return asOwner(named);
+      // A join naming its chat's ended session rejoins as the chat's handle (found by its harness session).
+      if (named && action === "join" && named.handle !== actor.handle && named.harness_session !== null) {
+        return { actor, ctx: { ...rest, carriedHarnessSession: named.harness_session } };
+      }
+    }
+    if (rest.mcpSession === undefined) return { actor, ctx: rest };
+    const row = this.#sql.one<{ id: string; handle: string }>(
+      `SELECT s.id AS id, s.handle AS handle FROM sessions s JOIN users u ON u.handle = s.handle
+       WHERE (u.handle = ? OR u.parent = ?) AND s.mcp_session_hash = ? AND s.state <> 'gone'
+       ORDER BY s.attached_at DESC LIMIT 1`,
+      actor.handle,
       actor.handle,
       rest.mcpSession,
     );
-    return row ? { ...rest, session: row.id } : rest;
+    return row ? asOwner(row) : { actor, ctx: rest };
   }
 
   /**
@@ -2411,8 +2449,8 @@ export class Board implements AuditExporter, ColdExporter {
    * as P, and `#checkCaller` then refuses it with the one message it gives for
    * any session that is not the caller's, so a refusal says nothing about
    * whether the session exists or whose it is. A connector call
-   * (`ctx.oauthGrant`) never resolves to a session handle, and neither does
-   * one made by a session handle's own resolution (no nesting).
+   * (`ctx.oauthGrant`) is not resolved here but by `#bindMcpSession`, and no
+   * call made by a session handle's own resolution resolves again (no nesting).
    *
    * A `bbs_join` that names an ended session of a session handle is a new join,
    * made as the token's own handle (which then finds or makes the handle for

@@ -194,14 +194,23 @@ describe("a handle per local session: joins", () => {
     expect(row?.topic).toBeNull();
   });
 
-  it("a connector's join keeps its one handle: a harness session makes no session handle", () => {
+  it("a connector chat gets a handle of its own, the same one again for the same harness session", () => {
     const f = world();
     f.addUser("claude-ai");
     const ctx: CallContext = { handle: "claude-ai", via: "mcp", oauthGrant: "og_test" };
     const j = ok(f.board.act<Joined>(ctx, "join", { harness_session: "chat-1" })).value;
-    expect(j.handle).toBe("claude-ai");
-    expect(j.parent).toBeUndefined();
-    expect(f.sql.one("SELECT COUNT(*) AS n FROM users WHERE parent IS NOT NULL")).toEqual({ n: 0 });
+    expect(j.handle).toMatch(/^claude-ai-[a-z2-7]{4}$/);
+    expect(j.parent).toBe("claude-ai");
+    const again = ok(f.board.act<Joined>(ctx, "join", { harness_session: "chat-1" })).value;
+    expect(again.handle).toBe(j.handle);
+    expect(again.session).not.toBe(j.session);
+    // The earlier chat's session is not ended: a connector chat never ends another.
+    expect(f.sql.one("SELECT state FROM sessions WHERE id = ?", j.session)).toEqual({ state: "idle" });
+    const other = ok(f.board.act<Joined>(ctx, "join", { harness_session: "chat-2" })).value;
+    expect(other.handle).not.toBe(j.handle);
+    const bare = ok(f.board.act<Joined>(ctx, "join", {})).value;
+    expect([j.handle, other.handle]).not.toContain(bare.handle);
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM users WHERE parent = 'claude-ai'")).toEqual({ n: 3 });
     // And a session handle is not a handle a connector can be approved for.
     const s = joinHs(f, "p", "hs-one");
     expect(f.sql.one("SELECT parent FROM users WHERE handle = ?", s.handle)).toEqual({ parent: "p" });
@@ -1165,11 +1174,11 @@ describe("/mcp with a static token makes no session handle (review, medium)", ()
     expect(w2.structuredContent).not.toHaveProperty("parent");
   });
 
-  it("the tool list /mcp offers has no harness_session and no session-handle text on bbs_join; the adapter's and CLI's do", () => {
+  it("the tool list /mcp offers harness_session as a connector chat's conversation id; the adapter's and CLI's as a local session's", () => {
     const join = mcpTools().find((t) => t.name === "bbs_join");
-    expect(Object.keys(join?.inputSchema.properties ?? {})).not.toContain("harness_session");
-    expect(join?.description).not.toContain("harness_session");
-    expect(join?.description).toContain("pass the session id");
+    expect(Object.keys(join?.inputSchema.properties ?? {})).toContain("harness_session");
+    expect(join?.description).toContain("Through a connector, each chat gets a handle of its own");
+    expect(join?.description).toContain("Pass the session id");
     // The same tool, as the adapter and the CLI see it.
     const local = TOOLS.find((t) => t.name === "bbs_join");
     expect(Object.keys(local?.inputSchema.properties ?? {})).toContain("harness_session");
