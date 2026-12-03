@@ -132,6 +132,15 @@ describe("provision with extra MCP servers", () => {
     expect((creds[1]!.auth as { token: string }).token).toBe("apptok2");
   });
 
+  it("reports, and keeps, a credential for a server the handle dropped", async () => {
+    const api = new FakeApi();
+    await provision(api, { ...input, handle: "app-inbox", extraMcp: extra });
+    const again = await provision(api, { ...input, handle: "app-inbox", extraMcp: [] });
+    expect(again.stale).toEqual([expect.stringContaining("(https://app.example.com/mcp)")]);
+    expect(api.creds[again.vault_ids[0]!]).toHaveLength(2);
+    expect((api.agents[0]!.params!.mcp_servers as unknown[]).length).toBe(1);
+  });
+
   it("refuses a clash with the board, a repeat, plain http or a bad name", async () => {
     const api = new FakeApi();
     for (const bad of [
@@ -141,6 +150,11 @@ describe("provision with extra MCP servers", () => {
       [{ name: "app", url: "http://app.example.com/mcp", token: "t" }],
       [{ name: "App!", url: "https://app.example.com/mcp", token: "t" }],
       [{ name: "app", url: "https://app.example.com/mcp", token: "" }],
+      // The same server written differently is still the same server.
+      [{ name: "app", url: "https://API.example.com:443/mcp/", token: "t" }],
+      [extra[0]!, { ...extra[0]!, name: "app2", url: "https://app.example.com/mcp/" }],
+      [{ name: "app", url: "https://u:pw@app.example.com/mcp", token: "t" }],
+      [{ name: "app", url: "https://app.example.com/mcp?key=x", token: "t" }],
     ]) {
       await expect(provision(api, { ...input, extraMcp: bad })).rejects.toThrow();
     }
@@ -179,8 +193,18 @@ describe("loadProfile", () => {
       loadProfile("/p/x.json", withFile('{"system_prompt_file":"prompt.md","mcp_servers":[{"name":"app","url":"https://a.example.com/mcp","token_env":"lower"}]}')),
     ).toThrow(/token_env/);
     expect(() =>
-      loadProfile("/p/x.json", withFile('{"system_prompt_file":"prompt.md","mcp_servers":[{"name":"bbs","url":"https://a.example.com/mcp","token_env":"T"}]}')),
+      loadProfile("/p/x.json", withFile('{"system_prompt_file":"prompt.md","mcp_servers":[{"name":"bbs","url":"https://a.example.com/mcp","token_env":"A_TOKEN"}]}')),
     ).toThrow(/used twice/);
+    // Never one of the script's own secrets, which would go to the profile's server.
+    for (const v of ["ANTHROPIC_API_KEY", "CLOUDFLARE_API_TOKEN", "BBS_CLOUD_TOKEN_COORDINATOR", "PATH", "APP_KEY"]) {
+      expect(() =>
+        loadProfile("/p/x.json", withFile(`{"system_prompt_file":"prompt.md","mcp_servers":[{"name":"app","url":"https://a.example.com/mcp","token_env":"${v}"}]}`)),
+      ).toThrow(/token_env/);
+    }
+    // The prompt must sit inside the profile's folder.
+    for (const f of ["/etc/passwd", "../secret.md", "sub/../../x.md"]) {
+      expect(() => loadProfile("/p/x.json", withFile(JSON.stringify({ system_prompt_file: f })))).toThrow(/inside the profile's folder/);
+    }
   });
 });
 
@@ -309,7 +333,7 @@ describe("runCloudWake", () => {
       "/x/app.md": "<!-- spdx -->\nfile the inbox",
     };
     const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "app-inbox", "--profile", "app-inbox=/x/app.json"]);
-    const { d, runs, api, logs } = deps();
+    const { d, runs, api, logs, written } = deps();
     const plainRead = d.readFile;
     d.readFile = (p) => files[p] ?? plainRead(p);
     d.env.BBS_CLOUD_TOKEN_APP_INBOX = "tok2";
@@ -325,6 +349,36 @@ describe("runCloudWake", () => {
     for (const r of runs) for (const a of r.args) expect(a).not.toContain("apptok");
     expect(JSON.parse(runs[3]!.stdin!).BBS_CLOUD_RECEIVER_HANDLES).toBe("coordinator,app-inbox");
     expect(logs.join("\n")).toContain("app-inbox: profile /x/app.json, board tools + app (https://app.example.com/mcp)");
+    for (const l of logs) expect(l).not.toContain("apptok");
+    for (const t of Object.values(written)) expect(t).not.toContain("apptok");
+  });
+
+  it("refuses a profile server that is the board itself before changing anything", async () => {
+    const files: Record<string, string> = {
+      "/x/app.json": JSON.stringify({
+        system_prompt_file: "app.md",
+        mcp_servers: [{ name: "app", url: "https://api.example.com/mcp/", token_env: "APP_AGENT_TOKEN" }],
+      }),
+      "/x/app.md": "file the inbox",
+    };
+    const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "app-inbox", "--profile", "app-inbox=/x/app.json"]);
+    const { d, runs, api } = deps();
+    const plainRead = d.readFile;
+    d.readFile = (p) => files[p] ?? plainRead(p);
+    d.env.BBS_CLOUD_TOKEN_APP_INBOX = "tok2";
+    d.env.APP_AGENT_TOKEN = "apptok";
+    await expect(runCloudWake(two, d)).rejects.toThrow(/app-inbox: .*board/);
+    expect(api.calls).toEqual([]);
+    expect(runs).toEqual([]);
+  });
+
+  it("handles a handle named like an object property", async () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "constructor"]);
+    const { d, api } = deps();
+    d.env.BBS_CLOUD_TOKEN_CONSTRUCTOR = "tokc";
+    await runCloudWake(o, d);
+    expect((api.agents[0]!.params!.mcp_servers as unknown[]).length).toBe(1);
+    expect(parseArgs(["--domain", "example.com", "--handle", "constructor", "--profile", "constructor=x.json"]).profiles).toEqual({ constructor: "x.json" });
   });
 
   it("fails when the receiver does not refuse an unsigned start", async () => {

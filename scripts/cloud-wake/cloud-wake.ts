@@ -99,7 +99,7 @@ export function parseArgs(argv: readonly string[]): Options {
       const eq = v.indexOf("=");
       if (eq < 1 || eq === v.length - 1) throw new StepError(EXIT.usage, "--profile takes <handle>=<file>");
       const handle = v.slice(0, eq);
-      if (handle in o.profiles) throw new StepError(EXIT.usage, `two profiles for ${handle}`);
+      if (Object.hasOwn(o.profiles, handle)) throw new StepError(EXIT.usage, `two profiles for ${handle}`);
       o.profiles[handle] = v.slice(eq + 1);
     }
     else throw new StepError(EXIT.usage, `unknown argument: ${a}`);
@@ -185,10 +185,14 @@ export function loadProfile(path: string, readFile: Deps["readFile"]): Profile {
     if (k !== "system_prompt_file" && k !== "mcp_servers") throw bad(`unknown key "${k}"`);
   }
   if (typeof p.system_prompt_file !== "string" || p.system_prompt_file === "") throw bad("system_prompt_file is required");
+  // Kept inside the profile's folder, so a profile cannot upload another file as a prompt.
+  if (isAbsolute(p.system_prompt_file) || p.system_prompt_file.split(/[\\/]/).includes("..")) {
+    throw bad("system_prompt_file must be a path inside the profile's folder");
+  }
   let system: string;
   try {
     // Relative to the profile file, which readFile resolves like any path.
-    const promptPath = isAbsolute(p.system_prompt_file) ? p.system_prompt_file : join(dirname(path), p.system_prompt_file);
+    const promptPath = join(dirname(path), p.system_prompt_file);
     system = stripLicense(readFile(promptPath));
   } catch {
     throw bad(`cannot read ${p.system_prompt_file}`);
@@ -201,7 +205,11 @@ export function loadProfile(path: string, readFile: Deps["readFile"]): Profile {
     if (typeof e.name !== "string" || typeof e.url !== "string" || typeof e.token_env !== "string") {
       throw bad("each MCP server needs name, url and token_env");
     }
-    if (!/^[A-Z][A-Z0-9_]*$/.test(e.token_env)) throw bad(`token_env "${e.token_env}" is not an environment variable name`);
+    // Only a variable meant for this: never one of this script's own inputs,
+    // whose values would then be sent to the profile's server.
+    if (!/^[A-Z][A-Z0-9_]*_TOKEN$/.test(e.token_env) || /^(ANTHROPIC|CLOUDFLARE|BBS)_/.test(e.token_env)) {
+      throw bad(`token_env "${e.token_env}" must be an upper-case name ending in _TOKEN, not starting with ANTHROPIC_, CLOUDFLARE_ or BBS_`);
+    }
     return { name: e.name, url: e.url, tokenEnv: e.token_env };
   });
   try {
@@ -300,12 +308,21 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const profiles: Record<string, Profile> = {};
   for (const [handle, path] of Object.entries(o.profiles)) profiles[handle] = loadProfile(path, deps.readFile);
   const input = readInputs(o, deps.env, profiles);
+  const own = <T>(r: Record<string, T>, k: string): T | undefined => (Object.hasOwn(r, k) ? r[k] : undefined);
+  // Every profile against the real board URL, before anything changes.
+  for (const handle of o.handles) {
+    try {
+      checkExtraMcp(h.api, own(input.extraMcp, handle) ?? []);
+    } catch (err) {
+      throw new StepError(EXIT.usage, `${handle}: ${(err as Error).message}`);
+    }
+  }
   const coordinator = stripLicense(deps.readFile(COORDINATOR_PROMPT));
-  const systemFor = (handle: string) => profiles[handle]?.system ?? coordinator;
+  const systemFor = (handle: string) => own(profiles, handle)?.system ?? coordinator;
 
   deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.map((x) => `${x} (${input.models[x]}, ${input.budgets[x]}c)`).join(", ")}.`);
   for (const handle of o.handles) {
-    const p = profiles[handle];
+    const p = own(profiles, handle);
     deps.log(
       p === undefined
         ? `  ${handle}: coordinator prompt, board tools only`
@@ -328,7 +345,7 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
 
   // 1. Managed Agents.
   const api = deps.managedAgents(input.apiKey);
-  const handleConfig: Record<string, Omit<Provisioned, "created" | "updated"> & { budget_cents: number }> = {};
+  const handleConfig: Record<string, Omit<Provisioned, "created" | "updated" | "stale"> & { budget_cents: number }> = {};
   for (const handle of o.handles) {
     const p = await provision(api, {
       boardApi: h.api,
@@ -336,10 +353,11 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
       boardToken: input.tokens[handle] as string,
       model: input.models[handle] as string,
       system: systemFor(handle),
-      extraMcp: input.extraMcp[handle] ?? [],
+      extraMcp: own(input.extraMcp, handle) ?? [],
     });
     for (const c of p.created) deps.log(`${handle}: created ${c}`);
     for (const u of p.updated) deps.log(`${handle}: updated ${u}`);
+    for (const x of p.stale) deps.log(`${handle}: left ${x}, which this handle no longer uses; delete it in the Console if its token should go`);
     handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: input.budgets[handle] as number };
   }
 

@@ -61,6 +61,8 @@ export interface Provisioned {
   vault_ids: string[];
   created: string[];
   updated: string[];
+  /** Credentials in the vault for an MCP URL this handle no longer uses. Left in place. */
+  stale: string[];
 }
 
 const MCP_NAME = "bbs";
@@ -104,24 +106,35 @@ export function agentParams(input: ProvisionInput, tags: Record<string, string>)
   };
 }
 
+/**
+ * A URL as a server identity: host lower-cased and default port dropped (the
+ * URL parser does both), trailing slashes ignored. Null for a URL that is not
+ * plain https with no user info, query or fragment.
+ */
+export function serverKey(url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash || url.includes("?") || url.includes("#")) return null;
+  return `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+}
+
 /** Refuses extra servers that would clash with the board's or each other. */
 export function checkExtraMcp(boardApi: string, extra: readonly ExtraMcpServer[]): void {
   const names = new Set([MCP_NAME]);
-  const urls = new Set([mcpUrl(boardApi)]);
+  const urls = new Set([serverKey(mcpUrl(boardApi)) ?? mcpUrl(boardApi)]);
   for (const e of extra) {
     if (!/^[a-z][a-z0-9_-]{0,31}$/.test(e.name)) throw new Error(`MCP server name "${e.name}": use lowercase letters, digits, - and _`);
     if (names.has(e.name)) throw new Error(`MCP server name "${e.name}" is used twice (or is the board's)`);
-    let u: URL;
-    try {
-      u = new URL(e.url);
-    } catch {
-      throw new Error(`MCP server "${e.name}": "${e.url}" is not a URL`);
-    }
-    if (u.protocol !== "https:") throw new Error(`MCP server "${e.name}": the URL must be https`);
-    if (urls.has(e.url)) throw new Error(`MCP server "${e.name}": its URL is used twice (or is the board's)`);
+    const key = serverKey(e.url);
+    if (key === null) throw new Error(`MCP server "${e.name}": the URL must be https, with no user info, query or fragment`);
+    if (urls.has(key)) throw new Error(`MCP server "${e.name}": its URL is used twice (or is the board's)`);
     if (!e.token) throw new Error(`MCP server "${e.name}": no token`);
     names.add(e.name);
-    urls.add(e.url);
+    urls.add(key);
   }
 }
 
@@ -160,6 +173,12 @@ export async function provision(api: ManagedAgentsApi, input: ProvisionInput): P
     { url: mcpUrl(input.boardApi), token: input.boardToken, label: `${input.handle} board token` },
     ...(input.extraMcp ?? []).map((e) => ({ url: e.url, token: e.token, label: `${input.handle} ${e.name} token` })),
   ];
+  const wanted = new Set(bearers.map((b) => b.url));
+  const stale: string[] = [];
+  for (const c of await findTagged(api.listCredentials(vault.id), tags)) {
+    const u = c.metadata?.bbs_mcp_url;
+    if (u !== undefined && !wanted.has(u)) stale.push(`credential ${c.id} (${u})`);
+  }
   for (const b of bearers) {
     // One credential per MCP server URL, found again by that URL.
     const credTags = { ...tags, bbs_mcp_url: b.url };
@@ -190,7 +209,7 @@ export async function provision(api: ManagedAgentsApi, input: ProvisionInput): P
     created.push(`agent ${agentId}`);
   }
 
-  return { agent: agentId, environment_id: env.id, vault_ids: [vault.id], created, updated };
+  return { agent: agentId, environment_id: env.id, vault_ids: [vault.id], created, updated, stale };
 }
 
 /** The real API over the official SDK (`client.beta.*`). */
