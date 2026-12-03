@@ -15,13 +15,27 @@
  * Every value is a secret, including the plain settings, because the board's
  * deploy (`npm run setup`) replaces the Worker's plain vars on each run while
  * secrets persist. Secrets go to wrangler on standard input, never as
- * arguments. What stays for a human admin: `bbs admin cloud enable <handle>`
+ * arguments.
+ *
+ * Every run replaces the receiver's and the board's handle lists with the
+ * handles given, so name every cloud handle each time, not only a new one.
+ *
+ * A handle is the coordinator unless `--profile <handle>=<file>` gives it a
+ * profile: a JSON file naming its system prompt and any further MCP servers
+ * it may use, each with the environment variable that holds its bearer token:
+ *
+ *   { "system_prompt_file": "prompt.md",
+ *     "mcp_servers": [{ "name": "app", "url": "https://app.example.com/mcp",
+ *                       "token_env": "APP_AGENT_TOKEN" }] }
+ *
+ * The prompt path is relative to the profile file. Tokens never go in the file. What stays for a human admin: `bbs admin cloud enable <handle>`
  * and registering the receiver (printed at the end).
  */
 
 import { randomBytes } from "node:crypto";
+import { dirname, isAbsolute, join } from "node:path";
 import { domainError, handleError } from "../setup/config.ts";
-import { provision, type ManagedAgentsApi, type Provisioned } from "./provision.ts";
+import { checkExtraMcp, provision, type ExtraMcpServer, type ManagedAgentsApi, type Provisioned } from "./provision.ts";
 
 export const EXIT = { ok: 0, usage: 2, missing: 3, failed: 20 } as const;
 
@@ -37,6 +51,8 @@ export interface Options {
   model: string;
   budgetCents: number;
   dryRun: boolean;
+  /** Handle to profile file path (see the header comment). */
+  profiles: Record<string, string>;
 }
 
 export interface RunResult {
@@ -48,6 +64,7 @@ export interface RunResult {
 export interface Deps {
   env: Record<string, string | undefined>;
   run(cmd: string, args: readonly string[], stdin?: string): Promise<RunResult>;
+  /** Relative paths are from the repository root; absolute ones are used as given. */
   readFile(path: string): string;
   writeFile(path: string, text: string): void;
   managedAgents(apiKey: string): ManagedAgentsApi;
@@ -64,7 +81,7 @@ export class StepError extends Error {
 }
 
 export function parseArgs(argv: readonly string[]): Options {
-  const o: Options = { domain: "", handles: [], model: DEFAULT_MODEL, budgetCents: DEFAULT_BUDGET_CENTS, dryRun: false };
+  const o: Options = { domain: "", handles: [], model: DEFAULT_MODEL, budgetCents: DEFAULT_BUDGET_CENTS, dryRun: false, profiles: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -77,6 +94,14 @@ export function parseArgs(argv: readonly string[]): Options {
     else if (a === "--model") o.model = value();
     else if (a === "--budget-cents") o.budgetCents = Number(value());
     else if (a === "--dry-run") o.dryRun = true;
+    else if (a === "--profile") {
+      const v = value();
+      const eq = v.indexOf("=");
+      if (eq < 1 || eq === v.length - 1) throw new StepError(EXIT.usage, "--profile takes <handle>=<file>");
+      const handle = v.slice(0, eq);
+      if (Object.hasOwn(o.profiles, handle)) throw new StepError(EXIT.usage, `two profiles for ${handle}`);
+      o.profiles[handle] = v.slice(eq + 1);
+    }
     else throw new StepError(EXIT.usage, `unknown argument: ${a}`);
   }
   if (!o.domain) throw new StepError(EXIT.usage, "--domain is required (the board's domain, as given to setup)");
@@ -88,6 +113,9 @@ export function parseArgs(argv: readonly string[]): Options {
     if (he) throw new StepError(EXIT.usage, `${h}: ${he}`);
   }
   if (new Set(o.handles).size !== o.handles.length) throw new StepError(EXIT.usage, "a --handle is repeated");
+  for (const h of Object.keys(o.profiles)) {
+    if (!o.handles.includes(h)) throw new StepError(EXIT.usage, `--profile for ${h}, which is not a --handle`);
+  }
   if (!Number.isInteger(o.budgetCents) || o.budgetCents < 1 || o.budgetCents > 1000) {
     throw new StepError(EXIT.usage, "--budget-cents must be a whole number from 1 to 1000");
   }
@@ -107,7 +135,21 @@ export function hosts(domain: string) {
 
 /** Env var holding each handle's board token: BBS_CLOUD_TOKEN_<HANDLE>, upper-cased, '-' as '_'. */
 export function tokenVar(handle: string): string {
-  return `BBS_CLOUD_TOKEN_${handle.toUpperCase().replace(/-/g, "_")}`;
+  return handleVar("BBS_CLOUD_TOKEN", handle);
+}
+
+function handleVar(prefix: string, handle: string): string {
+  return `${prefix}_${handle.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/** Optional per-handle model: BBS_CLOUD_MODEL_<HANDLE>, else --model. */
+export function modelVar(handle: string): string {
+  return handleVar("BBS_CLOUD_MODEL", handle);
+}
+
+/** Optional per-handle budget in cents: BBS_CLOUD_BUDGET_CENTS_<HANDLE>, else --budget-cents. */
+export function budgetVar(handle: string): string {
+  return handleVar("BBS_CLOUD_BUDGET_CENTS", handle);
 }
 
 const SECRET_MIN = 32;
@@ -119,14 +161,77 @@ function strong(v: string | undefined): v is string {
   return n >= SECRET_MIN && n <= SECRET_MAX;
 }
 
+/** A handle's profile as read from its file, before tokens are filled in. */
+export interface Profile {
+  system: string;
+  servers: { name: string; url: string; tokenEnv: string }[];
+}
+
+const COORDINATOR_PROMPT = "packages/claude-receiver/coordinator-system-prompt.md";
+const stripLicense = (text: string) => text.replace(/^<!--[\s\S]*?-->\s*/, "");
+
+/** Reads a profile file and its prompt. Throws StepError(usage) naming what is wrong. */
+export function loadProfile(path: string, readFile: Deps["readFile"]): Profile {
+  const bad = (why: string) => new StepError(EXIT.usage, `profile ${path}: ${why}`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFile(path));
+  } catch (err) {
+    throw bad(err instanceof SyntaxError ? "not JSON" : "cannot read it");
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad("must be a JSON object");
+  const p = raw as Record<string, unknown>;
+  for (const k of Object.keys(p)) {
+    if (k !== "system_prompt_file" && k !== "mcp_servers") throw bad(`unknown key "${k}"`);
+  }
+  if (typeof p.system_prompt_file !== "string" || p.system_prompt_file === "") throw bad("system_prompt_file is required");
+  // Kept inside the profile's folder, so a profile cannot upload another file as a prompt.
+  if (isAbsolute(p.system_prompt_file) || p.system_prompt_file.split(/[\\/]/).includes("..")) {
+    throw bad("system_prompt_file must be a path inside the profile's folder");
+  }
+  let system: string;
+  try {
+    // Relative to the profile file, which readFile resolves like any path.
+    const promptPath = join(dirname(path), p.system_prompt_file);
+    system = stripLicense(readFile(promptPath));
+  } catch {
+    throw bad(`cannot read ${p.system_prompt_file}`);
+  }
+  if (system.trim() === "") throw bad("the system prompt is empty");
+  const list = p.mcp_servers ?? [];
+  if (!Array.isArray(list)) throw bad("mcp_servers must be a list");
+  const servers = list.map((m: unknown) => {
+    const e = (typeof m === "object" && m !== null ? m : {}) as Record<string, unknown>;
+    if (typeof e.name !== "string" || typeof e.url !== "string" || typeof e.token_env !== "string") {
+      throw bad("each MCP server needs name, url and token_env");
+    }
+    // Only a variable meant for this: never one of this script's own inputs,
+    // whose values would then be sent to the profile's server.
+    if (!/^[A-Z][A-Z0-9_]*_TOKEN$/.test(e.token_env) || /^(ANTHROPIC|CLOUDFLARE|BBS)_/.test(e.token_env)) {
+      throw bad(`token_env "${e.token_env}" must be an upper-case name ending in _TOKEN, not starting with ANTHROPIC_, CLOUDFLARE_ or BBS_`);
+    }
+    return { name: e.name, url: e.url, tokenEnv: e.token_env };
+  });
+  try {
+    checkExtraMcp("https://board.invalid", servers.map((m) => ({ ...m, token: "x" })));
+  } catch (err) {
+    throw bad((err as Error).message);
+  }
+  return { system, servers };
+}
+
 interface Inputs {
   apiKey: string;
   startSecret: string;
   statusSecret: string;
   tokens: Record<string, string>;
+  /** Per handle, its profile's MCP servers with their tokens. */
+  extraMcp: Record<string, ExtraMcpServer[]>;
+  models: Record<string, string>;
+  budgets: Record<string, number>;
 }
 
-export function readInputs(o: Options, env: Deps["env"]): Inputs {
+export function readInputs(o: Options, env: Deps["env"], profiles: Record<string, Profile> = {}): Inputs {
   const missing: string[] = [];
   const apiKey = env["ANTHROPIC_API_KEY"] ?? "";
   if (!apiKey) missing.push("ANTHROPIC_API_KEY");
@@ -136,10 +241,28 @@ export function readInputs(o: Options, env: Deps["env"]): Inputs {
   if (!strong(statusSecret)) missing.push(`BBS_CLOUD_RECEIVER_STATUS_SECRET (${SECRET_MIN}-${SECRET_MAX} bytes)`);
   if (strong(startSecret) && startSecret === statusSecret) missing.push("distinct start and status secrets");
   const tokens: Record<string, string> = {};
+  const models: Record<string, string> = {};
+  const budgets: Record<string, number> = {};
   for (const h of o.handles) {
     const t = env[tokenVar(h)];
     if (!t) missing.push(tokenVar(h));
     else tokens[h] = t;
+    models[h] = env[modelVar(h)] || o.model;
+    const b = env[budgetVar(h)];
+    if (b === undefined || b === "") budgets[h] = o.budgetCents;
+    else {
+      const n = Number(b);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new StepError(EXIT.usage, `${budgetVar(h)} must be a whole number from 1 to 1000`);
+      budgets[h] = n;
+    }
+  }
+  const extraMcp: Record<string, ExtraMcpServer[]> = {};
+  for (const [h, profile] of Object.entries(profiles)) {
+    extraMcp[h] = profile.servers.map((m) => {
+      const token = env[m.tokenEnv] ?? "";
+      if (!token) missing.push(m.tokenEnv);
+      return { name: m.name, url: m.url, token };
+    });
   }
   if (!o.dryRun) {
     if (!env["CLOUDFLARE_API_TOKEN"]) missing.push("CLOUDFLARE_API_TOKEN");
@@ -148,7 +271,7 @@ export function readInputs(o: Options, env: Deps["env"]): Inputs {
   if (missing.length && !o.dryRun) {
     throw new StepError(EXIT.missing, `missing from the environment: ${missing.join(", ")}`);
   }
-  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens };
+  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens, models, budgets, extraMcp };
 }
 
 export function receiverDeployConfig(checkedIn: string, wakeHost: string): string {
@@ -182,10 +305,30 @@ const wrangler = (...args: string[]) => ["--no-install", "wrangler", ...args];
 
 export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const h = hosts(o.domain);
-  const input = readInputs(o, deps.env);
-  const system = deps.readFile("packages/claude-receiver/coordinator-system-prompt.md").replace(/^<!--[\s\S]*?-->\s*/, "");
+  const profiles: Record<string, Profile> = {};
+  for (const [handle, path] of Object.entries(o.profiles)) profiles[handle] = loadProfile(path, deps.readFile);
+  const input = readInputs(o, deps.env, profiles);
+  const own = <T>(r: Record<string, T>, k: string): T | undefined => (Object.hasOwn(r, k) ? r[k] : undefined);
+  // Every profile against the real board URL, before anything changes.
+  for (const handle of o.handles) {
+    try {
+      checkExtraMcp(h.api, own(input.extraMcp, handle) ?? []);
+    } catch (err) {
+      throw new StepError(EXIT.usage, `${handle}: ${(err as Error).message}`);
+    }
+  }
+  const coordinator = stripLicense(deps.readFile(COORDINATOR_PROMPT));
+  const systemFor = (handle: string) => own(profiles, handle)?.system ?? coordinator;
 
-  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.join(", ")}. Model: ${o.model}.`);
+  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.map((x) => `${x} (${input.models[x]}, ${input.budgets[x]}c)`).join(", ")}.`);
+  for (const handle of o.handles) {
+    const p = own(profiles, handle);
+    deps.log(
+      p === undefined
+        ? `  ${handle}: coordinator prompt, board tools only`
+        : `  ${handle}: profile ${o.profiles[handle]}, board tools${p.servers.map((m) => ` + ${m.name} (${m.url})`).join("")}`,
+    );
+  }
   if (o.dryRun) {
     deps.log("Dry run: nothing is created, deployed or set. Would:");
     deps.log(`  1. provision Managed Agents environment, vault (token for ${h.api}/mcp) and agent per handle`);
@@ -202,12 +345,20 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
 
   // 1. Managed Agents.
   const api = deps.managedAgents(input.apiKey);
-  const handleConfig: Record<string, Omit<Provisioned, "created" | "updated"> & { budget_cents: number }> = {};
+  const handleConfig: Record<string, Omit<Provisioned, "created" | "updated" | "stale"> & { budget_cents: number }> = {};
   for (const handle of o.handles) {
-    const p = await provision(api, { boardApi: h.api, handle, boardToken: input.tokens[handle] as string, model: o.model, system });
+    const p = await provision(api, {
+      boardApi: h.api,
+      handle,
+      boardToken: input.tokens[handle] as string,
+      model: input.models[handle] as string,
+      system: systemFor(handle),
+      extraMcp: own(input.extraMcp, handle) ?? [],
+    });
     for (const c of p.created) deps.log(`${handle}: created ${c}`);
     for (const u of p.updated) deps.log(`${handle}: updated ${u}`);
-    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: o.budgetCents };
+    for (const x of p.stale) deps.log(`${handle}: left ${x}, which this handle no longer uses; delete it in the Console if its token should go`);
+    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: input.budgets[handle] as number };
   }
 
   // 2. Receiver Worker.

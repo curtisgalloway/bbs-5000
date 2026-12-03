@@ -37,7 +37,7 @@ try {
   await runCloudWake(opts, {
     env: process.env,
     run,
-    readFile: (p) => readFileSync(join(repoRoot, p), "utf8"),
+    readFile: (p) => readFileSync(resolve(repoRoot, p), "utf8"),
     writeFile: (p, t) => writeFileSync(join(repoRoot, p), t),
     managedAgents: (apiKey) => sdkApi(new Anthropic({ apiKey })),
     fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(10_000) }),
