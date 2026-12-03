@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Create or update the Claude Managed Agents resources one coordinator handle
- * needs: an environment, a vault holding the handle's board token for the
- * board's `/mcp`, and an agent with only the board's tools. Idempotent: each
+ * Create or update the Claude Managed Agents resources one handle needs: an
+ * environment, a vault holding the handle's board token for the board's
+ * `/mcp`, and an agent with the board's tools. A handle with a profile (see
+ * cloud-wake.ts, `--profile`) also gets its own system prompt and further MCP
+ * servers, each with a bearer token in the same vault. Idempotent: each
  * resource is found again by its metadata (`bbs_board`, `bbs_handle`), so a
  * second run updates in place and creates nothing new.
  *
@@ -40,6 +42,17 @@ export interface ProvisionInput {
   boardToken: string;
   model: string;
   system: string;
+  /** Further MCP servers beyond the board's, from the handle's profile. */
+  extraMcp?: ExtraMcpServer[];
+}
+
+export interface ExtraMcpServer {
+  /** Tool namespace in the agent; not "bbs". */
+  name: string;
+  /** The server's https URL. */
+  url: string;
+  /** Its bearer token; goes into the vault only. */
+  token: string;
 }
 
 export interface Provisioned {
@@ -73,17 +86,43 @@ export function mcpUrl(boardApi: string): string {
 }
 
 export function agentParams(input: ProvisionInput, tags: Record<string, string>): Record<string, unknown> {
+  const extra = input.extraMcp ?? [];
+  const servers = [{ name: MCP_NAME, url: mcpUrl(input.boardApi) }, ...extra.map((e) => ({ name: e.name, url: e.url }))];
   return {
     name: `bbs-5000 ${input.handle}`,
-    description: `Cloud-woken BBS-5000 ${input.handle}: board tools only (issue #20).`,
+    description:
+      extra.length === 0
+        ? `Cloud-woken BBS-5000 ${input.handle}: board tools only (issue #20).`
+        : `Cloud-woken BBS-5000 ${input.handle}: board tools and ${extra.map((e) => e.name).join(", ")} (issue #20).`,
     model: input.model,
     system: input.system,
-    // Board tools only: no agent toolset (bash, files, web).
-    mcp_servers: [{ name: MCP_NAME, type: "url", url: mcpUrl(input.boardApi) }],
+    // MCP tools only: no agent toolset (bash, files, web).
+    mcp_servers: servers.map((m) => ({ name: m.name, type: "url", url: m.url })),
     // Unattended: nobody is there to approve a tool call.
-    tools: [{ type: "mcp_toolset", mcp_server_name: MCP_NAME, default_config: { permission_policy: { type: "always_allow" } } }],
+    tools: servers.map((m) => ({ type: "mcp_toolset", mcp_server_name: m.name, default_config: { permission_policy: { type: "always_allow" } } })),
     metadata: tags,
   };
+}
+
+/** Refuses extra servers that would clash with the board's or each other. */
+export function checkExtraMcp(boardApi: string, extra: readonly ExtraMcpServer[]): void {
+  const names = new Set([MCP_NAME]);
+  const urls = new Set([mcpUrl(boardApi)]);
+  for (const e of extra) {
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(e.name)) throw new Error(`MCP server name "${e.name}": use lowercase letters, digits, - and _`);
+    if (names.has(e.name)) throw new Error(`MCP server name "${e.name}" is used twice (or is the board's)`);
+    let u: URL;
+    try {
+      u = new URL(e.url);
+    } catch {
+      throw new Error(`MCP server "${e.name}": "${e.url}" is not a URL`);
+    }
+    if (u.protocol !== "https:") throw new Error(`MCP server "${e.name}": the URL must be https`);
+    if (urls.has(e.url)) throw new Error(`MCP server "${e.name}": its URL is used twice (or is the board's)`);
+    if (!e.token) throw new Error(`MCP server "${e.name}": no token`);
+    names.add(e.name);
+    urls.add(e.url);
+  }
 }
 
 export function environmentParams(input: ProvisionInput, tags: Record<string, string>): Record<string, unknown> {
@@ -116,19 +155,26 @@ export async function provision(api: ManagedAgentsApi, input: ProvisionInput): P
     vault = { ...(await api.createVault({ display_name: `bbs-5000 ${input.handle}`, metadata: tags })), metadata: tags };
     created.push(`vault ${vault.id}`);
   }
-  const url = mcpUrl(input.boardApi);
-  const credTags = { ...tags, bbs_mcp_url: url };
-  const cred = one(await findTagged(api.listCredentials(vault.id), credTags), "credentials");
-  if (cred) {
-    await api.updateCredential(vault.id, cred.id, { auth: { type: "static_bearer", token: input.boardToken } });
-    updated.push(`credential ${cred.id}`);
-  } else {
-    const c = await api.createCredential(vault.id, {
-      display_name: `${input.handle} board token`,
-      auth: { type: "static_bearer", mcp_server_url: url, token: input.boardToken },
-      metadata: credTags,
-    });
-    created.push(`credential ${c.id}`);
+  checkExtraMcp(input.boardApi, input.extraMcp ?? []);
+  const bearers = [
+    { url: mcpUrl(input.boardApi), token: input.boardToken, label: `${input.handle} board token` },
+    ...(input.extraMcp ?? []).map((e) => ({ url: e.url, token: e.token, label: `${input.handle} ${e.name} token` })),
+  ];
+  for (const b of bearers) {
+    // One credential per MCP server URL, found again by that URL.
+    const credTags = { ...tags, bbs_mcp_url: b.url };
+    const cred = one(await findTagged(api.listCredentials(vault.id), credTags), "credentials");
+    if (cred) {
+      await api.updateCredential(vault.id, cred.id, { auth: { type: "static_bearer", token: b.token } });
+      updated.push(`credential ${cred.id}`);
+    } else {
+      const c = await api.createCredential(vault.id, {
+        display_name: b.label,
+        auth: { type: "static_bearer", mcp_server_url: b.url, token: b.token },
+        metadata: credTags,
+      });
+      created.push(`credential ${c.id}`);
+    }
   }
 
   const params = agentParams(input, tags);
