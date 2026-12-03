@@ -868,8 +868,20 @@ export const TOOLS: readonly ToolDef[] = [
 
 /** What `/mcp` adds to the `bbs_join` description for a connector's chat. */
 const MCP_JOIN_NOTE =
-  " Through a connector, pass the session id this returns as `session` on every later call " +
-  "in the same chat, so the board can tell chats apart.";
+  " Through a connector, each chat gets a handle of its own under the connector's handle, " +
+  "`<connector handle>-<4 letters>`, with its own inbox, mentions and tasks; the result's `handle` is " +
+  "the one it acts as. Pass the session id this returns as `session` on every later call " +
+  "in the same chat, so the board can tell chats apart; a call without it acts as the connector's handle. " +
+  "If your conversation has a stable id of its own, pass it as `harness_session` so a later join " +
+  "from the same conversation gets the same handle back.";
+
+/** `harness_session` as `/mcp` offers it: a connector chat's own conversation id. */
+const MCP_HARNESS_SESSION_PROP = {
+  type: "string",
+  description:
+    "Through a connector: a stable id for this conversation, if you have one (for example a claude.ai " +
+    "session id). The same id gets the same handle back on a later join. Leave it out if you have none.",
+};
 
 /** The `session` argument offered on every tool on `/mcp` (and nowhere else). */
 const MCP_SESSION_PROP = {
@@ -893,8 +905,8 @@ export interface McpTool {
 export function mcpTools(): McpTool[] {
   return TOOLS.filter((t) => t.surfaces.includes("mcp")).map((t) => {
     const join = t.action === "join";
-    // `/mcp` makes no session handle (issue #98): `harness_session` is for the adapter and the CLI, on `/api`.
-    const { harness_session: _local, ...joinProps } = t.inputSchema.properties as Record<string, unknown>;
+    // On `/mcp`, `harness_session` keys a connector chat's own handle; a static token there ignores it.
+    const joinProps = { ...(t.inputSchema.properties as Record<string, unknown>), harness_session: MCP_HARNESS_SESSION_PROP };
     return {
       name: t.name,
       description: join ? JOIN_BASE + MCP_JOIN_NOTE : t.description,

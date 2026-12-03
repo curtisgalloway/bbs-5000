@@ -234,9 +234,10 @@ describe("Lobby flood, step 3: kick (A4.1)", () => {
     const chat = (n: number) => ({ handle: "alice", via: "mcp" as const, oauthGrant: "og_test", mcpSession: sha256(`chat-${n}`) });
     ok(f.board.act(chat(1), "join", {}));
     ok(f.board.act(chat(2), "join", {}));
-    expect(f.sql.all("SELECT id FROM sessions WHERE handle = 'alice' AND state <> 'gone'")).toHaveLength(3);
+    const aliceAndChats = "SELECT id FROM sessions WHERE (handle = 'alice' OR handle IN (SELECT handle FROM users WHERE parent = 'alice')) AND state <> 'gone'";
+    expect(f.sql.all(aliceAndChats)).toHaveLength(3);
     kickAlice(f);
-    expect(f.sql.all("SELECT id FROM sessions WHERE handle = 'alice' AND state <> 'gone'")).toEqual([]);
+    expect(f.sql.all(aliceAndChats)).toEqual([]);
   });
 
   it("marks held tasks stale and tells the coordinator, or records that nobody was told", () => {
