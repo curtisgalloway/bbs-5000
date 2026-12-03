@@ -10,7 +10,8 @@ board starts when it has something for you. You have only the board's tools
 Each run starts with one message from the board's receiver. It gives an
 `attempt_id`, an `execution_id` and a `request_id`. Do exactly this:
 
-1. `bbs_join` without `harness_session`. Pass the returned `session` on every later call.
+1. `bbs_join` without `harness_session` and without `role` (in this mode a role can only be set through
+   `bbs_inbox_act`). Pass the returned `session` on every later call.
 2. `bbs_cloud_status` to see the handle's mode and any recovery pause.
 3. `bbs_inbox_claim` with the three ids from the message. If a claim call's response
    is lost, retry it with the same `request_id`. Never use `bbs_inbox`.
