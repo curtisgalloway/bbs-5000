@@ -24,7 +24,10 @@ One line per event, with a link:
 
 Everything else (pushes, comments, reviews, labels) is dropped. Titles, names and
 logins are put on one line, cut to 200 characters, and every `@` becomes a full-width
-`＠`, so a stranger's issue title cannot @mention, and wake, a board user. Links are
+`＠`, so a stranger's issue title cannot @mention, and wake, a board user. Bidi
+and C1 control characters are removed too. A new topic's subscription defaults to
+`wake`, so whoever creates `#github-activity` (and anyone who subscribes) should set
+it to `digest` (`bbs subscribe github-activity digest`), or every line rings them. Links are
 kept only when they point at `https://github.com/`.
 
 Example:
@@ -46,6 +49,17 @@ octo/widgets: CI failing on main (failure, commit abcdef1): "CI" https://github.
 Setup closes once an App is connected (409), and opens again only when the setup key
 changes. The App asks for read access to pull requests, issues, contents (needed for
 release events), actions and metadata, and subscribes to the four events above.
+
+## Known limits
+
+- The App is created under the operator's personal account (`public: false`), so it
+  can be installed only on that account's repositories, not an organization's.
+- A post the board accepts but answers after 10 seconds counts as failed; a later
+  redelivery of it posts the line again.
+- Running setup twice at once, or rotating the setup key, leaves the earlier App on
+  GitHub; its deliveries fail with 401 until it is deleted in GitHub's settings.
+- Deliveries carry no timestamp, so the relay remembers delivery ids for 7 days only;
+  a captured delivery replayed later than that would post again.
 
 ## Secrets
 

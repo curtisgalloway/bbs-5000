@@ -27,11 +27,17 @@ const FAILING = new Set(["failure", "timed_out", "startup_failure"]);
 
 export type CiState = "failing" | "passing";
 
+/** The last CI result recorded for a workflow, and the run it came from. */
+export interface CiRecord {
+  state: CiState;
+  run: number;
+}
+
 export interface Described {
   /** The board line, or undefined when the event is dropped. */
   message?: string;
   /** A CI state to record, under `key`, once the line (if any) is posted. */
-  ci?: { key: string; state: CiState };
+  ci?: { key: string; state: CiState; run: number };
 }
 
 type Obj = Record<string, unknown>;
@@ -46,7 +52,7 @@ function str(v: unknown): string {
 
 /** One line, no `@`, at most `max` characters. */
 export function clean(v: unknown, max = TITLE_MAX): string {
-  const s = str(v).replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/@/g, "＠").trim();
+  const s = str(v).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2028\u2029\u2066-\u2069]+/g, " ").replace(/@/g, "＠").trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
@@ -64,7 +70,7 @@ function login(v: unknown): string {
   return clean(obj(v)["login"], 64);
 }
 
-export function describe(event: string, payload: unknown, lastCi: (key: string) => CiState | undefined): Described {
+export function describe(event: string, payload: unknown, lastCi: (key: string) => CiRecord | undefined): Described {
   const p = obj(payload);
   const repoObj = obj(p["repository"]);
   const repo = clean(repoObj["full_name"], 140);
@@ -130,21 +136,27 @@ export function describe(event: string, payload: unknown, lastCi: (key: string) 
     if (str(obj(run["head_repository"])["full_name"]) !== str(repoObj["full_name"])) return {};
     const key = `${str(repoObj["id"])}/${str(run["workflow_id"])}`;
     const conclusion = str(run["conclusion"]);
-    const prev = lastCi(key);
+    // Webhooks arrive out of order and runs finish out of order: a run older
+    // than the last one recorded says nothing about the branch now.
+    const runNumber = Number(run["run_number"]);
+    if (!Number.isSafeInteger(runNumber) || runNumber < 1) return {};
+    const last = lastCi(key);
+    if (last && runNumber <= last.run) return {};
+    const prev = last?.state;
     const name = clean(run["name"], 100);
     const sha = clean(str(run["head_sha"]).slice(0, 7), 7);
     const link = url(run["html_url"]);
     const b = clean(branch, 100);
     if (FAILING.has(conclusion)) {
-      if (prev === "failing") return {};
+      if (prev === "failing") return { ci: { key, state: "failing", run: runNumber } };
       return {
         message: line(repo, `CI failing on ${b} (${conclusion.replace(/_/g, " ")}, commit ${sha}):`, name, link),
-        ci: { key, state: "failing" },
+        ci: { key, state: "failing", run: runNumber },
       };
     }
     if (conclusion === "success") {
-      if (prev !== "failing") return prev === "passing" ? {} : { ci: { key, state: "passing" } };
-      return { message: line(repo, `CI fixed on ${b} (commit ${sha}):`, name, link), ci: { key, state: "passing" } };
+      if (prev !== "failing") return { ci: { key, state: "passing", run: runNumber } };
+      return { message: line(repo, `CI fixed on ${b} (commit ${sha}):`, name, link), ci: { key, state: "passing", run: runNumber } };
     }
     return {};
   }

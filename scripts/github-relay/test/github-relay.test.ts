@@ -22,6 +22,7 @@ function deps(over: Partial<Deps> & { configured?: boolean } = {}) {
     writeFile: (p, t) => void (files[p] = t),
     fetch: async () => ({ status: 200, text: async () => JSON.stringify({ ok: true, configured: over.configured ?? false }) }),
     log: (l) => void logs.push(l),
+    sleep: async () => {},
     ...over,
   };
   return { d, runs, logs, files };

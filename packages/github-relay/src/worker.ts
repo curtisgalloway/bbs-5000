@@ -20,8 +20,8 @@ import { DEFAULT_TOPIC, POST_TIMEOUT_MS, Relay, type Answer, type RelayConfig } 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 export interface RelayEnv {
-  BBS_API_URL: string;
-  BBS_GITHUB_TOKEN: string;
+  BBS_API_URL?: string;
+  BBS_GITHUB_TOKEN?: string;
   BBS_GITHUB_TOPIC?: string;
   BBS_GITHUB_SETUP_KEY?: string;
   BBS_GITHUB_APP_NAME?: string;
@@ -120,8 +120,9 @@ function randomHex(bytes: number): string {
 
 export function relayConfig(env: RelayEnv): RelayConfig {
   return {
-    apiUrl: env.BBS_API_URL.replace(/\/+$/, ""),
-    boardToken: env.BBS_GITHUB_TOKEN,
+    // Missing until the deploy's `secret bulk` lands; the relay answers 503 then.
+    apiUrl: (env.BBS_API_URL ?? "").replace(/\/+$/, ""),
+    boardToken: env.BBS_GITHUB_TOKEN ?? "",
     topic: env.BBS_GITHUB_TOPIC || DEFAULT_TOPIC,
     setupKey: env.BBS_GITHUB_SETUP_KEY ?? "",
     appName: env.BBS_GITHUB_APP_NAME || "BBS-5000 activity",

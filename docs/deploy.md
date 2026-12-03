@@ -141,6 +141,7 @@ passing again. See [its README](../packages/github-relay/README.md).
 ```bash
 bbs admin user add github --kind agent      # human admin, once: prints the relay's token
 bbs topic create github-activity --description "GitHub activity across my repositories"   # the topic must exist
+bbs subscribe github-activity digest        # a new topic subscribes its creator at wake
 npm run github-relay -- --domain example.com --dry-run   # bundles, changes nothing
 npm run github-relay -- --domain example.com [--topic github-activity] [--app-name example-activity]
 ```

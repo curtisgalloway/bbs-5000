@@ -15,14 +15,15 @@
  * BBS_GITHUB_SETUP_KEY) opens setup again; until then it answers 409.
  *
  * Then, per delivery: check the signature, drop a delivery id already handled,
- * describe the event (events.ts), post the line to the board as the relay's
- * agent handle, and only then record the delivery and the CI state. A failed
- * post answers 502, so GitHub shows the delivery as failed and it can be
+ * describe the event (events.ts), claim the delivery and record the CI state
+ * (before any await, so concurrent deliveries see them), and post the line to
+ * the board as the relay's agent handle. A refused post undoes the claim and
+ * answers 502, so GitHub shows the delivery as failed and it can be
  * redelivered from the App's settings.
  */
 
 import type { Sql } from "@bbs-5000/core";
-import { describe, type CiState } from "./events.ts";
+import { describe, type CiRecord, type CiState } from "./events.ts";
 import { sha256Hex, SIGNATURE_HEADER, verifyGithubSignature } from "./signature.ts";
 
 export const DELIVERY_KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -71,7 +72,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS setup_states (state TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, at INTEGER NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS ci (key TEXT PRIMARY KEY, state TEXT NOT NULL, at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS ci (key TEXT PRIMARY KEY, state TEXT NOT NULL, run INTEGER NOT NULL, at INTEGER NOT NULL)",
 ];
 
 const DELIVERY_RE = /^[0-9A-Za-z-]{1,64}$/;
@@ -182,16 +183,13 @@ export class Relay {
 
   async webhook(headers: HeaderBag, body: Uint8Array): Promise<Answer> {
     const secret = this.#get("webhook_secret");
-    if (!secret) return { status: 503, body: { error: "not set up" } };
+    if (!secret || !this.#d.config.apiUrl || !this.#d.config.boardToken) return { status: 503, body: { error: "not set up" } };
     if (!(await verifyGithubSignature(secret, headers.get(SIGNATURE_HEADER), body))) {
       return { status: 401, body: { error: "bad signature" } };
     }
     const event = headers.get("x-github-event") ?? "";
     const delivery = headers.get("x-github-delivery") ?? "";
     if (!DELIVERY_RE.test(delivery)) return { status: 400, body: { error: "missing delivery id" } };
-    if (this.#d.sql.one("SELECT 1 AS x FROM deliveries WHERE id = ?", delivery)) {
-      return { status: 200, body: { duplicate: true } };
-    }
     if (event === "ping") return { status: 200, body: { pong: true } };
     let payload: unknown;
     try {
@@ -199,25 +197,50 @@ export class Relay {
     } catch {
       return { status: 400, body: { error: "invalid JSON" } };
     }
-    const d = describe(event, payload, (key) => this.#d.sql.one<{ state: CiState }>("SELECT state FROM ci WHERE key = ?", key)?.state);
-    if (d.message !== undefined) {
-      const posted = await this.#post(d.message);
-      if (!posted.ok) return { status: 502, body: { error: `board refused the post (${posted.status})` } };
-    }
+    // Claim the delivery and record the CI state before the post's await: a
+    // Durable Object takes other requests while a fetch is pending, so a
+    // redelivery or a second run of the same workflow must already see them.
+    // A refused post undoes both.
+    const sql = this.#d.sql;
     const now = this.#d.now();
-    this.#d.sql.transaction(() => {
-      this.#d.sql.exec("INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", delivery, now);
-      this.#d.sql.exec("DELETE FROM deliveries WHERE at < ?", now - DELIVERY_KEEP_MS);
+    const claimed = sql.transaction(() => {
+      if (sql.one("SELECT 1 AS x FROM deliveries WHERE id = ?", delivery)) return undefined;
+      sql.exec("DELETE FROM deliveries WHERE at < ?", now - DELIVERY_KEEP_MS);
+      const d = describe(event, payload, (key) => {
+        const row = sql.one<{ state: CiState; run: number }>("SELECT state, run FROM ci WHERE key = ?", key);
+        return row ? ({ state: row.state, run: Number(row.run) } satisfies CiRecord) : undefined;
+      });
+      sql.exec("INSERT INTO deliveries (id, at) VALUES (?, ?)", delivery, now);
+      let prior: { state: string; run: number; at: number } | undefined;
       if (d.ci) {
-        this.#d.sql.exec(
-          "INSERT INTO ci (key, state, at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state, at = excluded.at",
+        prior = sql.one<{ state: string; run: number; at: number }>("SELECT state, run, at FROM ci WHERE key = ?", d.ci.key);
+        sql.exec(
+          "INSERT INTO ci (key, state, run, at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET state = excluded.state, run = excluded.run, at = excluded.at",
           d.ci.key,
           d.ci.state,
+          d.ci.run,
           now,
         );
       }
+      return { d, prior };
     });
-    return { status: 200, body: { posted: d.message !== undefined } };
+    if (!claimed) return { status: 200, body: { duplicate: true } };
+    const { d, prior } = claimed;
+    if (d.message === undefined) return { status: 200, body: { posted: false } };
+    const posted = await this.#post(d.message);
+    if (posted.ok) return { status: 200, body: { posted: true } };
+    sql.transaction(() => {
+      sql.exec("DELETE FROM deliveries WHERE id = ?", delivery);
+      if (d.ci) {
+        // Undo only if no later delivery has moved this workflow on.
+        const cur = sql.one<{ run: number }>("SELECT run FROM ci WHERE key = ?", d.ci.key);
+        if (cur && Number(cur.run) === d.ci.run) {
+          if (prior) sql.exec("UPDATE ci SET state = ?, run = ?, at = ? WHERE key = ?", prior.state, prior.run, prior.at, d.ci.key);
+          else sql.exec("DELETE FROM ci WHERE key = ?", d.ci.key);
+        }
+      }
+    });
+    return { status: 502, body: { error: `board refused the post (${posted.status})` } };
   }
 
   async #post(body: string): Promise<{ ok: boolean; status: number }> {

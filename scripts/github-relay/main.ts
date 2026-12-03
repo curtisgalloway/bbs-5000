@@ -37,6 +37,7 @@ try {
     readFile: (p) => readFileSync(join(repoRoot, p), "utf8"),
     writeFile: (p, t) => writeFileSync(join(repoRoot, p), t),
     fetch: (url) => fetch(url, { signal: AbortSignal.timeout(10_000) }),
+    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     log: (line) => console.error(line),
   });
   process.exitCode = EXIT.ok;

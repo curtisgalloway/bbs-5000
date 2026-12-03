@@ -174,15 +174,52 @@ describe("deliveries", () => {
   });
 
   it("keeps CI state across deliveries", async () => {
+    let runNo = 0;
     const run = (conclusion: string) => ({
       action: "completed",
       repository: merged.repository,
-      workflow_run: { name: "CI", workflow_id: 9, head_branch: "main", head_sha: "1234567", event: "push", conclusion, html_url: "https://github.com/octo/widgets/actions/runs/1", head_repository: { full_name: "octo/widgets" } },
+      workflow_run: { name: "CI", workflow_id: 9, run_number: ++runNo, head_branch: "main", head_sha: "1234567", event: "push", conclusion, html_url: "https://github.com/octo/widgets/actions/runs/1", head_repository: { full_name: "octo/widgets" } },
     });
     expect((await deliver(relay, "workflow_run", run("failure"), "r1")).body).toEqual({ posted: true });
     expect((await deliver(relay, "workflow_run", run("failure"), "r2")).body).toEqual({ posted: false });
     expect((await deliver(relay, "workflow_run", run("success"), "r3")).body).toEqual({ posted: true });
     expect(JSON.parse(h.calls[1]?.init.body ?? "{}").body).toContain("CI fixed on main");
+  });
+
+  it("posts once when the same delivery arrives again during the post", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = new Relay({
+      sql: h.sql,
+      config: CONFIG,
+      now: () => h.now,
+      randomHex: () => "0".repeat(64),
+      fetch: async (url, init) => {
+        h.calls.push({ url, init });
+        await gate;
+        return { status: 200, json: async () => ({}) };
+      },
+    });
+    const first = deliver(slow, "pull_request", merged, "same");
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await deliver(slow, "pull_request", merged, "same")).body).toEqual({ duplicate: true });
+    release();
+    expect((await first).body).toEqual({ posted: true });
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("undoes the CI state when the board refuses, so the redelivery posts", async () => {
+    const run = { action: "completed", repository: merged.repository, workflow_run: { name: "CI", workflow_id: 9, run_number: 5, head_branch: "main", head_sha: "1234567", event: "push", conclusion: "failure", html_url: "https://github.com/octo/widgets/actions/runs/5", head_repository: { full_name: "octo/widgets" } } };
+    h.postStatus = 500;
+    expect((await deliver(relay, "workflow_run", run, "f1")).status).toBe(502);
+    expect(h.sql.all("SELECT * FROM ci")).toEqual([]);
+    h.postStatus = 200;
+    expect((await deliver(relay, "workflow_run", run, "f1")).body).toEqual({ posted: true });
+  });
+
+  it("answers 503 without the board settings", async () => {
+    const bare = h.relay({ ...CONFIG, apiUrl: "" });
+    expect((await deliver(bare, "pull_request", merged)).status).toBe(503);
   });
 
   it("refuses invalid JSON and a missing delivery id", async () => {

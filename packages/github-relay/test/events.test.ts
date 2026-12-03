@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe as suite, expect, it } from "vitest";
-import { clean, describe, type CiState } from "../src/events.ts";
+import { clean, describe, type CiRecord } from "../src/events.ts";
 
 const repository = { id: 7, full_name: "octo/widgets", default_branch: "main" };
 const none = () => undefined;
@@ -16,7 +16,7 @@ function pr(action: string, extra: Record<string, unknown> = {}, user = "octo") 
   };
 }
 
-function run(conclusion: string, extra: Record<string, unknown> = {}) {
+function run(conclusion: string, extra: Record<string, unknown> = {}, runNumber = 1) {
   return {
     action: "completed",
     repository,
@@ -25,6 +25,7 @@ function run(conclusion: string, extra: Record<string, unknown> = {}) {
       workflow_id: 99,
       head_branch: "main",
       head_sha: "abcdef1234567",
+      run_number: runNumber,
       event: "push",
       conclusion,
       html_url: "https://github.com/octo/widgets/actions/runs/1",
@@ -84,22 +85,31 @@ suite("issues and releases", () => {
 
 suite("CI on the default branch", () => {
   it("posts the first failure, stays quiet while failing, posts the fix", () => {
-    let state: CiState | undefined;
-    const last = () => state;
+    let rec: CiRecord | undefined;
+    let n = 0;
+    const last = () => rec;
     const step = (conclusion: string) => {
-      const d = describe("workflow_run", run(conclusion), last);
-      if (d.ci) state = d.ci.state;
+      const d = describe("workflow_run", run(conclusion, {}, ++n), last);
+      if (d.ci) rec = { state: d.ci.state, run: d.ci.run };
       return d.message;
     };
+    const state = () => rec?.state;
     expect(step("success")).toBeUndefined();
-    expect(state).toBe("passing");
+    expect(state()).toBe("passing");
     expect(step("failure")).toBe('octo/widgets: CI failing on main (failure, commit abcdef1): "CI" https://github.com/octo/widgets/actions/runs/1');
     expect(step("failure")).toBeUndefined();
     expect(step("timed_out")).toBeUndefined();
     expect(step("cancelled")).toBeUndefined();
-    expect(state).toBe("failing");
+    expect(state()).toBe("failing");
     expect(step("success")).toBe('octo/widgets: CI fixed on main (commit abcdef1): "CI" https://github.com/octo/widgets/actions/runs/1');
     expect(step("success")).toBeUndefined();
+  });
+  it("ignores a run older than the last one recorded, and runs without a number", () => {
+    const passing: CiRecord = { state: "passing", run: 10 };
+    expect(describe("workflow_run", run("failure", {}, 9), () => passing)).toEqual({});
+    expect(describe("workflow_run", run("failure", {}, 10), () => passing)).toEqual({});
+    expect(describe("workflow_run", run("failure", {}, 11), () => passing).message).toContain("CI failing");
+    expect(describe("workflow_run", run("failure", { run_number: undefined }), none)).toEqual({});
   });
   it("keys the state by repository and workflow", () => {
     expect(describe("workflow_run", run("failure"), none).ci?.key).toBe("7/99");
@@ -117,6 +127,10 @@ suite("text from GitHub", () => {
     const d = describe("pull_request", pr("opened", { title: "ping @coordinator\nnow" }), none);
     expect(d.message).not.toMatch(/@/);
     expect(d.message).toContain("ping ＠coordinator now");
+  });
+  it("removes bidi and C1 controls", () => {
+    const rlo = String.fromCharCode(0x202e), nel = String.fromCharCode(0x85), lri = String.fromCharCode(0x2066);
+    expect(clean(`a${rlo}b${nel}c${lri}d`)).toBe("a b c d");
   });
   it("cuts long titles", () => {
     expect(clean("x".repeat(500)).length).toBe(200);

@@ -48,6 +48,7 @@ export interface Deps {
   readFile(path: string): string;
   writeFile(path: string, text: string): void;
   fetch(url: string): Promise<{ status: number; text(): Promise<string> }>;
+  sleep(ms: number): Promise<void>;
   log(line: string): void;
 }
 
@@ -168,6 +169,8 @@ export async function runGithubRelay(o: Options, deps: Deps): Promise<void> {
   // 3. Health, and the setup link while no App is connected.
   let configured: boolean | undefined;
   for (let i = 0; i < 6 && configured === undefined; i++) {
+    // A new custom domain can take a little while to answer.
+    if (i > 0) await deps.sleep(10_000);
     try {
       const res = await deps.fetch(`${h.relay}/health`);
       if (res.status === 200) configured = (JSON.parse(await res.text()) as { configured?: unknown }).configured === true;
