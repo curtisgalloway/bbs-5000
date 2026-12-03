@@ -135,7 +135,21 @@ export function hosts(domain: string) {
 
 /** Env var holding each handle's board token: BBS_CLOUD_TOKEN_<HANDLE>, upper-cased, '-' as '_'. */
 export function tokenVar(handle: string): string {
-  return `BBS_CLOUD_TOKEN_${handle.toUpperCase().replace(/-/g, "_")}`;
+  return handleVar("BBS_CLOUD_TOKEN", handle);
+}
+
+function handleVar(prefix: string, handle: string): string {
+  return `${prefix}_${handle.toUpperCase().replace(/-/g, "_")}`;
+}
+
+/** Optional per-handle model: BBS_CLOUD_MODEL_<HANDLE>, else --model. */
+export function modelVar(handle: string): string {
+  return handleVar("BBS_CLOUD_MODEL", handle);
+}
+
+/** Optional per-handle budget in cents: BBS_CLOUD_BUDGET_CENTS_<HANDLE>, else --budget-cents. */
+export function budgetVar(handle: string): string {
+  return handleVar("BBS_CLOUD_BUDGET_CENTS", handle);
 }
 
 const SECRET_MIN = 32;
@@ -205,6 +219,8 @@ interface Inputs {
   tokens: Record<string, string>;
   /** Per handle, its profile's MCP servers with their tokens. */
   extraMcp: Record<string, ExtraMcpServer[]>;
+  models: Record<string, string>;
+  budgets: Record<string, number>;
 }
 
 export function readInputs(o: Options, env: Deps["env"], profiles: Record<string, Profile> = {}): Inputs {
@@ -217,10 +233,20 @@ export function readInputs(o: Options, env: Deps["env"], profiles: Record<string
   if (!strong(statusSecret)) missing.push(`BBS_CLOUD_RECEIVER_STATUS_SECRET (${SECRET_MIN}-${SECRET_MAX} bytes)`);
   if (strong(startSecret) && startSecret === statusSecret) missing.push("distinct start and status secrets");
   const tokens: Record<string, string> = {};
+  const models: Record<string, string> = {};
+  const budgets: Record<string, number> = {};
   for (const h of o.handles) {
     const t = env[tokenVar(h)];
     if (!t) missing.push(tokenVar(h));
     else tokens[h] = t;
+    models[h] = env[modelVar(h)] || o.model;
+    const b = env[budgetVar(h)];
+    if (b === undefined || b === "") budgets[h] = o.budgetCents;
+    else {
+      const n = Number(b);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new StepError(EXIT.usage, `${budgetVar(h)} must be a whole number from 1 to 1000`);
+      budgets[h] = n;
+    }
   }
   const extraMcp: Record<string, ExtraMcpServer[]> = {};
   for (const [h, profile] of Object.entries(profiles)) {
@@ -237,7 +263,7 @@ export function readInputs(o: Options, env: Deps["env"], profiles: Record<string
   if (missing.length && !o.dryRun) {
     throw new StepError(EXIT.missing, `missing from the environment: ${missing.join(", ")}`);
   }
-  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens, extraMcp };
+  return { apiKey, startSecret: startSecret ?? "", statusSecret: statusSecret ?? "", tokens, models, budgets, extraMcp };
 }
 
 export function receiverDeployConfig(checkedIn: string, wakeHost: string): string {
@@ -277,7 +303,7 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const coordinator = stripLicense(deps.readFile(COORDINATOR_PROMPT));
   const systemFor = (handle: string) => profiles[handle]?.system ?? coordinator;
 
-  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.join(", ")}. Model: ${o.model}.`);
+  deps.log(`Board: ${h.api}. Receiver: ${h.startUrl}. Handles: ${o.handles.map((x) => `${x} (${input.models[x]}, ${input.budgets[x]}c)`).join(", ")}.`);
   for (const handle of o.handles) {
     const p = profiles[handle];
     deps.log(
@@ -308,13 +334,13 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
       boardApi: h.api,
       handle,
       boardToken: input.tokens[handle] as string,
-      model: o.model,
+      model: input.models[handle] as string,
       system: systemFor(handle),
       extraMcp: input.extraMcp[handle] ?? [],
     });
     for (const c of p.created) deps.log(`${handle}: created ${c}`);
     for (const u of p.updated) deps.log(`${handle}: updated ${u}`);
-    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: o.budgetCents };
+    handleConfig[handle] = { agent: p.agent, environment_id: p.environment_id, vault_ids: p.vault_ids, budget_cents: input.budgets[handle] as number };
   }
 
   // 2. Receiver Worker.

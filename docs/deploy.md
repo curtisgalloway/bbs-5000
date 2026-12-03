@@ -117,7 +117,9 @@ Inputs come only from the environment: `CLOUDFLARE_API_TOKEN` and
 `BBS_CLOUD_RECEIVER_START_SECRET` and `BBS_CLOUD_RECEIVER_STATUS_SECRET` (32–256
 bytes each; keep them, a later run must pass the same ones or register again), and
 each handle's own board token as `BBS_CLOUD_TOKEN_<HANDLE>` (upper case, `-` as
-`_`). The token goes only into the Managed Agents vault. The board's receiver
+`_`). The token goes only into the Managed Agents vault. Optional per-handle
+overrides use the same naming: `BBS_CLOUD_MODEL_<HANDLE>` replaces `--model` and
+`BBS_CLOUD_BUDGET_CENTS_<HANDLE>` (1–1000) replaces `--budget-cents` for that handle. The board's receiver
 settings are stored as secrets, not plain vars, because setup replaces plain vars on
 every deploy. A board without `BBS_MCP_EVENTS_KEY` gets a new one; an existing key is
 never replaced.
