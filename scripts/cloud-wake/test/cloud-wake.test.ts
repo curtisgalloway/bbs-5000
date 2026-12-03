@@ -186,6 +186,20 @@ describe("runCloudWake", () => {
     expect(logs.join("\n")).toContain("bbs admin cloud enable coordinator");
   });
 
+  it("takes a model and budget per handle from the environment", async () => {
+    const { d, runs, api } = deps();
+    d.env.BBS_CLOUD_TOKEN_EVAL_OPUS = "tok2";
+    d.env.BBS_CLOUD_MODEL_EVAL_OPUS = "claude-opus-5-5";
+    d.env.BBS_CLOUD_BUDGET_CENTS_EVAL_OPUS = "200";
+    await runCloudWake(parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "eval-opus"]), d);
+    expect(api.agents.map((a) => a.params!.model)).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
+    const handles = JSON.parse(JSON.parse(runs[1]!.stdin!).BBS_RECEIVER_HANDLES) as Record<string, { budget_cents: number }>;
+    expect(handles.coordinator!.budget_cents).toBe(50);
+    expect(handles["eval-opus"]!.budget_cents).toBe(200);
+    d.env.BBS_CLOUD_BUDGET_CENTS_EVAL_OPUS = "5000";
+    await expect(runCloudWake(parseArgs(["--domain", "example.com", "--handle", "eval-opus"]), d)).rejects.toThrow(/BBS_CLOUD_BUDGET_CENTS_EVAL_OPUS/);
+  });
+
   it("leaves an existing events key alone", async () => {
     const { d, runs } = deps({ boardSecrets: ["BBS_MCP_EVENTS_KEY"] });
     await runCloudWake(opts, d);
