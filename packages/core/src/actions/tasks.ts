@@ -50,6 +50,7 @@ import {
 } from "../types.ts";
 import { ADMIN_LOG } from "../schema.ts";
 import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
+import { closerRefusal, reviewOf } from "./review.ts";
 
 export type TaskState =
   | "open"
@@ -734,14 +735,14 @@ function sameAgent(tx: Tx, other: string | null | undefined, me: string): boolea
 }
 
 /**
- * Who may approve a review (`in_review -> done`): anyone who may change the
- * task, or any agent in the task's topic (issue #87, "Anyone but assignee":
- * a reviewer need not hold or have made the task). The assignee and submitter are refused by `requireNotOwnReview`.
+ * Who may close a reviewed task (`in_review -> done`): whoever the topic's
+ * closers allow (design §8; actions/review.ts). A reviewer agent must be in
+ * the task's topic.
  */
-function requireMayApprove(tx: Tx, task: TaskRow): void {
-  const a = tx.actor;
-  if (a.handle === task.assignee || a.handle === task.created_by || a.isCoordinator) return;
-  requireInTopic(tx, task.topic);
+function requireMayClose(tx: Tx, task: TaskRow): void {
+  const refusal = closerRefusal(tx, getTopic(tx, task.topic));
+  if (refusal !== undefined) throw denied(refusal);
+  if (tx.actor.kind === "agent" && !tx.actor.isCoordinator) requireInTopic(tx, task.topic);
 }
 
 /**
@@ -804,9 +805,10 @@ export const taskUpdate: ActionDef = {
     const task = getTask(tx, id);
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
-    // Approving a review is open to any agent in the topic, not only those who manage the task (issue #87,
-    // "Anyone but assignee"); `requireNotOwnReview` below still refuses the assignee and the submitter.
-    if (to === "done" && task.state === "in_review" && tx.actor.kind !== "human") requireMayApprove(tx, task);
+    // Closing a reviewed task follows the topic's closers (coordinator, reviewer agent, person; all three by
+    // default), not the manager rule: a reviewer need not hold or have made the task (issue #87, "Anyone but
+    // assignee"). `requireNotOwnReview` below still refuses the assignee and the submitter.
+    if (to === "done" && task.state === "in_review") requireMayClose(tx, task);
     else requireManager(tx, task);
     if (to !== "cancelled" && !UPDATE_TRANSITIONS[task.state].includes(to)) {
       const hint =
@@ -972,7 +974,17 @@ export const taskList: ActionDef = {
         .all<{ task: number }>("SELECT task FROM task_blocks WHERE blocked_by = ? ORDER BY task", one)
         .map((r) => Number(r.task));
       return {
-        value: { tasks: [{ ...taskView(tx, task), blocks, comments }] },
+        value: {
+          tasks: [
+            {
+              ...taskView(tx, task),
+              blocks,
+              comments,
+              // Who may close it and how to review it, for a task waiting on review.
+              ...(task.state === "in_review" ? { review: reviewOf(tx, getTopic(tx, task.topic)) } : {}),
+            },
+          ],
+        },
         audit: { targetType: "task", targetId: String(one), topic: task.topic, detail: {} },
       };
     }

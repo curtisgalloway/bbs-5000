@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -817,6 +817,18 @@ export const V21_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 22: who may close a reviewed task, per topic (decided by Curtis
+ * 2026-12-04). `closers` is a comma-separated subset of `coordinator`,
+ * `reviewer` and `human`, NULL meaning all three; `review_prompt` is the
+ * topic's guidance for a reviewer agent, NULL meaning the board default
+ * (meta `review_prompt`, else the built-in one).
+ */
+export const V22_STATEMENTS: readonly string[] = [
+  `ALTER TABLE topics ADD COLUMN closers TEXT`,
+  `ALTER TABLE topics ADD COLUMN review_prompt TEXT`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -841,6 +853,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   18: V19_STATEMENTS,
   19: V20_STATEMENTS,
   20: V21_STATEMENTS,
+  21: V22_STATEMENTS,
 };
 
 /**
@@ -883,6 +896,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V19_STATEMENTS,
   ...V20_STATEMENTS,
   ...V21_STATEMENTS,
+  ...V22_STATEMENTS,
 ];
 
 /**

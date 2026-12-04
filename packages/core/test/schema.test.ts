@@ -29,8 +29,16 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 22 (per-topic closers and review prompt) on a fresh database. */
+function downToV21(sql: NodeSqliteSql): void {
+  sql.exec("ALTER TABLE topics DROP COLUMN closers");
+  sql.exec("ALTER TABLE topics DROP COLUMN review_prompt");
+  sql.exec("UPDATE meta SET value = '21' WHERE key = 'schema_version'");
+}
+
 /** Undo the MCP Events tables on a fresh database. */
 function downToV19(sql: NodeSqliteSql): void {
+  downToV21(sql);
   for (const table of ["cloud_dispositions", "cloud_operations", "cloud_batches", "cloud_attempts", "cloud_subscriptions", "cloud_handles"]) sql.exec(`DROP TABLE ${table}`);
   sql.exec("DROP TABLE events_deliveries");
   sql.exec("DROP TABLE events_trigger_receipts");
@@ -268,6 +276,8 @@ const V4_ADDED: Record<string, string[]> = {
     "cold_attempt_at", "cold_pending", "cold_conflict_at",
     // Schema version 15 (issue #80): marks a topic for the next new-topic announcement batch.
     "announce_pending",
+    // Schema version 22: who may close reviewed tasks, and the topic's review prompt.
+    "closers", "review_prompt",
   ],
 };
 
@@ -306,7 +316,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(22);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -565,7 +575,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(22);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -608,7 +618,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(21);
+    expect(SCHEMA_VERSION).toBe(22);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1000,5 +1010,17 @@ describe("schema version 19 (a handle per local session, issue #98)", () => {
     downToV18(sql);
     expect(() => migrate(sql, 5)).not.toThrow();
     expect(sql.all("SELECT handle, is_coordinator FROM users")).toEqual([{ handle: "boss", is_coordinator: 1 }]);
+  });
+});
+
+describe("schema version 22 (per-topic closers and review prompt)", () => {
+  it("upgrades a version 21 database: the topic columns are added, existing topics allow all three", () => {
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV21(sql);
+    sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "22" });
+    expect(sql.one("SELECT closers, review_prompt FROM topics WHERE name = 't'")).toEqual({ closers: null, review_prompt: null });
   });
 });
