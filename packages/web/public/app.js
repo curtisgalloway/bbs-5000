@@ -194,7 +194,7 @@ function parseHash() {
     }
   }
   if (hash.startsWith("task/")) {
-    const id = Number(hash.slice(5));
+    const id = /^[1-9][0-9]*$/.test(hash.slice(5)) ? Number(hash.slice(5)) : NaN;
     if (Number.isInteger(id) && id > 0) return { view: "task", topic: undefined, task: id };
     return { view: "tasks", topic: undefined };
   }
@@ -214,6 +214,11 @@ async function route() {
     else a.removeAttribute("aria-current");
   }
   currentTopic = topic;
+  // A task page from before is not shown for the next one, even for a moment, and a
+  // draft comment does not carry over to another task (review).
+  el("task").replaceChildren();
+  /** @type {HTMLFormElement} */ (el("task-comment-form")).hidden = true;
+  /** @type {HTMLTextAreaElement} */ (el("task-comment-body")).value = "";
   // The Passkeys tab reads once per visit (and after each change), not every few seconds.
   if (view === "passkeys") passkeyData = null;
   await refresh();
@@ -309,10 +314,17 @@ async function showTask() {
   const { task } = /** @type {{ task?: number }} */ (parseHash());
   if (task === undefined) return;
   const { tasks } = await call("bbs_task_list", { task });
+  // The person may have moved on while the read was in flight: draw only the task still asked for.
+  if (/** @type {{ task?: number }} */ (parseHash()).task !== task) return;
   const t = tasks[0];
-  if (!t) return;
+  const form = /** @type {HTMLFormElement} */ (el("task-comment-form"));
+  if (!t) {
+    el("task").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: `No task #${task}.` }));
+    form.hidden = true;
+    return;
+  }
   replace(el("task"), taskDetail(document, t));
-  /** @type {HTMLFormElement} */ (el("task-comment-form")).hidden = false;
+  form.hidden = false;
 }
 
 /** A task action or comment in flight, so a second tap does nothing. */
@@ -328,6 +340,8 @@ let taskBusy = false;
 async function taskAction(tool, args, failed) {
   if (taskBusy) return false;
   taskBusy = true;
+  const buttons = /** @type {HTMLButtonElement[]} */ ([...el("view-task").querySelectorAll("button")]);
+  for (const b of buttons) b.disabled = true;
   try {
     await call(tool, args);
     showError("");
@@ -339,6 +353,7 @@ async function taskAction(tool, args, failed) {
     return false;
   } finally {
     taskBusy = false;
+    for (const b of buttons) b.disabled = false;
   }
 }
 
@@ -615,10 +630,11 @@ function wire() {
   });
   el("task-comment-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
-    const { task } = /** @type {{ task?: number }} */ (parseHash());
+    // The task on screen, not the address: the two differ only while a new task loads.
+    const task = Number(el("task").querySelector("article[data-task]")?.getAttribute("data-task") ?? NaN);
     const area = /** @type {HTMLTextAreaElement} */ (el("task-comment-body"));
     const body = area.value.trim();
-    if (task === undefined || !body) return;
+    if (!Number.isInteger(task) || !body) return;
     void taskAction("bbs_task_comment", { task, body }, "Not commented").then((ok) => {
       if (ok) area.value = "";
     });
