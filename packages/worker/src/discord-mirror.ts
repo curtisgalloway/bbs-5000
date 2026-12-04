@@ -123,6 +123,7 @@ export async function runDiscordMirror(deps: DiscordMirrorDeps): Promise<Discord
   deps.finish({
     cursors: [...cursors].map(([topic, c]) => ({ topic, seq: c.seq, part: c.part })),
     threads: [...newThreads].map(([topic, thread_id]) => ({ topic, thread_id })),
+    generation: batch.generation,
     posted,
     skipped,
     status: stop === undefined ? `ok: ${posted} posted, ${skipped} skipped` : `stopped: ${stop}`,

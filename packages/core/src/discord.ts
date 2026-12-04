@@ -45,7 +45,8 @@ export function discordUsername(author: string, kind: string): string {
     .replace(/discord/gi, "dscrd")
     .replace(/clyde/gi, "clyd")
     .trim();
-  if (!name) name = "board";
+  // Discord also refuses these two names outright.
+  if (!name || /^(everyone|here)$/i.test(name)) name = name ? `${name}_` : "board";
   const suffix = kind === "human" ? " (person)" : kind === "system" ? " (board)" : "";
   return (name.slice(0, USERNAME_MAX - suffix.length) + suffix).slice(0, USERNAME_MAX);
 }

@@ -42,6 +42,8 @@ export interface DiscordMirrorSetting {
 
 export interface DiscordMirrorPending {
   setting: DiscordMirrorSetting;
+  /** The setting's version; a finish for another one records no forum posts. */
+  generation: number;
   messages: PeerMessage[];
   /** Parts already sent of the first pending message of a topic. */
   parts: Record<string, number>;
@@ -109,10 +111,24 @@ export function discordMirrorPending(sql: Sql, limit: number): DiscordMirrorPend
       skip: skipList(row),
       includeSystem: Number(row.include_system) === 1,
     },
+    generation: Number(row.updated_at),
     messages,
     parts,
     threads,
   };
+}
+
+/**
+ * The highest seq the board ever gave a message. Not `MAX(seq)`: archiving a
+ * topic deletes its messages and unarchiving puts them back with their old
+ * seqs, which must count as history too.
+ */
+function highWater(sql: Sql): number {
+  const row = sql.one<{ s: number | null }>(
+    `SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0),
+                COALESCE((SELECT MAX(seq) FROM messages), 0)) AS s`,
+  );
+  return Number(row?.s ?? 0);
 }
 
 function requireAdmin(tx: Tx): void {
@@ -174,7 +190,7 @@ export const adminDiscordMirror: ActionDef = {
     if (!row && webhook === undefined) throw new BbsError("bad_request", "the mirror is off: give webhook to turn it on");
     if (!row) {
       // Start at the board's newest message: no history is copied.
-      const start = Number(tx.sql.one<{ s: number | null }>("SELECT MAX(seq) AS s FROM messages")?.s ?? 0);
+      const start = highWater(tx.sql);
       tx.sql.exec(
         `INSERT INTO discord_mirror (id, webhook, mode, skip, include_system, start_seq, updated_at)
          VALUES (1, ?, ?, ?, ?, ?, ?)`,
@@ -186,7 +202,7 @@ export const adminDiscordMirror: ActionDef = {
       const newWebhook = webhook !== undefined && webhook !== row.webhook;
       const newMode = mode !== undefined && mode !== row.mode;
       tx.sql.exec(
-        `UPDATE discord_mirror SET webhook = ?, mode = ?, skip = ?, include_system = ?, updated_at = ? WHERE id = 1`,
+        `UPDATE discord_mirror SET webhook = ?, mode = ?, skip = ?, include_system = ?, updated_at = MAX(updated_at + 1, ?) WHERE id = 1`,
         webhook ?? row.webhook,
         mode ?? row.mode,
         skip === undefined ? row.skip : JSON.stringify(skip),
@@ -218,6 +234,8 @@ export interface DiscordFinishInput {
   cursors: { topic: string; seq: number; part: number }[];
   /** Forum posts made in this run. */
   threads: { topic: string; thread_id: string }[];
+  /** `generation` of the batch this run sent. */
+  generation: number;
   posted: number;
   skipped: number;
   status: string;
@@ -229,7 +247,8 @@ export const discordMirrorFinish: ActionDef = {
   kind: "change",
   run(tx, input) {
     const p = input as unknown as DiscordFinishInput;
-    if (!settingRow(tx.sql)) return { value: { applied: false }, audit: { targetType: "discord_mirror", detail: { applied: false } } };
+    const row = settingRow(tx.sql);
+    if (!row) return { value: { applied: false }, audit: { targetType: "discord_mirror", detail: { applied: false } } };
     for (const c of p.cursors) {
       if (!TOPIC_RE.test(c.topic) || !Number.isSafeInteger(c.seq) || !Number.isSafeInteger(c.part) || c.part < 0) continue;
       // Never move a cursor back (a later run may already have moved it on).
@@ -240,12 +259,27 @@ export const discordMirrorFinish: ActionDef = {
         c.topic, c.seq, c.part,
       );
     }
-    for (const t of p.threads) {
+    // Forum posts made under another setting (another webhook or mode) are not in this channel.
+    const sameSetting = Number(row.updated_at) === p.generation;
+    for (const t of sameSetting ? p.threads : []) {
       if (!TOPIC_RE.test(t.topic) || !THREAD_ID_RE.test(t.thread_id)) continue;
       tx.sql.exec(
         "INSERT INTO discord_threads (topic, thread_id) VALUES (?, ?) ON CONFLICT(topic) DO UPDATE SET thread_id = excluded.thread_id",
         t.topic, t.thread_id,
       );
+    }
+    // Move the start up to just below the oldest message still pending (or to the
+    // high-water mark when none is), so the every-minute check scans only new rows.
+    const start = Number(row.start_seq);
+    const oldest = tx.sql.one<{ s: number | null }>(
+      `SELECT MIN(m.seq) AS s FROM messages m LEFT JOIN discord_cursors c ON c.topic = m.topic
+       WHERE m.seq > ? AND m.seq > COALESCE(c.seq, ?)`,
+      start, start,
+    )?.s;
+    const next = oldest === null || oldest === undefined ? highWater(tx.sql) : Number(oldest) - 1;
+    if (next > start) {
+      tx.sql.exec("UPDATE discord_mirror SET start_seq = ? WHERE id = 1", next);
+      tx.sql.exec("DELETE FROM discord_cursors WHERE seq <= ? AND part = 0", next);
     }
     const st = String(p.status).slice(0, STATUS_MAX);
     tx.sql.exec("UPDATE discord_mirror SET last_run_at = ?, last_status = ? WHERE id = 1", tx.now, st);

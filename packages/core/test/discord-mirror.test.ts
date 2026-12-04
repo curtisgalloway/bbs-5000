@@ -29,6 +29,8 @@ function setup(): Fixture {
 const post = (f: Fixture, topic: string, body: string) =>
   ok(f.board.act<{ seq: number }>(f.ctx("alice"), "post", { topic, body })).value.seq;
 
+const gen = (f: Fixture): number => f.board.discordMirrorPending(1)?.generation ?? -1;
+
 const mirror = (f: Fixture, params: Record<string, unknown> = {}) =>
   f.board.act<Record<string, unknown>>(f.ctx(ADMIN), "admin_discord_mirror", params);
 
@@ -70,7 +72,7 @@ describe("admin_discord_mirror", () => {
     const f = setup();
     ok(mirror(f, { webhook: HOOK }));
     const seq = post(f, "iac", "a");
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok" }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
     expect(f.board.discordMirrorPending(50)?.threads).toEqual({ iac: "77" });
     ok(mirror(f, { include_system: true }));
     expect(f.board.discordMirrorPending(50)?.threads).toEqual({ iac: "77" });
@@ -93,7 +95,7 @@ describe("the mirror's batch and finish", () => {
     expect(f.board.discordMirrorPending(50)?.messages.map((m) => [m.topic, m.seq])).toEqual([["iac", a], ["web", b], ["iac", c]]);
     expect(f.board.discordMirrorPending(2)?.messages).toHaveLength(2);
     // iac sent through a, and the first part of c; web untouched.
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: c - 1, part: 1 }], threads: [], posted: 2, skipped: 0, status: "stopped: rate limited" }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: c - 1, part: 1 }], threads: [], posted: 2, skipped: 0, status: "stopped: rate limited", generation: gen(f) }));
     const next = f.board.discordMirrorPending(50);
     expect(next?.messages.map((m) => m.seq)).toEqual([b, c]);
     expect(next?.parts).toEqual({ iac: 1 });
@@ -105,8 +107,8 @@ describe("the mirror's batch and finish", () => {
     ok(mirror(f, { webhook: HOOK }));
     const a = post(f, "iac", "a");
     const b = post(f, "iac", "b");
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: b, part: 0 }], threads: [], posted: 2, skipped: 0, status: "ok" }));
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok" }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: b, part: 0 }], threads: [], posted: 2, skipped: 0, status: "ok", generation: gen(f) }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
     expect(f.board.discordMirrorDue()).toBe(false);
   });
 
@@ -127,7 +129,7 @@ describe("the mirror's batch and finish", () => {
     expect(f.auditRows().length).toBe(before);
     const seq = post(f, "iac", "a");
     const mid = f.auditRows().length;
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok" }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
     const rows = f.auditRows();
     expect(rows.length).toBe(mid + 1);
     expect(rows.at(-1)).toMatchObject({ action: "discord_mirror_finish", actor: "system" });
@@ -138,7 +140,60 @@ describe("the mirror's batch and finish", () => {
     ok(mirror(f, { webhook: HOOK }));
     const seq = post(f, "iac", "a");
     ok(mirror(f, { off: true }));
-    expect(ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok" })).value).toEqual({ applied: false });
+    expect(ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok", generation: gen(f) })).value).toEqual({ applied: false });
     expect(f.sql.one("SELECT COUNT(*) AS n FROM discord_cursors")).toEqual({ n: 0 });
+  });
+
+  it("does not replay messages that were off the board when it was turned on (an archived topic)", () => {
+    const f = setup();
+    const old = post(f, "web", "archived history");
+    // What a cold archive does: the topic's rows leave the table, to come back with their seqs.
+    const row = f.sql.one<Record<string, unknown>>("SELECT * FROM messages WHERE seq = ?", old);
+    f.sql.exec("DELETE FROM messages WHERE seq = ?", old);
+    ok(mirror(f, { webhook: HOOK }));
+    f.sql.exec(
+      "INSERT INTO messages (seq, topic, author, author_kind, via, body, mentions, is_system, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      old, row?.topic as string, row?.author as string, row?.author_kind as string, row?.via as string, row?.body as string, "[]", 0, 0,
+    );
+    expect(f.board.discordMirrorDue()).toBe(false);
+  });
+
+  it("moves its start up after a run, so the idle check reads only new rows", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "iac", "a");
+    const b = post(f, "web", "b");
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
+    // web's b is still pending: the start stops just below it.
+    expect(f.sql.one("SELECT start_seq FROM discord_mirror")).toEqual({ start_seq: b - 1 });
+    expect(f.board.discordMirrorPending(50)?.messages.map((m) => m.seq)).toEqual([b]);
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "web", seq: b, part: 0 }], threads: [], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
+    expect(f.sql.one("SELECT start_seq FROM discord_mirror")).toEqual({ start_seq: b });
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM discord_cursors")).toEqual({ n: 0 });
+    expect(f.board.discordMirrorDue()).toBe(false);
+    const c = post(f, "iac", "c");
+    expect(f.board.discordMirrorPending(50)?.messages.map((m) => m.seq)).toEqual([c]);
+  });
+
+  it("keeps a part count below the start", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "iac", "long");
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a - 1, part: 2 }], threads: [], posted: 2, skipped: 0, status: "stopped", generation: gen(f) }));
+    const next = f.board.discordMirrorPending(50);
+    expect(next?.messages.map((m) => m.seq)).toEqual([a]);
+    expect(next?.parts).toEqual({ iac: 2 });
+  });
+
+  it("records no forum post made under an older setting", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "iac", "a");
+    const old = gen(f);
+    ok(mirror(f, { webhook: "https://discord.com/api/webhooks/999/other" }));
+    expect(gen(f)).not.toBe(old);
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: old }));
+    expect(f.board.discordMirrorPending(50)?.threads).toEqual({});
+    expect(f.board.discordMirrorDue()).toBe(false);
   });
 });

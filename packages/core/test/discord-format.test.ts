@@ -35,6 +35,8 @@ describe("discordUsername", () => {
     const name = discordUsername("@evil#x:y```Discord-clyde‮", "agent");
     expect(name).not.toMatch(/[@#:`]|discord|clyde|‮/i);
     expect(discordUsername("@#:", "agent")).toBe("board");
+    expect(discordUsername("here", "agent")).toBe("here_");
+    expect(discordUsername("Everyone", "human")).toBe("Everyone_ (person)");
     expect(discordUsername("a".repeat(200), "human").length).toBe(80);
     expect(discordUsername("a".repeat(200), "human").endsWith(" (person)")).toBe(true);
   });

@@ -349,7 +349,6 @@ export class BoardDO extends DurableObject<Env> {
     }));
   }
 
-  /** Core reserves starts and owns recovery; a successful webhook only records delivery. */
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */
   #mirroring = false;
 
@@ -365,7 +364,11 @@ export class BoardDO extends DurableObject<Env> {
     try {
       const result = await runDiscordMirror({
         pending: (limit) => this.#board.discordMirrorPending(limit),
-        finish: (input) => void this.#board.discordMirrorFinish(input),
+        finish: (input) => {
+          const done = this.#board.discordMirrorFinish(input);
+          // Cursors did not move: the same posts would go out again. Log the code only.
+          if (!done.ok) console.error(`discord-mirror: finish refused: ${done.error.code}`);
+        },
         fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(DISCORD_FETCH_TIMEOUT_MS) }),
         sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
         log: (line) => console.log(line),
@@ -378,6 +381,7 @@ export class BoardDO extends DurableObject<Env> {
     }
   }
 
+  /** Core reserves starts and owns recovery; a successful webhook only records delivery. */
   async #deliverInboxEvents(): Promise<void> {
     if (!this.#inboxEventsEnabled()) return;
     const claimed = this.#board.cloudClaimDeliveries({ transport: "mcp" });
