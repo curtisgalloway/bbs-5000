@@ -174,6 +174,7 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(H, "bbs_admin_session_handle_retire", { handle: local.handle }, asCli);
     await b.ok(H, "bbs_topic_keep", { topic: "side", on: true }, asCli);
     await b.ok(H, "bbs_topic_describe", { topic: "side", description: "Side work. Repos: example/side" }, asCli);
+    await b.ok(H, "bbs_review_settings", { topic: "side", closers: ["human", "reviewer"] }, asCli);
 
     // Force archive by the human admin: unfinished t1, t2 cancelled with the reason.
     const refused = await b.raw(coord, "bbs_topic_archive", { topic: "proj", reason: "dropped" });

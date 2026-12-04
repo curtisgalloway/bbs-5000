@@ -164,6 +164,39 @@ describe("calls from a connector chat", () => {
   });
 });
 
+describe("reviewing another chat's task", () => {
+  function inReviewBy(f: Fixture, chat: Joined): number {
+    const task = ok<{ task: { id: number } }>(f.board.act(arg(chat.session), "task_create", { topic: "t", title: "work" })).task.id;
+    ok(f.board.act(arg(chat.session), "task_claim", { task }));
+    ok(f.board.act(arg(chat.session), "task_update", { task, state: "in_progress" }));
+    ok(f.board.act(arg(chat.session), "task_update", { task, state: "in_review" }));
+    return task;
+  }
+
+  it("one chat may approve another chat's work under the same connector", () => {
+    const f = world();
+    const a = join(f, GRANT);
+    const b = join(f, GRANT);
+    for (const c of [a, b]) ok(f.board.act(arg(c.session), "subscribe", { topic: "t", level: "digest" }));
+    const task = inReviewBy(f, a);
+    const refused = f.board.act(arg(a.session), "task_update", { task, state: "done" });
+    expect(refused.ok).toBe(false);
+    ok(f.board.act(arg(b.session), "task_update", { task, state: "done" }));
+    expect(f.sql.one("SELECT state FROM tasks WHERE id = ?", task)).toEqual({ state: "done" });
+  });
+
+  it("the connector's own handle and its chats still count as one agent", () => {
+    const f = world();
+    const a = join(f, GRANT);
+    ok(f.board.act(arg(a.session), "subscribe", { topic: "t", level: "digest" }));
+    ok(f.board.act(GRANT, "subscribe", { topic: "t", level: "digest" }));
+    const task = inReviewBy(f, a);
+    const r = f.board.act(GRANT, "task_update", { task, state: "done" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toMatch(/another handle of your token/);
+  });
+});
+
 describe("limits stay per connector", () => {
   it("at the cap of live chat handles, a new chat acts as the connector's handle and the audit row says why", () => {
     const f = world({ sessionHandlesMaxPerParent: 1 });

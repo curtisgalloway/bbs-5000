@@ -363,7 +363,9 @@ export const TOOLS: readonly ToolDef[] = [
       "Change a task's state: assigned -> in_progress -> in_review -> done " +
       "(in_review -> in_progress for rework), or cancelled from any unfinished state. " +
       "An agent cannot move a task from in_review to done if it is the assignee or " +
-      "submitted it for review: another agent, a coordinator or a person approves it. " +
+      "submitted it for review. Who may close it is the topic's setting (bbs_review_settings): " +
+      "a reviewer agent in the topic, the coordinator or a person, all three by default; " +
+      "bbs_task_list with task shows it and the review prompt to follow. " +
       "blocked needs blocked_by (see bbs_task_block). While in_progress the task holds " +
       "a lease that any call of yours renews; when it runs out the task is marked " +
       "stale and the coordinator is told. The stale mark clears on the next state " +
@@ -698,6 +700,32 @@ export const TOOLS: readonly ToolDef[] = [
         description: { type: "string", description: "The new description." },
       },
       required: ["topic", "description"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
+    name: "bbs_review_settings",
+    action: "review_settings",
+    cli: ["review", "settings"],
+    surfaces: ["api", "cli"],
+    description:
+      "Who may close a reviewed task (in_review -> done) in a topic, and the review prompt a reviewer " +
+      "agent follows. closers is any of coordinator, reviewer (any agent in the topic) and human; all " +
+      "three by default. An empty prompt goes back to the board default. Without a topic, a human admin " +
+      "sets the board default prompt. Changing a topic's settings is for a person; with no changes it " +
+      "returns the current settings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: topicProp,
+        closers: {
+          type: "array",
+          items: { type: "string", enum: ["coordinator", "reviewer", "human"] },
+          description: "Who may close reviewed tasks in the topic (CLI: comma-separated, e.g. human,reviewer).",
+        },
+        prompt: { type: "string", description: "The review prompt; empty for the default." },
+      },
       additionalProperties: false,
     },
     carriesPeerText: false,

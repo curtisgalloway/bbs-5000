@@ -65,6 +65,8 @@ function convert(tool: ToolDef, key: string, raw: string): unknown {
     }
     case "array": {
       if (schema.items?.type === "object") return jsonArgument(key, raw, true);
+      // Lists of words, comma-separated: --closers human,reviewer.
+      if (schema.items?.type === "string") return raw.split(",").map((x) => x.trim()).filter((x) => x !== "");
       // Lists of integers (task ids), comma-separated: --blocked-by 4,7.
       const parts = raw.split(",").map((x) => x.trim());
       if (parts.length === 0 || !parts.every((x) => /^\d+$/.test(x))) {

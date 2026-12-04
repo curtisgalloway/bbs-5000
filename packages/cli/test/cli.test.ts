@@ -200,6 +200,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["topic", "unarchive", "t"], "bbs_topic_unarchive", { topic: "t" }],
     [["topic", "keep", "t", "false"], "bbs_topic_keep", { topic: "t", on: false }],
     [["topic", "describe", "t", "Repos: a, b"], "bbs_topic_describe", { topic: "t", description: "Repos: a, b" }],
+    [["review", "settings", "--topic", "t", "--closers", "human,reviewer"], "bbs_review_settings", { topic: "t", closers: ["human", "reviewer"] }],
     [["whoami"], "bbs_whoami", {}],
     [["admin", "status"], "bbs_admin_status", {}],
     [["web", "pairing", "show", "ABCD-2345"], "bbs_web_pairing_show", { code: "ABCD-2345" }],

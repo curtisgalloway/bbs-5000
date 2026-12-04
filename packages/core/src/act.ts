@@ -59,6 +59,7 @@ import {
   topicRestore,
   topicUnarchive,
 } from "./actions/archive.ts";
+import { reviewSettings } from "./actions/review.ts";
 import type { TopicRow } from "./actions/common.ts";
 import type { ColdExporter, ColdJob } from "./cold.ts";
 import { coldKey } from "./cold-object.ts";
@@ -243,6 +244,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   topic_unarchive: topicUnarchive,
   topic_keep: topicKeep,
   topic_describe: topicDescribe,
+  review_settings: reviewSettings,
   admin_status: adminStatus,
   web_pairing_show: webPairingShow,
   web_pairing_approve: webPairingApprove,

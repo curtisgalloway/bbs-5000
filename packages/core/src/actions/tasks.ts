@@ -50,6 +50,7 @@ import {
 } from "../types.ts";
 import { ADMIN_LOG } from "../schema.ts";
 import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
+import { closerRefusal, reviewOf } from "./review.ts";
 
 export type TaskState =
   | "open"
@@ -704,6 +705,47 @@ function tokenOf(tx: Tx, handle: string | null | undefined): string | undefined 
 }
 
 /**
+ * Whether `handle` is a connector chat's handle: a session handle that joined
+ * through a connector approval (design §4, Session handles, item 11). Board
+ * sessions are never deleted, so this holds after the chat goes idle.
+ */
+function isConnectorChat(tx: Tx, handle: string): boolean {
+  return (
+    tx.sql.one(
+      `SELECT 1 AS x FROM users u JOIN sessions s ON s.handle = u.handle
+       WHERE u.handle = ? AND u.parent IS NOT NULL AND s.via_grant = 1 LIMIT 1`,
+      handle,
+    ) !== undefined
+  );
+}
+
+/**
+ * Whether `other` (a task's assignee or submitter) is the same agent as the
+ * caller (`me` is the caller's token handle), for the review rule. Agents are
+ * compared by token, except that two different connector chats are two
+ * agents: each is its own conversation, though they share the connector's
+ * token. A chat and its connector's own handle
+ * still count as one agent.
+ */
+function sameAgent(tx: Tx, other: string | null | undefined, me: string): boolean {
+  if (other === null || other === undefined) return false;
+  if (other === tx.actor.handle) return true;
+  if (tokenOf(tx, other) !== me) return false;
+  return !(isConnectorChat(tx, other) && isConnectorChat(tx, tx.actor.handle));
+}
+
+/**
+ * Who may close a reviewed task (`in_review -> done`): whoever the topic's
+ * closers allow (design §8; actions/review.ts). A reviewer agent must be in
+ * the task's topic.
+ */
+function requireMayClose(tx: Tx, task: TaskRow): void {
+  const refusal = closerRefusal(tx, getTopic(tx, task.topic));
+  if (refusal !== undefined) throw denied(refusal);
+  if (tx.actor.kind === "agent" && !tx.actor.isCoordinator) requireInTopic(tx, task.topic);
+}
+
+/**
  * Approving a review (issue #87, decided by Curtis 2026-11-25: "Anyone but
  * assignee"): `in_review -> done` is refused to an agent that is the task's
  * assignee or the agent that submitted it for review (the actor of its latest
@@ -714,13 +756,14 @@ function tokenOf(tx: Tx, handle: string | null | undefined): string | undefined 
  * person can close their own task, yes"). Compared by token (issue #98, the
  * coordinator's choice): two handles of one token, a token's own handle and
  * its session handles, count as one agent, so they cannot approve each
- * other's work.
+ * other's work. Two connector chats of one connector are the exception
+ * (`sameAgent`): each is its own conversation, so one may review another.
  */
 function requireNotOwnReview(tx: Tx, task: TaskRow): void {
   if (tx.actor.kind === "human") return;
   const me = tx.actor.parent ?? tx.actor.handle;
   const who = "Another agent, a coordinator or a person can move it to done.";
-  if (tokenOf(tx, task.assignee) === me) {
+  if (sameAgent(tx, task.assignee, me)) {
     const holder = task.assignee === tx.actor.handle ? "yours" : "held by another handle of your token";
     throw denied(`task ${task.id} is ${holder} (${task.state}); you cannot approve your own review. ${who}`);
   }
@@ -730,7 +773,7 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
      ORDER BY id DESC LIMIT 1`,
     task.id,
   );
-  if (tokenOf(tx, submitter?.author) === me) {
+  if (sameAgent(tx, submitter?.author, me)) {
     const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
     throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
   }
@@ -762,7 +805,11 @@ export const taskUpdate: ActionDef = {
     const task = getTask(tx, id);
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
-    requireManager(tx, task);
+    // Closing a reviewed task follows the topic's closers (coordinator, reviewer agent, person; all three by
+    // default), not the manager rule: a reviewer need not hold or have made the task (issue #87, "Anyone but
+    // assignee"). `requireNotOwnReview` below still refuses the assignee and the submitter.
+    if (to === "done" && task.state === "in_review") requireMayClose(tx, task);
+    else requireManager(tx, task);
     if (to !== "cancelled" && !UPDATE_TRANSITIONS[task.state].includes(to)) {
       const hint =
         task.state === "blocked"
@@ -927,7 +974,17 @@ export const taskList: ActionDef = {
         .all<{ task: number }>("SELECT task FROM task_blocks WHERE blocked_by = ? ORDER BY task", one)
         .map((r) => Number(r.task));
       return {
-        value: { tasks: [{ ...taskView(tx, task), blocks, comments }] },
+        value: {
+          tasks: [
+            {
+              ...taskView(tx, task),
+              blocks,
+              comments,
+              // Who may close it and how to review it, for a task waiting on review.
+              ...(task.state === "in_review" ? { review: reviewOf(tx, getTopic(tx, task.topic)) } : {}),
+            },
+          ],
+        },
         audit: { targetType: "task", targetId: String(one), topic: task.topic, detail: {} },
       };
     }

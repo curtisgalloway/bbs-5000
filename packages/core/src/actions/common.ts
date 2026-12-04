@@ -25,6 +25,8 @@ export interface TopicRow {
   cold_attempt_at: number | null;
   cold_pending: string | null;
   cold_conflict_at: number | null;
+  closers: string | null;
+  review_prompt: string | null;
   [key: string]: unknown;
 }
 
