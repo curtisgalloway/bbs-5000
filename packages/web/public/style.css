@@ -153,8 +153,33 @@ select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px sol
 .task-comments .state-change { font-style: italic; }
 #view-task .post-form { max-width: 48rem; }
 
+/* Home ("Needs you"). */
+.home h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
+.home ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; max-width: 48rem; }
+.all-clear { font-size: 1rem; }
+.phone-only { display: none; }
+
 @media (max-width: 800px) {
+  /* Phone: a compact header, and the views as a tab bar along the bottom (thumb reach). */
+  .top { gap: 0.5rem; padding: 0.4rem 0.8rem; padding-top: max(0.4rem, env(safe-area-inset-top)); }
+  .top h1 { font-size: 1rem; }
+  .me { font-size: 0.85rem; gap: 0.5rem; }
+  nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    gap: 0; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav a {
+    flex: 1 0 auto; min-width: 4.2rem; text-align: center; padding: 0.7rem 0.4rem;
+    border-bottom: none; border-top: 3px solid transparent;
+  }
+  nav a[aria-current="page"] { border-top-color: currentColor; }
+  main { padding: 0.8rem 0.8rem calc(4.5rem + env(safe-area-inset-bottom)); }
+  .phone-only { display: block; }
   .topics-layout { grid-template-columns: 1fr; }
+  #view-topics.has-topic aside { display: none; }
+  #view-topics:not(.has-topic) .topic-main { display: none; }
+  .post-form textarea { font-size: 16px; } /* 16px or more: iOS does not zoom into the field. */
   .task-board { display: none; }
   .task-list { display: block; }
   .task { padding: 0.55rem 0.6rem; }

@@ -142,6 +142,47 @@ export function topicList(doc, topics, current) {
 }
 
 /**
+ * The Home view ("Needs you"): what a person may need to act on, from data the
+ * page already reads. Tasks waiting for review, the person's own unfinished
+ * tasks, stale tasks, and topics with unread messages, each a link to its page.
+ * Empty groups are left out; with nothing at all it says so in words.
+ * @param {Doc} doc
+ * @param {{ tasks: Task[], topics: Topic[], me: string }} data
+ */
+export function homeView(doc, { tasks, topics, me }) {
+  const unfinished = (/** @type {Task} */ t) => t.state !== "done" && t.state !== "cancelled";
+  const review = tasks.filter((t) => t.state === "in_review");
+  const mine = tasks.filter((t) => t.assignee === me && unfinished(t) && t.state !== "in_review");
+  const stale = tasks.filter((t) => t.stale && unfinished(t) && !mine.includes(t) && !review.includes(t));
+  const unread = topics.filter((t) => t.unread);
+  /** @param {string} key @param {string} title @param {Node[]} items */
+  const group = (key, title, items) =>
+    items.length === 0
+      ? null
+      : h(doc, "section", { class: `home-group home-${key}`, "aria-label": title }, [
+          h(doc, "h3", {}, [`${title} (${items.length})`]),
+          h(doc, "ul", {}, items),
+        ]);
+  const groups = [
+    group("review", "◕ Waiting for review", review.map((t) => taskCard(doc, t))),
+    group("mine", "◑ Your tasks", mine.map((t) => taskCard(doc, t))),
+    group("stale", "⚠ Stale tasks", stale.map((t) => taskCard(doc, t))),
+    group(
+      "unread",
+      "● Unread topics",
+      unread.map((t) =>
+        h(doc, "li", { class: "task" }, [
+          h(doc, "a", { href: `#topic/${encodeURIComponent(t.name)}` }, [`#${t.name}`]),
+          h(doc, "span", { class: "unread" }, [` ${t.unread} unread`]),
+        ]),
+      ),
+    ),
+  ].filter((g) => g !== null);
+  if (groups.length === 0) return h(doc, "p", { class: "empty all-clear" }, ["✓ Nothing needs you right now."]);
+  return h(doc, "div", { class: "home" }, groups);
+}
+
+/**
  * @typedef {{ author: string, kind: string, via: string, topic: string, seq: number,
  *   created_at: string, reply_to: number | null, is_system: boolean, body: string }} Message
  */

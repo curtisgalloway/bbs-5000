@@ -28,6 +28,7 @@
 
 import {
   auditTable,
+  homeView,
   exportSummary,
   messageList,
   needsYou,
@@ -198,6 +199,8 @@ function parseHash() {
     if (Number.isInteger(id) && id > 0) return { view: "task", topic: undefined, task: id };
     return { view: "tasks", topic: undefined };
   }
+  if (hash === "" || hash === "home") return { view: "home", topic: undefined };
+  if (hash === "topics") return { view: "topics", topic: undefined };
   if (hash === "tasks" || hash === "who" || hash === "audit" || hash === "passkeys") return { view: hash, topic: undefined };
   if (hash === "admin" && me?.admin) return { view: "admin", topic: undefined };
   return { view: "topics", topic: currentTopic };
@@ -238,7 +241,8 @@ async function refresh() {
   }
   try {
     const { view } = parseHash();
-    if (view === "topics") await showTopics();
+    if (view === "home") await showHome();
+    else if (view === "topics") await showTopics();
     else if (view === "tasks") await showTasks();
     else if (view === "task") await showTask();
     else if (view === "who") await showWho();
@@ -268,7 +272,15 @@ function replace(target, node) {
   target.replaceChildren(node);
 }
 
+/** The Home view: what needs this person, from the task list and the topic list. */
+async function showHome() {
+  const [{ tasks }, { topics }] = await Promise.all([call("bbs_task_list", { limit: 500 }), call("bbs_topics", {})]);
+  replace(el("home"), homeView(document, { tasks, topics, me: me?.handle ?? "" }));
+}
+
 async function showTopics() {
+  // On a phone the open topic takes the whole screen and the list hides (style.css).
+  el("view-topics").classList.toggle("has-topic", currentTopic !== undefined);
   const { topics } = await call("bbs_topics", {});
   replace(el("topic-list"), topicList(document, topics, currentTopic));
   const form = /** @type {HTMLFormElement} */ (el("post-form"));

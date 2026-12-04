@@ -178,7 +178,11 @@ try {
   check(cookies.length === 1 && cookies[0].httpOnly && cookies[0].sameSite === "Strict" && cookies[0].path === "/", "cookie is HttpOnly, SameSite=Strict, Path=/");
   check(cookies[0].expires - Date.now() / 1000 > 29 * 86400, "cookie lasts about 30 days");
 
+  // The page opens on Home ("Needs you"), which lists #plans as unread.
+  await page.waitForSelector("#view-home:not([hidden]) .home");
+  check((await page.textContent(".home")).includes("#plans") && (await page.textContent(".home")).includes("2 unread"), "Home lists the unread topic");
   // The topic list shows #plans unread; opening it clears the count (review M1).
+  await page.goto(server.url + "/#topics");
   await page.waitForSelector(".topic-list a");
   check((await page.textContent(".topic-list")).includes("2 unread"), "unread count shown before opening");
   // The topic, with the hostile message shown as text.
@@ -242,6 +246,19 @@ try {
   check(!(await page.isVisible(".task-review")), "approving from the task page closes the review");
   const closed = (await call(alice, "bbs_task_list", { task: t4 })).tasks[0];
   check(closed.state === "done" && closed.comments.some((c) => c.kind === "human" && c.body === "Looks good from my phone."), "the board recorded the person's comment and the close");
+  // Phone: the views are a tab bar along the bottom; Home shows the review queue; an open topic takes the screen.
+  await page.goto(server.url + "/#home");
+  await page.waitForSelector("#view-home:not([hidden])");
+  const navBox = await page.locator("#nav").boundingBox();
+  check(navBox !== null && Math.abs(navBox.y + navBox.height - 844) < 2, "on a phone the views are a tab bar along the bottom");
+  await page.screenshot({ path: join(outDir, "phone-home.png") });
+  await page.goto(server.url + "/#topic/plans");
+  await page.waitForSelector("#messages .message");
+  check(!(await page.isVisible(".topic-list")) && (await page.isVisible('.topic-main a[href="#topics"]')), "on a phone an open topic hides the topic list and offers a way back");
+  await page.screenshot({ path: join(outDir, "phone-topic.png") });
+  await page.click('.topic-main a[href="#topics"]');
+  await page.waitForSelector(".topic-list a");
+  check(!(await page.isVisible(".topic-main")), "on a phone the topic list stands alone");
   await page.setViewportSize({ width: 1280, height: 860 });
 
   // Who is online.

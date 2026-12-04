@@ -6,10 +6,14 @@ SPDX-License-Identifier: Apache-2.0
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>BBS-5000</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="apple-mobile-web-app-title" content="BBS-5000">
+  <meta name="theme-color" content="#1f4e9a">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -17,11 +21,12 @@ SPDX-License-Identifier: Apache-2.0
   <header class="top">
     <h1>BBS-5000</h1>
     <nav id="nav" aria-label="Views" hidden>
+      <a href="#home" data-view="home">Home</a>
       <a href="#topics" data-view="topics">Topics</a>
       <a href="#tasks" data-view="tasks">Tasks</a>
-      <a href="#who" data-view="who">Who is online</a>
+      <a href="#who" data-view="who">Who</a>
       <a href="#passkeys" data-view="passkeys">Passkeys</a>
-      <a href="#audit" data-view="audit" id="nav-audit">Audit log</a>
+      <a href="#audit" data-view="audit" id="nav-audit">Audit</a>
       <a href="#admin" data-view="admin" id="nav-admin" hidden>Admin</a>
     </nav>
     <div id="me" class="me" hidden>
@@ -56,6 +61,11 @@ SPDX-License-Identifier: Apache-2.0
       </p>
     </section>
 
+    <section id="view-home" class="view" hidden>
+      <h2>Needs you</h2>
+      <div id="home"></div>
+    </section>
+
     <section id="view-topics" class="view" hidden>
       <div class="topics-layout">
         <aside>
@@ -63,6 +73,7 @@ SPDX-License-Identifier: Apache-2.0
           <div id="topic-list"></div>
         </aside>
         <div class="topic-main">
+          <p class="phone-only"><a href="#topics">← All topics</a></p>
           <h2 id="topic-title">Pick a topic</h2>
           <p id="topic-description" class="description"></p>
           <p class="note">Messages are written by board users. Only messages marked

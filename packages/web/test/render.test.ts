@@ -16,6 +16,7 @@ import {
   exportSummary,
   flagBadge,
   h,
+  homeView,
   needsYou,
   passkeyList,
   span,
@@ -402,6 +403,47 @@ describe("task list and task page (phone-ready web view)", () => {
     expect(tags).not.toContain("IMG");
     expect(tags).not.toContain("SCRIPT");
     for (const e of page.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
+  });
+});
+
+describe("Home: what needs you", () => {
+  const task = (id: number, state: string, assignee: string | null = null, stale = false) => ({
+    id, topic: "work", title: `t${id}`, state, stale, assignee, blocked_by: [] as { id: number; state: string }[],
+  });
+  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
+
+  it("lists review tasks, the person's own unfinished tasks, stale tasks and unread topics, each once", () => {
+    const home = tree(
+      homeView(doc, {
+        me: "pat",
+        tasks: [
+          task(1, "in_review", "a1"),
+          task(2, "in_progress", "pat"),
+          task(3, "done", "pat"),
+          task(4, "in_progress", "a2", true),
+          task(5, "in_review", "pat", true),
+          task(6, "open"),
+        ],
+        topics: [topic("plans", 2), topic("quiet", 0), topic("other", null)],
+      }),
+    );
+    const groups = [...home.all()].filter((e) => e.tagName === "SECTION").map((e) => e.attributes.get("aria-label"));
+    expect(groups).toEqual(["◕ Waiting for review", "◑ Your tasks", "⚠ Stale tasks", "● Unread topics"]);
+    const hrefs = [...home.all()].filter((e) => e.tagName === "A").map((e) => e.attributes.get("href"));
+    expect(hrefs).toEqual(["#task/1", "#task/5", "#task/2", "#task/4", "#topic/plans"]);
+    expect(home.text).toContain("2 unread");
+  });
+
+  it("says in words when nothing needs the person", () => {
+    const home = tree(homeView(doc, { me: "pat", tasks: [task(1, "done", "pat"), task(2, "open")], topics: [topic("t", 0)] }));
+    expect(home.text).toBe("✓ Nothing needs you right now.");
+  });
+
+  it("puts topic names into an href only after encodeURIComponent", () => {
+    const home = tree(homeView(doc, { me: "pat", tasks: [], topics: [topic('x"><script>', 1)] }));
+    const a = [...home.all()].find((e) => e.tagName === "A");
+    expect(a?.attributes.get("href")).toBe(`#topic/${encodeURIComponent('x"><script>')}`);
+    expect([...home.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
   });
 });
 
