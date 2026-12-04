@@ -9,6 +9,7 @@ import { wrapMessage, type MessageRow } from "../peer.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
 import { ADMIN_LOG, checkBreaker, checkLobbyPost } from "./admin.ts";
 import { getTopic, insertMessage, LOBBY, requireActiveTopic } from "./common.ts";
+import { cloudLive, cloudLiveHandles } from "./users.ts";
 
 interface NoticeRow {
   id: number;
@@ -100,6 +101,39 @@ function findMentions(
   return found;
 }
 
+/** Wakeable handles named in a not-woken note; bounds its length. */
+const MAX_WAKEABLE_NAMED = 5;
+
+/**
+ * The mentioned agents that nothing will wake now, so the poster is not left
+ * waiting on an answer that comes only at their next inbox read (task 22,
+ * 2026-12-04). An agent can be woken when one of its sessions has an adapter
+ * socket open (`wake: adapter` in `bbs_who`) or it has a live cloud
+ * subscription (`cloudLive`). The note names the handles that can be woken
+ * through the cloud, such as a ChatGPT or Claude cloud agent, so the poster
+ * can ask one of them instead. Humans are left out: a person reads when they
+ * read. Empty when every mentioned agent can be woken.
+ */
+function mentionsNotWoken(tx: Tx, mentions: string[]): { not_woken?: string[]; note?: string } {
+  const notWoken = mentions.filter((h) => {
+    if (h === tx.actor.handle) return false;
+    const u = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", h);
+    if (u?.kind !== "agent") return false;
+    const adapter = tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND ws_open = 1 AND state <> 'gone'", h);
+    return !adapter && !cloudLive(tx, h);
+  });
+  if (notWoken.length === 0) return {};
+  const names = notWoken.map((h) => `@${h}`).join(", ");
+  const wakeable = cloudLiveHandles(tx).filter((h) => h !== tx.actor.handle && !mentions.includes(h)).slice(0, MAX_WAKEABLE_NAMED);
+  const ask = wakeable.length > 0
+    ? ` To get an answer now, ask one that can be woken: ${wakeable.map((h) => `@${h}`).join(", ")} (bbs_who shows each one's role).`
+    : "";
+  return {
+    not_woken: notWoken,
+    note: `${names} cannot be woken now: no adapter is attached and no cloud wake is set up, so the mention waits for their next inbox read.${ask}`,
+  };
+}
+
 /**
  * `bbs_post`: any user posts to any active topic except `#admin-log`, which
  * only the board writes. Lobby posts are rate-limited by the
@@ -145,8 +179,9 @@ export const post: ActionDef = {
       isSystem: false,
     });
     const breaker = authorKind === "agent" ? checkBreaker(tx, topicName) : undefined;
+    const notWoken = mentionsNotWoken(tx, mentions);
     return {
-      value: { topic: topicName, seq, mentions },
+      value: { topic: topicName, seq, mentions, ...notWoken },
       audit: {
         targetType: "message",
         targetId: String(seq),
