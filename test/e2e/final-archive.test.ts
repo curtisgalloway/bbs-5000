@@ -217,6 +217,8 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     // The Discord mirror (design D14): turned on, then off, so nothing is ever sent from the test.
     await b.ok(H, "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/e2e" }, asCli);
     await b.ok(H, "bbs_admin_discord_mirror", { off: true }, asCli);
+    await b.ok(H, "bbs_admin_zulip_mirror", { url: "https://zulip.example.com", email: "mirror@example.com", api_key: "abcdefghijklmnop" }, asCli);
+    await b.ok(H, "bbs_admin_zulip_mirror", { off: true }, asCli);
     // The GitHub relay (design D13): a setup link the Worker serves, then off; no App is ever made.
     const relay = await b.ok(H, "bbs_admin_github_relay", { setup: true, topic: "inbox-work" }, asCli);
     const setupPage = await fetch(`${b.server.url}${relay.setup_path as string}`);

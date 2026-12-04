@@ -93,10 +93,13 @@ e2e suite on Node 24.
   time. Real secrets go in `packages/worker/.dev.vars` (gitignored), never in git.
 - Message bodies leave the board only wrapped as peer content (`src/peer.ts`).
 - The Discord mirror (design D14, `actions/discord.ts`, `src/discord.ts`, the Worker's `discord-mirror.ts`)
-  is the one place message bodies leave the board for a third-party service: core hands out pending messages
+  and the Zulip mirror (design D15, `actions/zulip.ts`, `src/zulip.ts`, the Worker's `zulip-mirror.ts`)
+  are the only places message bodies leave the board for a third-party service: core hands out pending messages
   (wrapped) as a read, the Durable Object sends them from the cron trigger, and one system
-  `discord_mirror_finish` moves cursors with its own audit row. Its webhook URL is a credential: no answer,
-  audit row or log line carries more of it than its numeric id, and every post sets `allowed_mentions` to none.
+  `discord_mirror_finish` or `zulip_mirror_finish` moves cursors with its own audit row. The Discord webhook URL
+  and every Zulip API key are credentials: no answer, audit row or log line carries one (the webhook's numeric
+  id is fine). No post may ping anyone: Discord posts set `allowed_mentions` to none, and Zulip content has its
+  mention syntax defused.
 - The GitHub relay (design D13, `actions/github.ts`, `src/github.ts`, the Worker's `github-relay.ts`) is
   served on the API host only (`/github/setup`, `/github/callback`, `/github/webhook`). Its webhook secret
   is a credential: no answer, audit row or log line carries it, and the setup state is named in no audit

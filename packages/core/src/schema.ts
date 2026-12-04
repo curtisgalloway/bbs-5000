@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 24;
+export const SCHEMA_VERSION = 25;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -861,14 +861,48 @@ export const V23_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Version 24 (design D13, 2026-12-04): the GitHub relay. `github_relay` holds
+ * Version 24: the Zulip mirror (design D15). `zulip_mirror` holds the one
+ * setting (the server, the mirror's own account and API key, the channel,
+ * skipped topics, the start below which nothing is copied) and the last
+ * run's result. `zulip_cursors` holds, per topic, the last message sent or
+ * skipped and the parts already sent of the next one; `zulip_bots` the bot
+ * (email and API key) each board author posts as.
+ */
+export const V24_STATEMENTS: readonly string[] = [
+  `CREATE TABLE zulip_mirror (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    url            TEXT NOT NULL,
+    email          TEXT NOT NULL,
+    api_key        TEXT NOT NULL,
+    channel        TEXT NOT NULL,
+    skip           TEXT NOT NULL DEFAULT '[]',
+    include_system INTEGER NOT NULL DEFAULT 0,
+    start_seq      INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    last_run_at    INTEGER,
+    last_status    TEXT
+  )`,
+  `CREATE TABLE zulip_cursors (
+    topic          TEXT PRIMARY KEY,
+    seq            INTEGER NOT NULL,
+    part           INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE zulip_bots (
+    author         TEXT PRIMARY KEY,
+    email          TEXT NOT NULL,
+    api_key        TEXT NOT NULL
+  )`,
+];
+
+/**
+ * Version 25 (design D13, 2026-12-04): the GitHub relay. `github_relay` holds
  * the one connected GitHub App (its webhook secret, a credential, stays here
  * and in no answer or audit row) and the topic it posts to; `github_setup`
  * the one-time setup links a human admin made; `github_deliveries` the
  * delivery ids handled in the last 7 days; `github_ci` the last CI result and
  * run number per workflow.
  */
-export const V24_STATEMENTS: readonly string[] = [
+export const V25_STATEMENTS: readonly string[] = [
   `CREATE TABLE github_relay (
     id             INTEGER PRIMARY KEY CHECK (id = 1),
     webhook_secret TEXT NOT NULL,
@@ -923,6 +957,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   21: V22_STATEMENTS,
   22: V23_STATEMENTS,
   23: V24_STATEMENTS,
+  24: V25_STATEMENTS,
 };
 
 /**
@@ -968,6 +1003,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V22_STATEMENTS,
   ...V23_STATEMENTS,
   ...V24_STATEMENTS,
+  ...V25_STATEMENTS,
 ];
 
 /**
