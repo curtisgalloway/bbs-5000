@@ -134,3 +134,5 @@ export {
 export { ASSERTION_TYPE } from "./actions/client-auth.ts";
 
 export { cloudSubscriptionId, type CloudSubscribeInput, type CloudDelivery, type CloudFinishInput, type CloudReceiverReportInput, type CloudReceiverReportDisposition, type CloudReceiverState } from "./actions/cloud.ts";
+export { clean as cleanGithubText, describe as describeGithubEvent, type CiRecord, type CiState, type Described } from "./github.ts";
+export { GITHUB_DEFAULT_TOPIC, GITHUB_HANDLE, type GithubConnectInput, type GithubDeliverInput } from "./actions/github.ts";

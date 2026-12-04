@@ -217,6 +217,13 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     // The Discord mirror (design D14): turned on, then off, so nothing is ever sent from the test.
     await b.ok(H, "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/e2e" }, asCli);
     await b.ok(H, "bbs_admin_discord_mirror", { off: true }, asCli);
+    // The GitHub relay (design D13): a setup link the Worker serves, then off; no App is ever made.
+    const relay = await b.ok(H, "bbs_admin_github_relay", { setup: true, topic: "inbox-work" }, asCli);
+    const setupPage = await fetch(`${b.server.url}${relay.setup_path as string}`);
+    expect(setupPage.status).toBe(200);
+    expect(await setupPage.text()).toContain("https://github.com/settings/apps/new?state=");
+    expect((await fetch(`${b.server.url}/github/webhook`, { method: "POST", body: "{}" })).status).toBe(503);
+    await b.ok(H, "bbs_admin_github_relay", { off: true }, asCli);
     const inboxSocket = await ScriptedAdapter.connect(b.server.url, inboxAgent);
     sockets.push(inboxSocket);
     inboxSocket.hello(inboxSession, "idle");

@@ -83,6 +83,7 @@ import {
   type AuditExporter,
 } from "./audit-export.ts";
 import { auditRead } from "./actions/audit-read.ts";
+import { adminGithubRelay, githubRelayConnect, githubRelayDeliver, githubRelayPlan, githubRelaySecret, githubSetupTopic, type GithubConnectInput, type GithubDeliverInput } from "./actions/github.ts";
 import { adminDiscordMirror, discordMirrorDue, discordMirrorFinish, discordMirrorPending, type DiscordFinishInput, type DiscordMirrorPending } from "./actions/discord.ts";
 import {
   adminCoordinatorGrant,
@@ -258,6 +259,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   oauth_grants: oauthGrants,
   oauth_grant_revoke: oauthGrantRevoke,
   admin_discord_mirror: adminDiscordMirror,
+  admin_github_relay: adminGithubRelay,
 });
 
 /** Timer kinds `runDueTimers` knows, and the system action each one runs. */
@@ -1200,6 +1202,41 @@ export class Board implements AuditExporter, ColdExporter {
     return this.#run(
       SYSTEM_CTX, eventsClaimDeliveries.name, eventsClaimDeliveries, {}, () => SYSTEM_ACTOR,
     ) as ActResult<{ deliveries: EventsDelivery[] }>;
+  }
+
+  /** The GitHub relay (design D13): the topic of an unexpired setup link, or undefined. A read. */
+  githubSetupTopic(state: string): string | undefined {
+    return githubSetupTopic(this.#sql, this.#now(), state);
+  }
+
+  /** The GitHub relay: keep the App GitHub handed over for a setup link. One audit row. */
+  githubRelayConnect(params: GithubConnectInput): ActResult<{ connected: boolean; app: string; app_url: string; topic: string }> {
+    return this.#run(
+      SYSTEM_CTX, githubRelayConnect.name, githubRelayConnect, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ connected: boolean; app: string; app_url: string; topic: string }>;
+  }
+
+  /** The GitHub relay's webhook secret, or undefined when no App is connected. A read. */
+  githubRelaySecret(): string | undefined {
+    return githubRelaySecret(this.#sql);
+  }
+
+  /**
+   * The GitHub relay: a delivery whose signature the Worker checked. One that
+   * posts nothing and changes no CI state is answered from a read and writes
+   * nothing; otherwise one audited transaction.
+   */
+  githubRelayDeliver(params: GithubDeliverInput): ActResult<{ posted: boolean; outcome?: string; seq?: number }> {
+    const plan = githubRelayPlan(this.#sql, params);
+    if (plan.kind !== "act") {
+      if (plan.kind === "invalid") {
+        return { ok: false, error: { code: "bad_request", message: plan.reason }, result: "error", auditSeq: undefined, notifications: [] };
+      }
+      return { ok: true, value: { posted: false, outcome: plan.kind }, notifications: [], auditSeq: undefined };
+    }
+    return this.#run(
+      SYSTEM_CTX, githubRelayDeliver.name, githubRelayDeliver, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ posted: boolean; seq?: number }>;
   }
 
   /** The Discord mirror (design D14): true when it is on and a message waits. A read. */

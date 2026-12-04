@@ -33,6 +33,7 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
+import { webhook as githubWebhook, type Answer as GithubAnswer } from "./github-relay.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
@@ -347,6 +348,42 @@ export class BoardDO extends DurableObject<Env> {
       });
       this.#board.cloudFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
     }));
+  }
+
+  /** The GitHub relay (design D13): the topic of an unexpired setup link. A read. */
+  async githubSetupTopic(state: string): Promise<string | undefined> {
+    return this.#board.githubSetupTopic(state);
+  }
+
+  /** The GitHub relay: keep the App GitHub handed over. */
+  async githubConnect(input: Parameters<Board["githubRelayConnect"]>[0]): Promise<{ ok: boolean; message?: string }> {
+    const r = this.#board.githubRelayConnect(input);
+    await this.#syncAlarm();
+    return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+  }
+
+  /** The GitHub relay: one webhook delivery (signature checked here, against the stored secret). */
+  async githubWebhook(headers: Record<string, string>, body: Uint8Array): Promise<GithubAnswer> {
+    const results: ActResult[] = [];
+    const answer = await githubWebhook(
+      {
+        secret: () => this.#board.githubRelaySecret(),
+        deliver: (input) => {
+          const r = this.#board.githubRelayDeliver(input);
+          results.push(r);
+          return r.ok
+            ? { ok: true, value: r.value as Record<string, unknown> }
+            : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
+        },
+      },
+      { get: (name) => headers[name.toLowerCase()] ?? null },
+      body,
+    );
+    if (results.length > 0) {
+      this.#sendRings(results);
+      await this.#syncAlarm();
+    }
+    return answer;
   }
 
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */
