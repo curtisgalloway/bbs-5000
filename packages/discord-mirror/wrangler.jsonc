@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: 2026 Curtis Galloway
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Discord mirror: once a minute, new board messages out to a Discord webhook.
+// Deployed by `npm run discord-mirror` (scripts/discord-mirror), which sets the
+// Worker secrets listed in README.md. It serves no HTTP routes: it has no
+// hostname, and its only entry point is the cron trigger.
+{
+  "name": "bbs-5000-discord",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  // One object holds the per-topic cursors and the Discord thread of each
+  // topic, in a single-threaded SQLite store.
+  "durable_objects": {
+    "bindings": [{ "name": "MIRROR", "class_name": "MirrorObject" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MirrorObject"] }]
+}
