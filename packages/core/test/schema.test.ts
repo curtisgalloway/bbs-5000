@@ -29,8 +29,15 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 25 (the GitHub relay) on a fresh database. */
+function downToV24(sql: NodeSqliteSql): void {
+  for (const table of ["github_relay", "github_setup", "github_deliveries", "github_ci"]) sql.exec(`DROP TABLE ${table}`);
+  sql.exec("UPDATE meta SET value = '24' WHERE key = 'schema_version'");
+}
+
 /** Undo version 24 (the Zulip mirror) on a fresh database. */
 function downToV23(sql: NodeSqliteSql): void {
+  downToV24(sql);
   for (const table of ["zulip_bots", "zulip_cursors", "zulip_mirror"]) sql.exec(`DROP TABLE ${table}`);
   sql.exec("UPDATE meta SET value = '23' WHERE key = 'schema_version'");
 }
@@ -330,7 +337,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(24);
+    expect(SCHEMA_VERSION).toBe(25);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -589,7 +596,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(24);
+    expect(SCHEMA_VERSION).toBe(25);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -632,7 +639,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(24);
+    expect(SCHEMA_VERSION).toBe(25);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1048,7 +1055,7 @@ describe("schema version 23 (the Discord mirror)", () => {
     downToV22(sql);
     sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "24" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'discord_%' ORDER BY name");
     expect(ddl(sql)).toEqual(ddl(fresh));
     expect(ddl(sql)).toHaveLength(3);
@@ -1065,10 +1072,28 @@ describe("schema version 24 (the Zulip mirror)", () => {
     migrate(sql, 0);
     downToV23(sql);
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "24" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'zulip_%' ORDER BY name");
     expect(ddl(sql)).toEqual(ddl(fresh));
     expect(ddl(sql)).toHaveLength(3);
     expect(sql.one("SELECT COUNT(*) AS n FROM zulip_mirror")).toEqual({ n: 0 });
+  });
+});
+
+describe("schema version 25 (the GitHub relay)", () => {
+  it("upgrades a version 24 database: the relay tables are added, empty, and match a fresh board's", () => {
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV24(sql);
+    sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "25" });
+    const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'github_%' ORDER BY name");
+    expect(ddl(sql)).toEqual(ddl(fresh));
+    expect(ddl(sql).filter((r) => !String((r as { name: string }).name).startsWith("sqlite_"))).toHaveLength(4);
+    expect(sql.one("SELECT COUNT(*) AS n FROM github_relay")).toEqual({ n: 0 });
+    expect(sql.one("SELECT name FROM topics WHERE name = 't'")).toEqual({ name: "t" });
   });
 });

@@ -75,6 +75,7 @@ import { socketFaultsFromEnv } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
+import { callback as githubCallback, webhook as githubWebhook, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
 import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
 import {
   parseMcpEventSubscribe, parseMcpEventUnsubscribe,
@@ -1042,6 +1043,46 @@ function mcpServer(env: Env, ctx: CallContext): Server {
   return server;
 }
 
+/**
+ * The GitHub relay's routes (design D13), on the API host only: GitHub must
+ * reach the webhook, and the web host may sit behind Cloudflare Access.
+ * (`localhost` under `wrangler dev` too.) No credential: the setup routes are
+ * gated by a one-time link a human admin made, the webhook by GitHub's
+ * signature under the App's secret.
+ */
+async function handleGithub(request: Request, env: Env, url: URL): Promise<Response> {
+  const host = url.hostname.toLowerCase();
+  if (!isApiHost(host) && host !== "localhost" && host !== "127.0.0.1") return notFound();
+  const origin = `${url.protocol}//${url.host}`;
+  const b = board(env);
+  const relayBoard = {
+    setupTopic: (state: string) => b.githubSetupTopic(state),
+    connect: (input: Parameters<BoardDO["githubConnect"]>[0]) => b.githubConnect(input),
+  };
+  if (url.pathname === GITHUB_SETUP_PATH || url.pathname === GITHUB_CALLBACK_PATH) {
+    if (request.method !== "GET") return json({ error: "GET required" }, 405, { allow: "GET" });
+    if (url.pathname === GITHUB_SETUP_PATH) return githubRespond(await githubSetupPage(relayBoard, url.searchParams.get("state"), origin, url.host));
+    return githubRespond(await githubCallback(
+      relayBoard,
+      (u, init) => fetch(u, { ...init, signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS) }),
+      url.searchParams.get("code"),
+      url.searchParams.get("state"),
+    ));
+  }
+  if (request.method !== "POST") return json({ error: "POST required" }, 405, { allow: "POST" });
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (!Number.isFinite(declared) || declared > GITHUB_MAX_BODY_BYTES) return json({ error: "body too large" }, 413);
+  // Read with a cap whatever content-length says, and check the signature here: only a
+  // verified delivery reaches the board's Durable Object.
+  const body = await readCappedBytes(request.body, GITHUB_MAX_BODY_BYTES);
+  if (!body.ok) return json({ error: "body too large" }, 413);
+  return githubRespond(await githubWebhook(
+    { secret: () => b.githubSecret(), deliver: (input) => b.githubDeliver(input) },
+    request.headers,
+    body.bytes,
+  ));
+}
+
 /** Experimental operator endpoints, deliberately absent from the model's tools. */
 async function handleEventsOperator(request: Request, env: Env): Promise<Response> {
   if (env.BBS_MCP_EVENTS_TEST !== "1" || !validateMcpEventEncryptionKey(env.BBS_MCP_EVENTS_KEY)) return notFound();
@@ -1222,6 +1263,7 @@ export default {
   async fetch(request: Request, env: Env, exec: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     try {
+      if (GITHUB_PATHS.has(url.pathname)) return await handleGithub(request, env, url);
       if (isApiHost(url.hostname) && !isApiPath(url.pathname)) return notFound();
       if (url.pathname === "/health") return json(healthBody(env));
       if (url.pathname === "/api/events/test" || url.pathname === "/api/events/status") return await handleEventsOperator(request, env);

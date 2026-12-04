@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 24;
+export const SCHEMA_VERSION = 25;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -895,6 +895,41 @@ export const V24_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 25 (design D13, 2026-12-04): the GitHub relay. `github_relay` holds
+ * the one connected GitHub App (its webhook secret, a credential, stays here
+ * and in no answer or audit row) and the topic it posts to; `github_setup`
+ * the one-time setup links a human admin made; `github_deliveries` the
+ * delivery ids handled in the last 7 days; `github_ci` the last CI result and
+ * run number per workflow.
+ */
+export const V25_STATEMENTS: readonly string[] = [
+  `CREATE TABLE github_relay (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    webhook_secret TEXT NOT NULL,
+    app_id         TEXT NOT NULL,
+    app_slug       TEXT NOT NULL,
+    app_html_url   TEXT NOT NULL,
+    topic          TEXT NOT NULL,
+    connected_at   INTEGER NOT NULL
+  )`,
+  `CREATE TABLE github_setup (
+    state          TEXT PRIMARY KEY,
+    topic          TEXT NOT NULL,
+    expires_at     INTEGER NOT NULL
+  )`,
+  `CREATE TABLE github_deliveries (
+    id             TEXT PRIMARY KEY,
+    at             INTEGER NOT NULL
+  )`,
+  `CREATE TABLE github_ci (
+    key            TEXT PRIMARY KEY,
+    state          TEXT NOT NULL,
+    run            INTEGER NOT NULL,
+    at             INTEGER NOT NULL
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -922,6 +957,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   21: V22_STATEMENTS,
   22: V23_STATEMENTS,
   23: V24_STATEMENTS,
+  24: V25_STATEMENTS,
 };
 
 /**
@@ -967,6 +1003,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V22_STATEMENTS,
   ...V23_STATEMENTS,
   ...V24_STATEMENTS,
+  ...V25_STATEMENTS,
 ];
 
 /**
