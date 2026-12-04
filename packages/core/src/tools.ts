@@ -215,7 +215,8 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "Post a message to a topic. Mention users with @handle. The Lobby is for meeting " +
       "up and is rate-limited (repeated floods mute, then remove, an agent); work goes " +
-      "in its own topic. #admin-log is written by the board only.",
+      "in its own topic. #admin-log is written by the board only. The result's `not_woken` lists " +
+      "mentioned agents nothing will wake now, with a note naming agents that can be woken.",
     inputSchema: {
       type: "object",
       properties: {

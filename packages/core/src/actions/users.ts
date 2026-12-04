@@ -197,9 +197,26 @@ export function joinsAsSessionHandle(actor: Actor, ctx: CallContext): boolean {
  * it (`sessions.ws_open`, the fact `liveSession` in `notify.ts` picks a ring's
  * target by), else `none`.
  */
+/**
+ * A live cloud subscription: the handle is enabled and not paused, and its
+ * subscription (MCP Events or a registered receiver) has not expired and its
+ * grant, if any, is live. A doorbell for such a handle starts a cloud attempt.
+ */
+const CLOUD_LIVE_SQL = "SELECT s.handle FROM cloud_subscriptions s JOIN cloud_handles h ON h.handle=s.handle LEFT JOIN oauth_grants g ON g.id=s.grant_id WHERE h.paused=0 AND (s.expires_at>? OR (s.transport='receiver' AND s.expires_at IS NULL)) AND (s.grant_id IS NULL OR g.expires_at>?)";
+
+/** Whether a mention of `handle` would start a cloud attempt now. */
+export function cloudLive(tx: Tx, handle: string): boolean {
+  return !!tx.sql.one(`${CLOUD_LIVE_SQL} AND s.handle=?`, tx.now, tx.now, handle);
+}
+
+/** Every handle a mention would wake through the cloud now, in handle order. */
+export function cloudLiveHandles(tx: Tx): string[] {
+  return tx.sql.all<{ handle: string }>(`${CLOUD_LIVE_SQL} ORDER BY s.handle`, tx.now, tx.now).map((r) => r.handle);
+}
+
 function cloudMode(tx: Parameters<ActionDef["run"]>[0], handle: string) {
   const enabled=!!tx.sql.one("SELECT handle FROM cloud_handles WHERE handle=?",handle);
-  const live=!!tx.sql.one("SELECT s.id FROM cloud_subscriptions s JOIN cloud_handles h ON h.handle=s.handle LEFT JOIN oauth_grants g ON g.id=s.grant_id WHERE s.handle=? AND h.paused=0 AND (s.expires_at>? OR (s.transport='receiver' AND s.expires_at IS NULL)) AND (s.grant_id IS NULL OR g.expires_at>?)",handle,tx.now,tx.now);
+  const live=cloudLive(tx, handle);
   return enabled ? { inbox_mode: "explicit_ack", cloud_subscription_active: live, note: "Explicit acknowledgment is enabled. Inspect bbs_cloud_status, claim the event attempt with bbs_inbox_claim, renew before expiry, write through bbs_inbox_act, then acknowledge every item with bbs_inbox_ack. Keep this session ID on every call." } : {};
 }
 
