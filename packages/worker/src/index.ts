@@ -75,7 +75,7 @@ import { socketFaultsFromEnv } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
-import { callback as githubCallback, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
+import { callback as githubCallback, webhook as githubWebhook, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
 import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
 import {
   parseMcpEventSubscribe, parseMcpEventUnsubscribe,
@@ -1072,14 +1072,15 @@ async function handleGithub(request: Request, env: Env, url: URL): Promise<Respo
   if (request.method !== "POST") return json({ error: "POST required" }, 405, { allow: "POST" });
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (!Number.isFinite(declared) || declared > GITHUB_MAX_BODY_BYTES) return json({ error: "body too large" }, 413);
-  const body = new Uint8Array(await request.arrayBuffer());
-  if (body.byteLength > GITHUB_MAX_BODY_BYTES) return json({ error: "body too large" }, 413);
-  const headers: Record<string, string> = {};
-  for (const name of ["x-hub-signature-256", "x-github-event", "x-github-delivery"]) {
-    const v = request.headers.get(name);
-    if (v !== null) headers[name] = v;
-  }
-  return githubRespond(await b.githubWebhook(headers, body));
+  // Read with a cap whatever content-length says, and check the signature here: only a
+  // verified delivery reaches the board's Durable Object.
+  const body = await readCappedBytes(request.body, GITHUB_MAX_BODY_BYTES);
+  if (!body.ok) return json({ error: "body too large" }, 413);
+  return githubRespond(await githubWebhook(
+    { secret: () => b.githubSecret(), deliver: (input) => b.githubDeliver(input) },
+    request.headers,
+    body.bytes,
+  ));
 }
 
 /** Experimental operator endpoints, deliberately absent from the model's tools. */

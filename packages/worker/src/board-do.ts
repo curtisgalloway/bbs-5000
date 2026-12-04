@@ -33,7 +33,7 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
-import { webhook as githubWebhook, type Answer as GithubAnswer } from "./github-relay.ts";
+import type { DeliverAnswer } from "./github-relay.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
@@ -362,28 +362,21 @@ export class BoardDO extends DurableObject<Env> {
     return r.ok ? { ok: true } : { ok: false, message: r.error.message };
   }
 
-  /** The GitHub relay: one webhook delivery (signature checked here, against the stored secret). */
-  async githubWebhook(headers: Record<string, string>, body: Uint8Array): Promise<GithubAnswer> {
-    const results: ActResult[] = [];
-    const answer = await githubWebhook(
-      {
-        secret: () => this.#board.githubRelaySecret(),
-        deliver: (input) => {
-          const r = this.#board.githubRelayDeliver(input);
-          results.push(r);
-          return r.ok
-            ? { ok: true, value: r.value as Record<string, unknown> }
-            : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
-        },
-      },
-      { get: (name) => headers[name.toLowerCase()] ?? null },
-      body,
-    );
-    if (results.length > 0) {
-      this.#sendRings(results);
+  /** The GitHub relay's webhook secret, for the Worker's signature check; undefined with no App. */
+  async githubSecret(): Promise<string | undefined> {
+    return this.#board.githubRelaySecret();
+  }
+
+  /** The GitHub relay: one delivery whose signature the Worker has checked. */
+  async githubDeliver(input: Parameters<Board["githubRelayDeliver"]>[0]): Promise<DeliverAnswer> {
+    const r = this.#board.githubRelayDeliver(input);
+    if (r.ok && r.auditSeq !== undefined) {
+      this.#sendRings([r]);
       await this.#syncAlarm();
     }
-    return answer;
+    return r.ok
+      ? { ok: true, value: r.value as Record<string, unknown> }
+      : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
   }
 
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */

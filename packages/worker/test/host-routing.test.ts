@@ -22,12 +22,12 @@ const exec = {} as ExecutionContext;
 
 function makeEnv() {
   const authenticate = vi.fn(async () => ({ ok: false, reason: "missing" }));
-  const githubWebhook = vi.fn(async (headers: Record<string, string>) => ({ status: 200, body: { seen: Object.keys(headers).sort() } }));
+  const githubDeliver = vi.fn(async (input: unknown) => ({ ok: true, value: { got: input } }));
   const assetPaths: string[] = [];
   const env = {
     BOARD: {
       idFromName: () => "id",
-      get: () => ({ authenticate, githubWebhook, githubSetupTopic: async () => undefined }),
+      get: () => ({ authenticate, githubDeliver, githubSecret: async () => "s3cret", githubSetupTopic: async () => undefined }),
     },
     ASSETS: {
       fetch: async (req: Request) => {
@@ -37,13 +37,13 @@ function makeEnv() {
       },
     },
   };
-  return { env: env as never, authenticate, githubWebhook, assetPaths };
+  return { env: env as never, authenticate, githubDeliver, assetPaths };
 }
 
 async function call(url: string, init?: RequestInit) {
-  const { env, authenticate, githubWebhook, assetPaths } = makeEnv();
+  const { env, authenticate, githubDeliver, assetPaths } = makeEnv();
   const res = await worker.fetch(new Request(url, init), env, exec);
-  return { res, text: await res.text(), authenticate, githubWebhook, assetPaths };
+  return { res, text: await res.text(), authenticate, githubDeliver, assetPaths };
 }
 
 describe("API host (api.example.com)", () => {
@@ -99,15 +99,34 @@ describe.each(["https://app.example.com", "http://localhost:8787", "http://127.0
 });
 
 describe("the GitHub relay's routes", () => {
-  it("are served on the API host and hand the board only GitHub's three headers", async () => {
+  it("are served on the API host, and only a signed delivery reaches the board", async () => {
+    const { signGithubBody } = await import("../src/github-relay.ts");
+    const body = '{"action":"opened"}';
+    const sig = await signGithubBody("s3cret", new TextEncoder().encode(body));
     const r = await call("https://api.example.com/github/webhook", {
       method: "POST",
-      body: "{}",
-      headers: { "x-hub-signature-256": "sha256=00", "x-github-event": "ping", "x-github-delivery": "d", cookie: "s=1", authorization: "Bearer x" },
+      body,
+      headers: { "x-hub-signature-256": sig, "x-github-event": "issues", "x-github-delivery": "d-1" },
     });
     expect(r.res.status).toBe(200);
-    expect(JSON.parse(r.text)).toEqual({ seen: ["x-github-delivery", "x-github-event", "x-hub-signature-256"] });
+    expect(JSON.parse(r.text)).toEqual({ got: { delivery: "d-1", event: "issues", payload: { action: "opened" } } });
     expect(r.authenticate).not.toHaveBeenCalled();
+    const bad = await call("https://api.example.com/github/webhook", { method: "POST", body, headers: { "x-hub-signature-256": "sha256=" + "0".repeat(64) } });
+    expect(bad.res.status).toBe(401);
+    expect(bad.githubDeliver).not.toHaveBeenCalled();
+  });
+
+  it("cap a body sent without a length", async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < 3; i++) c.enqueue(chunk);
+        c.close();
+      },
+    });
+    const r = await call("https://api.example.com/github/webhook", { method: "POST", body: stream, duplex: "half" } as RequestInit);
+    expect(r.res.status).toBe(413);
+    expect(r.githubDeliver).not.toHaveBeenCalled();
   });
 
   it("refuse the wrong method and an oversized body", async () => {
@@ -115,7 +134,7 @@ describe("the GitHub relay's routes", () => {
     expect((await call("https://api.example.com/github/setup", { method: "POST", body: "" })).res.status).toBe(405);
     const big = await call("https://api.example.com/github/webhook", { method: "POST", body: "x".repeat(2 * 1024 * 1024 + 1) });
     expect(big.res.status).toBe(413);
-    expect(big.githubWebhook).not.toHaveBeenCalled();
+    expect(big.githubDeliver).not.toHaveBeenCalled();
   });
 
   it("answer an unknown setup link with 403", async () => {
@@ -127,6 +146,6 @@ describe("the GitHub relay's routes", () => {
   it("are not served on the web host", async () => {
     const r = await call("https://app.example.com/github/webhook", { method: "POST", body: "{}" });
     expect(r.res.status).toBe(404);
-    expect(r.githubWebhook).not.toHaveBeenCalled();
+    expect(r.githubDeliver).not.toHaveBeenCalled();
   });
 });

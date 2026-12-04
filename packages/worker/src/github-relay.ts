@@ -18,8 +18,9 @@
  *   in the same answer and are dropped here: the board never calls GitHub as
  *   the App.
  * - `POST /github/webhook`: GitHub's deliveries. HMAC-SHA256 under the
- *   webhook secret (`X-Hub-Signature-256`), checked before the body is read
- *   as JSON. 401 for a bad signature, 503 with no App connected.
+ *   webhook secret (`X-Hub-Signature-256`), checked in the Worker before the
+ *   body is read as JSON, so only a verified delivery reaches the board's
+ *   Durable Object. 401 for a bad signature, 503 with no App connected.
  */
 
 import { GITHUB_DEFAULT_TOPIC } from "@bbs-5000/core";
@@ -161,12 +162,19 @@ export async function signGithubBody(secret: string, body: Uint8Array): Promise<
 }
 
 export interface WebhookBoard {
-  secret(): string | undefined;
-  deliver(input: { delivery: string; event: string; payload: unknown }): { ok: boolean; status?: number; value?: Record<string, unknown>; message?: string };
+  secret(): Promise<string | undefined> | string | undefined;
+  deliver(input: { delivery: string; event: string; payload: unknown }): Promise<DeliverAnswer> | DeliverAnswer;
+}
+
+export interface DeliverAnswer {
+  ok: boolean;
+  status?: number;
+  value?: Record<string, unknown>;
+  message?: string;
 }
 
 export async function webhook(board: WebhookBoard, headers: { get(name: string): string | null }, body: Uint8Array): Promise<Answer> {
-  const secret = board.secret();
+  const secret = await board.secret();
   if (!secret) return { status: 503, body: { error: "no GitHub App is connected" } };
   if (!(await verifyGithubSignature(secret, headers.get("x-hub-signature-256"), body))) {
     return { status: 401, body: { error: "bad signature" } };
@@ -179,7 +187,7 @@ export async function webhook(board: WebhookBoard, headers: { get(name: string):
   } catch {
     return { status: 400, body: { error: "invalid JSON" } };
   }
-  const r = board.deliver({ delivery: headers.get("x-github-delivery") ?? "", event, payload });
+  const r = await board.deliver({ delivery: headers.get("x-github-delivery") ?? "", event, payload });
   if (!r.ok) return { status: r.status ?? 400, body: { error: r.message ?? "refused" } };
   return { status: 200, body: r.value ?? {} };
 }

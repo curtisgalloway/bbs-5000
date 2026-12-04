@@ -104,6 +104,22 @@ describe("connecting the App", () => {
     expect(ok(relay(f)).value).toMatchObject({ connected: true, app: "bbs-5000-activity", topic: "github-activity" });
   });
 
+  it("refuses to post as a github account that can sign in, before any App is made", () => {
+    const f = setup();
+    const state = link(f);
+    f.addUser("GitHub");
+    expect(relay(f, { setup: true }).ok).toBe(false);
+    expect(connect(f, state).ok).toBe(false);
+    expect(f.board.githubRelaySecret()).toBeUndefined();
+  });
+
+  it("reuses its own github account on a second connect", () => {
+    const f = setup();
+    ok(connect(f));
+    ok(connect(f));
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM users WHERE handle = 'github'")).toEqual({ n: 1 });
+  });
+
   it("refuses an unknown link, a short secret and a foreign App URL", () => {
     const f = setup();
     expect(connect(f, "0".repeat(64)).ok).toBe(false);
@@ -166,10 +182,13 @@ describe("deliveries", () => {
     expect(lines[1]).toContain("fixed");
   });
 
-  it("keeps CI state but posts nothing when the topic is archived", () => {
+  it("keeps CI state but posts nothing when the topic is archived, and writes nothing for other events", () => {
     const f = setup();
     ok(connect(f));
     ok(f.board.act(f.ctx(ADMIN), "topic_archive", { topic: "github-activity", reason: "quiet", force: true }));
+    const before = f.auditRows().length;
+    expect(ok(f.board.githubRelayDeliver({ delivery: "p1", event: "pull_request", payload: prOpened })).value).toEqual({ posted: false, outcome: "nothing" });
+    expect(f.auditRows().length).toBe(before);
     expect(ok(f.board.githubRelayDeliver({ delivery: "r1", event: "workflow_run", payload: run("failure", 1) })).value).toEqual({ posted: false });
     expect(f.sql.one("SELECT state FROM github_ci")).toEqual({ state: "failing" });
   });

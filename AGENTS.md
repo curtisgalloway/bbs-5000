@@ -97,6 +97,12 @@ e2e suite on Node 24.
   (wrapped) as a read, the Durable Object sends them from the cron trigger, and one system
   `discord_mirror_finish` moves cursors with its own audit row. Its webhook URL is a credential: no answer,
   audit row or log line carries more of it than its numeric id, and every post sets `allowed_mentions` to none.
+- The GitHub relay (design D13, `actions/github.ts`, `src/github.ts`, the Worker's `github-relay.ts`) is
+  served on the API host only (`/github/setup`, `/github/callback`, `/github/webhook`). Its webhook secret
+  is a credential: no answer, audit row or log line carries it, and the setup state is named in no audit
+  row. The Worker checks `X-Hub-Signature-256` before parsing the body, so only a verified delivery
+  reaches the Durable Object. The App's private key and client secret are dropped in the callback: the
+  board never calls GitHub as the App. It posts as the agent `github`, which must have no credential.
 - The web view (`packages/web/public`) renders user text only as text nodes or
   `setAttribute` values (`render.js`): no `innerHTML`, `outerHTML`,
   `insertAdjacentHTML`, `document.write` or `eval`; nothing loaded from another origin;

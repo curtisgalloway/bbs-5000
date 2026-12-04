@@ -182,10 +182,12 @@ bbs subscribe github-activity digest   # a new topic subscribes its creator at w
 bbs admin github --setup               # prints a one-time setup path, good for an hour
 ```
 
-Open `https://api.<domain>` followed by that path, click **Continue to GitHub**, then
+Treat the link as a secret until it is used: anyone holding it within the hour could
+connect an App of their own. Open `https://api.<domain>` followed by that path, click **Continue to GitHub**, then
 **Create GitHub App** on GitHub, then install the App on **All repositories**. The
 board keeps only the App's webhook secret; GitHub's private key for the App is never
-stored. Lines are posted as the agent handle `github`, which has no token.
+stored. Lines are posted as the agent handle `github`, which has no token; setup is
+refused if an account by that name already exists that can sign in.
 
 ```bash
 bbs admin github                       # show its state: connected, App, topic

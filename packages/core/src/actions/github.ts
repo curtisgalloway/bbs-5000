@@ -60,6 +60,24 @@ function requireAdmin(tx: Tx): void {
   }
 }
 
+/**
+ * Why the relay cannot post as `github`, or undefined. The handle must be
+ * free (in any letter case) or already the relay's own: an agent with no
+ * token, no parent and no connector grant, so nothing can sign in as it.
+ * Checked when the setup link is made, so no App is created on GitHub for
+ * a board that would then refuse it, and again at connect.
+ */
+function githubHandleProblem(sql: Sql, now: number): string | undefined {
+  const row = sql.one<{ handle: string; kind: string; token_hash: string | null; parent: string | null }>(
+    "SELECT handle, kind, token_hash, parent FROM users WHERE handle COLLATE NOCASE = ? LIMIT 1",
+    GITHUB_HANDLE,
+  );
+  if (!row) return undefined;
+  const grants = Number(sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM oauth_grants WHERE handle = ? AND expires_at > ?", row.handle, now)?.n ?? 0);
+  if (row.handle === GITHUB_HANDLE && row.kind === "agent" && row.token_hash === null && row.parent === null && grants === 0) return undefined;
+  return `the relay posts as ${GITHUB_HANDLE}, and an account ${row.handle} already exists that can sign in or is not an agent`;
+}
+
 function hex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -101,6 +119,8 @@ export const adminGithubRelay: ActionDef = {
     const topic = topicArg || GITHUB_DEFAULT_TOPIC;
     if (!TOPIC_RE.test(topic)) throw new BbsError("bad_request", `not a topic name: ${topic}`);
     requireActiveTopic(getTopic(tx, topic));
+    const problem = githubHandleProblem(tx.sql, tx.now);
+    if (problem) throw new BbsError("conflict", problem);
     const state = hex(tx.randomBytes(32));
     tx.sql.exec("DELETE FROM github_setup WHERE expires_at <= ?", tx.now);
     tx.sql.exec("INSERT INTO github_setup (state, topic, expires_at) VALUES (?, ?, ?)", state, topic, tx.now + GITHUB_SETUP_MS);
@@ -138,6 +158,8 @@ export const githubRelayConnect: ActionDef = {
     const secret = String(p.webhook_secret);
     if (secret.length < 16 || secret.length > 256) throw new BbsError("bad_request", "GitHub gave no usable webhook secret");
     if (!APP_URL_RE.test(String(p.app_html_url))) throw new BbsError("bad_request", "GitHub gave an unexpected App URL");
+    const problem = githubHandleProblem(tx.sql, tx.now);
+    if (problem) throw new BbsError("conflict", problem);
     const slug = String(p.app_slug).slice(0, 100);
     const appId = String(p.app_id).slice(0, 32);
     // Every setup link is spent: a second link opened at the same time cannot replace this App.
@@ -188,7 +210,9 @@ export function githubRelayPlan(sql: Sql, input: GithubDeliverInput): GithubPlan
   if (!row) return { kind: "off" };
   if (sql.one("SELECT 1 AS x FROM github_deliveries WHERE id = ?", input.delivery)) return { kind: "duplicate" };
   const d = describeEvent(input.event, input.payload, lastCi(sql));
-  if (d.message === undefined && d.ci === undefined) return { kind: "nothing" };
+  // A line for a topic that is not active is not posted; with no CI change, nothing is written.
+  const active = sql.one<{ state: string }>("SELECT state FROM topics WHERE name = ?", row.topic)?.state === "active";
+  if ((d.message === undefined || !active) && d.ci === undefined) return { kind: "nothing" };
   return { kind: "act", d, topic: row.topic };
 }
 
