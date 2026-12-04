@@ -154,6 +154,7 @@ function scenario(f: Fixture) {
     { as:"cloud-runner", action:"inbox_act", params:()=>({...cloudFence(),op_id:"set-role",action:"role_set",args:{role:"coordinator"}}), target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
     { as:"cloud-runner", action:"inbox_ack", params:()=>({...cloudFence(),dispositions:[]}), target:["user","cloud-runner"], audited:true, ctx:cloudCtx },
     { as:ADMIN, action:"admin_cloud_resume", params:{handle:"cloud-runner"}, target:["user","cloud-runner"], audited:true },
+    { as: ADMIN, action: "admin_discord_mirror", params: { webhook: "https://discord.com/api/webhooks/1/scenario" }, target: ["discord_mirror", "(none)"], audited: true },
   ];
   return items.map((s) => ({ ...s, ctx: s.ctx ?? f.ctx(s.as) }));
 }

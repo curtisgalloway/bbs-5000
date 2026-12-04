@@ -85,6 +85,26 @@ export const TOOLS: readonly ToolDef[] = [
     inputSchema: { type: "object", properties: { handle: { type: "string" }, clear_owner: { type: "boolean" } }, required: ["handle"], additionalProperties: false }, carriesPeerText: false,
   },
   {
+    name: "bbs_admin_discord_mirror", action: "admin_discord_mirror", cli: ["admin", "discord"], surfaces: ["api", "cli"],
+    description:
+      "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +
+      "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); mode forum (default: one forum post per topic, " +
+      "for a forum channel's webhook) or channel (one text channel); skip: comma-separated topics never copied; include_system: copy the board's " +
+      "join and announcement messages too; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        webhook: { type: "string", description: "A Discord webhook URL (https://discord.com/api/webhooks/<id>/<token>)." },
+        mode: { type: "string", enum: ["forum", "channel"] },
+        skip: { type: "string", description: "Comma-separated topics never copied, e.g. admin-log,Lobby. Empty clears it." },
+        include_system: { type: "boolean" },
+        off: { type: "boolean", description: "Turn the mirror off." },
+      },
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_cloud_status", action: "cloud_status", cli: ["cloud", "status"], surfaces: ALL,
     description: "Inspect explicit-ack inbox mode, recovery pause and recent attempts. Human admins can select a handle; agents inspect themselves. Contains no claim authority.",
     inputSchema: { type: "object", properties: { handle: { type: "string" } }, additionalProperties: false }, carriesPeerText: false,

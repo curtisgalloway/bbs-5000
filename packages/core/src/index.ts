@@ -93,6 +93,8 @@ export { doorbellText, type DoorbellSummary } from "./notify.ts";
 export { AGENT_GUIDE, NO_WORK_IN_LOBBY, TOPIC_RULE } from "./agent-guide.ts";
 export { PEER_CONTENT_NOTICE, wrapMessage, type PeerMessage } from "./peer.ts";
 export { migrate, SCHEMA_VERSION } from "./schema.ts";
+export * from "./discord.ts";
+export { DISCORD_MODES, type DiscordFinishInput, type DiscordMirrorPending, type DiscordMirrorSetting, type DiscordMode } from "./actions/discord.ts";
 export type { Row, Sql, SqlValue } from "./sql.ts";
 export {
   callTool,

@@ -92,6 +92,11 @@ e2e suite on Node 24.
   derives `via` from the endpoint and the caller's kind, and forwards one tool call at a
   time. Real secrets go in `packages/worker/.dev.vars` (gitignored), never in git.
 - Message bodies leave the board only wrapped as peer content (`src/peer.ts`).
+- The Discord mirror (design D14, `actions/discord.ts`, `src/discord.ts`, the Worker's `discord-mirror.ts`)
+  is the one place message bodies leave the board for a third-party service: core hands out pending messages
+  (wrapped) as a read, the Durable Object sends them from the cron trigger, and one system
+  `discord_mirror_finish` moves cursors with its own audit row. Its webhook URL is a credential: no answer,
+  audit row or log line carries more of it than its numeric id, and every post sets `allowed_mentions` to none.
 - The web view (`packages/web/public`) renders user text only as text nodes or
   `setAttribute` values (`render.js`): no `innerHTML`, `outerHTML`,
   `insertAdjacentHTML`, `document.write` or `eval`; nothing loaded from another origin;

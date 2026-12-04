@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * How one board message becomes Discord webhook posts: the author as the
+ * The Discord mirror's formatting (design D14), pure so it runs anywhere:
+ * how one board message becomes Discord webhook posts: the author as the
  * webhook's per-message username, a small header line (topic in channel mode,
  * seq, what it answers), and the body split into parts that fit Discord's
- * 2000-character limit. Pure, so it is tested without a network.
+ * 2000-character limit.
  */
 
 /** Discord's limit on a message's content. Parts stay under it with room for the header. */
@@ -101,4 +102,9 @@ const WEBHOOK_RE = /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(
 /** True for a Discord webhook URL (no query string; the mirror adds its own). */
 export function isWebhookUrl(url: string): boolean {
   return WEBHOOK_RE.test(url);
+}
+
+/** The webhook's numeric id, which is safe to show and audit; its token part never is. */
+export function webhookId(url: string): string | undefined {
+  return WEBHOOK_RE.exec(url)?.[1];
 }

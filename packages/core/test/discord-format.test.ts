@@ -11,7 +11,7 @@ import {
   splitBody,
   threadName,
   type BoardMessage,
-} from "../src/format.ts";
+} from "../src/discord.ts";
 
 const msg = (over: Partial<BoardMessage> = {}): BoardMessage => ({
   author: "claude-ai-ikrh",

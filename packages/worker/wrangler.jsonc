@@ -29,6 +29,8 @@
   // Topic cold storage (M6b, design §14). Under `wrangler dev` this is local R2
   // on disk (in --persist-to); no bucket is created in the cloud.
   "r2_buckets": [{ "binding": "COLD", "bucket_name": "bbs-5000-cold" }],
+  // Once a minute: the Discord mirror (design D14). With the mirror off, one read in the object.
+  "triggers": { "crons": ["* * * * *"] },
   "durable_objects": {
     "bindings": [{ "name": "BOARD", "class_name": "BoardDO" }]
   },

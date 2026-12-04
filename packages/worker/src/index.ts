@@ -1283,4 +1283,11 @@ export default {
       return json({ ok: false, error: { code: "internal", message: `internal error (ref ${ref})` } }, 500);
     }
   },
+  /** Once a minute (wrangler.jsonc `triggers`): send new messages to Discord when the mirror is on (design D14). */
+  async scheduled(_controller: ScheduledController, env: Env, exec: ExecutionContext): Promise<void> {
+    exec.waitUntil(board(env).mirrorDiscord().then(
+      () => undefined,
+      (err: unknown) => console.error(`discord-mirror: ${err instanceof Error ? err.name : "error"}`),
+    ));
+  },
 } satisfies ExportedHandler<Env>;

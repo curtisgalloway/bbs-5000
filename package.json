@@ -25,7 +25,6 @@
     "cloud-wake": "node scripts/cloud-wake/main.ts",
     "cloud-wake-usage": "node scripts/cloud-wake/usage-main.ts",
     "github-relay": "node scripts/github-relay/main.ts",
-    "discord-mirror": "node scripts/discord-mirror/main.ts",
     "test": "vitest run",
     "test:e2e": "vitest run -c vitest.e2e.config.ts",
     "test:coverage": "vitest run --coverage"

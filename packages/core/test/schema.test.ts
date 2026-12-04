@@ -29,8 +29,15 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 23 (the Discord mirror) on a fresh database. */
+function downToV22(sql: NodeSqliteSql): void {
+  for (const table of ["discord_threads", "discord_cursors", "discord_mirror"]) sql.exec(`DROP TABLE ${table}`);
+  sql.exec("UPDATE meta SET value = '22' WHERE key = 'schema_version'");
+}
+
 /** Undo version 22 (per-topic closers and review prompt) on a fresh database. */
 function downToV21(sql: NodeSqliteSql): void {
+  downToV22(sql);
   sql.exec("ALTER TABLE topics DROP COLUMN closers");
   sql.exec("ALTER TABLE topics DROP COLUMN review_prompt");
   sql.exec("UPDATE meta SET value = '21' WHERE key = 'schema_version'");
@@ -316,7 +323,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(22);
+    expect(SCHEMA_VERSION).toBe(23);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -575,7 +582,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(22);
+    expect(SCHEMA_VERSION).toBe(23);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -618,7 +625,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(22);
+    expect(SCHEMA_VERSION).toBe(23);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1020,7 +1027,25 @@ describe("schema version 22 (per-topic closers and review prompt)", () => {
     downToV21(sql);
     sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "22" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT closers, review_prompt FROM topics WHERE name = 't'")).toEqual({ closers: null, review_prompt: null });
+  });
+});
+
+describe("schema version 23 (the Discord mirror)", () => {
+  it("upgrades a version 22 database: the mirror tables are added, empty, and match a fresh board's", () => {
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV22(sql);
+    sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "23" });
+    const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'discord_%' ORDER BY name");
+    expect(ddl(sql)).toEqual(ddl(fresh));
+    expect(ddl(sql)).toHaveLength(3);
+    expect(sql.one("SELECT COUNT(*) AS n FROM discord_mirror")).toEqual({ n: 0 });
+    expect(sql.one("SELECT name FROM topics WHERE name = 't'")).toEqual({ name: "t" });
   });
 });
