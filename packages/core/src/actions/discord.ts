@@ -174,7 +174,8 @@ export const adminDiscordMirror: ActionDef = {
     const mode = optEnum(p, "mode", DISCORD_MODES);
     const skip = parseSkip(optString(p, "skip", 6600));
     const includeSystem = optBool(p, "include_system");
-    const changing = webhook !== undefined || mode !== undefined || skip !== undefined || includeSystem !== undefined;
+    const backfill = optBool(p, "backfill") ?? false;
+    const changing = webhook !== undefined || mode !== undefined || skip !== undefined || includeSystem !== undefined || backfill;
     if (off && changing) throw new BbsError("bad_request", "off takes no other arguments");
     const row = settingRow(tx.sql);
     if (off) {
@@ -189,8 +190,8 @@ export const adminDiscordMirror: ActionDef = {
     }
     if (!row && webhook === undefined) throw new BbsError("bad_request", "the mirror is off: give webhook to turn it on");
     if (!row) {
-      // Start at the board's newest message: no history is copied.
-      const start = highWater(tx.sql);
+      // Start at the board's newest message (no history is copied), or at the very start for a backfill.
+      const start = backfill ? 0 : highWater(tx.sql);
       tx.sql.exec(
         `INSERT INTO discord_mirror (id, webhook, mode, skip, include_system, start_seq, updated_at)
          VALUES (1, ?, ?, ?, ?, ?, ?)`,
@@ -210,7 +211,12 @@ export const adminDiscordMirror: ActionDef = {
         tx.now,
       );
       // Another channel, or another kind of channel: the old forum posts are not there.
-      if (newWebhook || newMode) tx.sql.exec("DELETE FROM discord_threads");
+      if (newWebhook || newMode || backfill) tx.sql.exec("DELETE FROM discord_threads");
+      if (backfill) {
+        // Copy every message the board still holds, from the start, into fresh forum posts.
+        tx.sql.exec("UPDATE discord_mirror SET start_seq = 0 WHERE id = 1");
+        tx.sql.exec("DELETE FROM discord_cursors");
+      }
     }
     const value = status(tx);
     return {
@@ -223,6 +229,7 @@ export const adminDiscordMirror: ActionDef = {
           skip: value["skip"],
           include_system: value["include_system"],
           ...(row ? {} : { started: true }),
+          ...(backfill ? { backfill: true } : {}),
         },
       },
     };
@@ -249,7 +256,10 @@ export const discordMirrorFinish: ActionDef = {
     const p = input as unknown as DiscordFinishInput;
     const row = settingRow(tx.sql);
     if (!row) return { value: { applied: false }, audit: { targetType: "discord_mirror", detail: { applied: false } } };
-    for (const c of p.cursors) {
+    // A run under an older setting (another webhook, mode or a backfill) moves nothing:
+    // what it sent went to the old setting's channel, or before the replay began.
+    const sameSetting = Number(row.updated_at) === p.generation;
+    for (const c of sameSetting ? p.cursors : []) {
       if (!TOPIC_RE.test(c.topic) || !Number.isSafeInteger(c.seq) || !Number.isSafeInteger(c.part) || c.part < 0) continue;
       // Never move a cursor back (a later run may already have moved it on).
       tx.sql.exec(
@@ -259,8 +269,7 @@ export const discordMirrorFinish: ActionDef = {
         c.topic, c.seq, c.part,
       );
     }
-    // Forum posts made under another setting (another webhook or mode) are not in this channel.
-    const sameSetting = Number(row.updated_at) === p.generation;
+    // Forum posts made under another setting are not in this channel.
     for (const t of sameSetting ? p.threads : []) {
       if (!TOPIC_RE.test(t.topic) || !THREAD_ID_RE.test(t.thread_id)) continue;
       tx.sql.exec(

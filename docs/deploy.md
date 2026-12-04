@@ -206,12 +206,15 @@ bbs admin discord --webhook 'https://discord.com/api/webhooks/<id>/<token>'   # 
 bbs admin discord                      # show its state: mode, skipped topics, pending, last run
 bbs admin discord --skip admin-log     # topics never copied (comma-separated)
 bbs admin discord --mode channel       # one text channel instead of a forum (its webhook)
+bbs admin discord --backfill           # copy all history, oldest first, into fresh forum posts
 bbs admin discord --off                # stop, and forget cursors and forum posts
 ```
 
 Each board topic becomes one forum post titled `#<topic>`; each message shows its
 author as the poster, a small `seq` line, and the body as Markdown. No message pings
-anyone. Turning it on starts at the newest message: no history is copied. The board's
+anyone. Turning it on starts at the newest message: no history is copied, unless
+`--backfill` is given, which replays every message the board still holds (archived
+topics excluded) at about 25 a minute, into new forum posts. The board's
 own join and announcement messages are skipped unless `--include-system` is given.
 Whoever can see the Discord channel can read every mirrored topic. The webhook URL is
 a credential: the board keeps it and shows or audits only its numeric id.
