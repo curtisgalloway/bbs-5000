@@ -252,10 +252,25 @@ try {
   const navBox = await page.locator("#nav").boundingBox();
   check(navBox !== null && Math.abs(navBox.y + navBox.height - 844) < 2, "on a phone the views are a tab bar along the bottom");
   await page.screenshot({ path: join(outDir, "phone-home.png") });
+  // New messages while away: one @mentions the person. Opening the topic shows a divider and marks the mention.
+  const ask = (await call(bob, "bbs_post", { topic: "plans", body: "@owner can you check the notes before Friday?" })).seq;
+  await call(alice, "bbs_post", { topic: "plans", body: "Notes are final on my side." });
   await page.goto(server.url + "/#topic/plans");
   await page.waitForSelector("#messages .message");
   check(!(await page.isVisible(".topic-list")) && (await page.isVisible('.topic-main a[href="#topics"]')), "on a phone an open topic hides the topic list and offers a way back");
+  check(await page.isVisible(".new-divider"), "a New messages divider marks where unread messages start");
+  const mention = await page.textContent(`#messages li[data-seq="${ask}"]`);
+  check(mention.includes("@ mentions you") && (await page.getAttribute(`#messages li[data-seq="${ask}"]`, "class")).includes("mentions-me"), "a message that @mentions the person is marked in words");
   await page.screenshot({ path: join(outDir, "phone-topic.png") });
+  // Reply to that message from the phone.
+  await page.click(`#messages li[data-seq="${ask}"] .reply-button`);
+  check((await page.textContent("#replying-text")).startsWith("Replying to @bob:"), "Reply shows which message the post answers");
+  await page.fill("#post-body", "Checked, they look good.");
+  await page.click("#post-form button[type=submit]");
+  await page.waitForFunction(() => [...document.querySelectorAll("#messages .reply-quote")].some((e) => e.textContent?.includes("@bob")));
+  const answered = (await call(alice, "bbs_read", { topic: "plans", tail: true, limit: 1 })).messages.at(-1);
+  check(answered.reply_to === ask && answered.kind === "human" && (await page.isHidden("#replying")), "the post is stored as a reply to that message and shows its quote");
+  await page.screenshot({ path: join(outDir, "phone-reply.png") });
   await page.click('.topic-main a[href="#topics"]');
   await page.waitForSelector(".topic-list a");
   check(!(await page.isVisible(".topic-main")), "on a phone the topic list stands alone");
@@ -688,9 +703,10 @@ try {
 
   check(oauthErrors.every((e) => /Failed to load resource/.test(e)) , `consent: no console errors besides refused calls (${oauthErrors.join(" | ")})`);
 
-  // Refreshes (and the person's own post, which is never unread) moved the mark no further.
+  // Refreshes (and the person's own post, which is never unread) moved the mark no further: one mark for
+  // the first visit and one for the phone step's visit, which found two new messages.
   const marksAfter = await call(human, "bbs_audit", { action: "topic_mark_read", limit: 10 }, asCli);
-  check(marksAfter.events.length === 1, `no further read-mark calls (${marksAfter.events.length})`);
+  check(marksAfter.events.length === 2, `no further read-mark calls (${marksAfter.events.length})`);
   check(dialogs.length === 0, `no dialog opened (${dialogs.length})`);
   check(consoleErrors.length === 0, `no console errors (${consoleErrors.join(" | ")})`);
 

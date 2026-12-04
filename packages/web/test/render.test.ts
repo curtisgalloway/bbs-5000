@@ -22,6 +22,8 @@ import {
   span,
   userCards,
   messageItem,
+  messageList,
+  mentions,
   sessionBadge,
   statusBadge,
   taskBoard,
@@ -444,6 +446,64 @@ describe("Home: what needs you", () => {
     const a = [...home.all()].find((e) => e.tagName === "A");
     expect(a?.attributes.get("href")).toBe(`#topic/${encodeURIComponent('x"><script>')}`);
     expect([...home.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
+  });
+});
+
+describe("chat-style topic list and messages", () => {
+  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
+  const msg = (seq: number, author: string, body: string, reply_to: number | null = null) => ({
+    author, kind: "agent", via: "api", topic: "t", seq, created_at: T(0), reply_to, is_system: false, body,
+  });
+
+  it("groups unread topics first, bold with a dot and the count in words, and marks the open one", () => {
+    const list = tree(topicList(doc, [topic("a", 0), topic("b", 3), topic("c", null)], "a"));
+    const summaries = [...list.all()].filter((e) => e.tagName === "SUMMARY").map((e) => e.text);
+    expect(summaries).toEqual(["Unread", "Other topics"]);
+    const rows = [...list.all()].filter((e) => e.tagName === "A");
+    expect(rows.map((a) => a.attributes.get("href"))).toEqual(["#topic/b", "#topic/a", "#topic/c"]);
+    expect(rows[0]?.text).toContain("3 unread");
+    expect(rows[1]?.attributes.get("aria-current")).toBe("page");
+    expect(tree(topicList(doc, [topic("a", 0)], undefined)).text).toBe("Topics#a");
+    expect(tree(topicList(doc, [], undefined)).text).toBe("No topics match.");
+  });
+
+  it("finds an @mention of the reader only as a whole handle", () => {
+    expect(mentions("hi @pat, look", "pat")).toBe(true);
+    expect(mentions("@Pat", "pat")).toBe(true);
+    expect(mentions("hi @patrick", "pat")).toBe(false);
+    expect(mentions("mail pat@example.com", "pat")).toBe(false);
+    expect(mentions("hi @pat-2", "pat")).toBe(false);
+    expect(mentions("anything", undefined)).toBe(false);
+  });
+
+  it("quotes the message a reply answers, marks a mention in words, and offers Reply", () => {
+    const list = tree(messageList(doc, [msg(1, "alice", "first idea"), msg(2, "bob", "agree @pat", 1)], { me: "pat", canReply: true }));
+    const items = [...list.all()].filter((e) => e.tagName === "LI");
+    expect(items[1]?.attributes.get("class")).toContain("mentions-me");
+    expect(items[1]?.text).toContain("@alice first idea");
+    expect(items[1]?.text).toContain("@ mentions you");
+    expect(items[0]?.attributes.get("class")).not.toContain("mentions-me");
+    const replies = [...list.all()].filter((e) => e.tagName === "BUTTON").map((e) => e.attributes.get("data-reply-seq"));
+    expect(replies).toEqual(["1", "2"]);
+  });
+
+  it("says reply to #N when the answered message is not loaded, and offers no Reply where posting is closed", () => {
+    const list = tree(messageList(doc, [msg(5, "bob", "late", 2)], { me: "pat" }));
+    expect(list.text).toContain("reply to #2");
+    expect([...list.all()].some((e) => e.tagName === "BUTTON")).toBe(false);
+  });
+
+  it("puts the New messages divider before the first unread message, once", () => {
+    const list = tree(messageList(doc, [msg(1, "a", "x"), msg(2, "a", "y"), msg(3, "a", "z")], { firstUnread: 2 }));
+    const kids = list.children.filter((c): c is FakeElement => c instanceof FakeElement);
+    expect(kids.map((k) => k.attributes.get("class")?.split(" ")[0])).toEqual(["message", "new-divider", "message", "message"]);
+    expect(kids[1]?.text).toBe("New messages");
+  });
+
+  it("renders a hostile quoted body and author as text only", () => {
+    const list = tree(messageList(doc, [msg(1, HOSTILE, HOSTILE), msg(2, "bob", "re", 1)], { me: "pat", canReply: true }));
+    expect([...list.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
+    for (const e of list.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
   });
 });
 

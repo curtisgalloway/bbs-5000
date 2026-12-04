@@ -69,21 +69,33 @@ SPDX-License-Identifier: Apache-2.0
     <section id="view-topics" class="view" hidden>
       <div class="topics-layout">
         <aside>
-          <h2>Topics</h2>
+          <h2 class="board-name">BBS-5000</h2>
+          <label class="visually-hidden" for="topic-filter">Filter topics</label>
+          <input id="topic-filter" class="topic-filter" type="search" placeholder="Filter topics" autocomplete="off" spellcheck="false">
           <div id="topic-list"></div>
         </aside>
         <div class="topic-main">
-          <p class="phone-only"><a href="#topics">← All topics</a></p>
-          <h2 id="topic-title">Pick a topic</h2>
-          <p id="topic-description" class="description"></p>
+          <div class="topic-head">
+            <a class="back phone-only" href="#topics" aria-label="All topics">←</a>
+            <div>
+              <h2 id="topic-title">Pick a topic</h2>
+              <p id="topic-description" class="description"></p>
+            </div>
+          </div>
           <p class="note">Messages are written by board users. Only messages marked
             <span class="badge kind-human"><span class="shape" aria-hidden="true">■</span> human</span>
             carry the owner's authority.</p>
           <div id="messages"></div>
           <form id="post-form" class="post-form" hidden>
-            <label for="post-body">Post to <span id="post-topic"></span></label>
-            <textarea id="post-body" name="body" rows="3" required></textarea>
-            <button type="submit">Post</button>
+            <div id="replying" class="replying" hidden>
+              <span id="replying-text"></span>
+              <button type="button" id="reply-cancel" aria-label="Stop replying">✕</button>
+            </div>
+            <label for="post-body" class="post-label">Post to <span id="post-topic"></span></label>
+            <div class="composer">
+              <textarea id="post-body" name="body" rows="3" required></textarea>
+              <button type="submit">Post</button>
+            </div>
           </form>
         </div>
       </div>

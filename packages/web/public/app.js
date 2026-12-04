@@ -53,6 +53,12 @@ let me = null;
 /** @type {string | undefined} */
 let currentTopic;
 let posting = false;
+/** Where the "New messages" divider goes in the open topic: set once on entering it. @type {{ topic: string, seq: number | undefined } | null} */
+let divider = null;
+/** The message the post box answers, if any. @type {{ topic: string, seq: number } | null} */
+let replyingTo = null;
+/** The last topic list read, so typing in the filter redraws without a new read. @type {import("./render.js").Topic[]} */
+let lastTopics = [];
 /** Per topic, the newest seq this page has marked read (review M1). @type {Map<string, number>} */
 const marked = new Map();
 /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -216,6 +222,10 @@ async function route() {
     if (a.getAttribute("data-view") === (view === "task" ? "tasks" : view)) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
+  if (topic !== currentTopic) {
+    divider = null;
+    setReplying(null);
+  }
   currentTopic = topic;
   // Set here as well as in showTopics: a refresh can be skipped (post in flight, hidden tab).
   el("view-topics").classList.toggle("has-topic", topic !== undefined);
@@ -284,7 +294,8 @@ async function showTopics() {
   // On a phone the open topic takes the whole screen and the list hides (style.css).
   el("view-topics").classList.toggle("has-topic", currentTopic !== undefined);
   const { topics } = await call("bbs_topics", {});
-  replace(el("topic-list"), topicList(document, topics, currentTopic));
+  lastTopics = topics;
+  drawTopicList();
   const form = /** @type {HTMLFormElement} */ (el("post-form"));
   if (!currentTopic) {
     el("topic-title").textContent = "Pick a topic";
@@ -297,9 +308,21 @@ async function showTopics() {
   el("topic-title").textContent = `#${currentTopic}`;
   el("topic-description").textContent = topic?.description ?? "";
   const box = el("messages");
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  // On a wide screen the messages scroll in their box; on a phone the page scrolls.
+  const atBottom = matchMedia("(max-width: 800px)").matches
+    ? window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120
+    : box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const first = divider === null || divider.topic !== currentTopic;
   const read = await call("bbs_read", { topic: currentTopic, tail: true, limit: 100 });
-  replace(box, messageList(document, read.messages));
+  if (first) {
+    // The divider marks the first unread message as the topic was entered, and stays put
+    // after the read mark moves. Unread counts others' messages only, so count back over theirs.
+    const others = read.messages.filter((/** @type {{ author: string }} */ m) => m.author !== me?.handle);
+    const n = topic?.unread ?? 0;
+    divider = { topic: currentTopic, seq: n > 0 ? others.at(-Math.min(n, others.length))?.seq : undefined };
+  }
+  const canPost = currentTopic !== "admin-log" && read.state === "active";
+  replace(box, messageList(document, read.messages, { me: me?.handle, firstUnread: divider?.seq, canReply: canPost }));
   // Move the read mark when the newest shown message advances and the topic
   // has unread messages (review M1); not on every refresh.
   const newest = read.messages.at(-1)?.seq;
@@ -307,11 +330,44 @@ async function showTopics() {
     await call("bbs_topic_mark_read", { topic: currentTopic, through_seq: newest });
     marked.set(currentTopic, newest);
     topic.unread = 0;
-    replace(el("topic-list"), topicList(document, topics, currentTopic));
+    drawTopicList();
   }
-  if (atBottom) box.scrollTop = box.scrollHeight;
+  if (atBottom || first) scrollToNewest();
   el("post-topic").textContent = `#${currentTopic}`;
-  form.hidden = currentTopic === "admin-log" || read.state !== "active";
+  /** @type {HTMLTextAreaElement} */ (el("post-body")).placeholder = `Message #${currentTopic}`;
+  form.hidden = !canPost;
+}
+
+/** Draw the topic list from the last read, filtered by the filter box, keeping closed groups closed. */
+function drawTopicList() {
+  const q = /** @type {HTMLInputElement} */ (el("topic-filter")).value.trim().toLowerCase();
+  const list = el("topic-list");
+  const closed = [...list.querySelectorAll("details[data-group]:not([open])")].map((d) => d.getAttribute("data-group"));
+  const shown = q ? lastTopics.filter((t) => t.name.toLowerCase().includes(q)) : lastTopics;
+  replace(list, topicList(document, shown, currentTopic));
+  for (const d of list.querySelectorAll("details[data-group]")) {
+    if (closed.includes(d.getAttribute("data-group"))) d.removeAttribute("open");
+  }
+}
+
+/** Show the newest message: the box scrolls on a wide screen, the page on a phone. */
+function scrollToNewest() {
+  const box = el("messages");
+  box.scrollTop = box.scrollHeight;
+  window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+/**
+ * Set or clear the message the post box answers, and show it above the box.
+ * @param {{ topic: string, seq: number, author: string, body: string } | null} target
+ */
+function setReplying(target) {
+  replyingTo = target ? { topic: target.topic, seq: target.seq } : null;
+  el("replying").hidden = target === null;
+  const body = target ? target.body.replace(/\s+/g, " ").trim() : "";
+  el("replying-text").textContent = target
+    ? `Replying to @${target.author}: ${body.length > 60 ? `${body.slice(0, 59)}…` : body}`
+    : "";
 }
 
 async function showTasks() {
@@ -619,12 +675,15 @@ function wire() {
     posting = true;
     const button = /** @type {HTMLButtonElement} */ (el("post-form").querySelector("button[type=submit]"));
     button.disabled = true;
-    call("bbs_post", { topic: currentTopic, body })
+    /** @type {Record<string, unknown>} */
+    const args = { topic: currentTopic, body };
+    if (replyingTo && replyingTo.topic === currentTopic) args.reply_to = replyingTo.seq;
+    call("bbs_post", args)
       .then(() => {
         area.value = "";
         posting = false;
-        el("messages").scrollTop = el("messages").scrollHeight;
-        return refresh();
+        setReplying(null);
+        return refresh().then(scrollToNewest);
       })
       .catch((err) => {
         if (err instanceof SignedOut) signOut("Signed out: the board no longer accepts this session.");
@@ -635,6 +694,20 @@ function wire() {
         button.disabled = false;
       });
   });
+  el("messages").addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest("[data-reply-seq]") : null;
+    if (!target || !currentTopic) return;
+    const item = target.closest("li.message");
+    setReplying({
+      topic: currentTopic,
+      seq: Number(target.getAttribute("data-reply-seq")),
+      author: item?.querySelector(".author")?.textContent ?? "",
+      body: item?.querySelector(".body")?.textContent ?? "",
+    });
+    /** @type {HTMLTextAreaElement} */ (el("post-body")).focus();
+  });
+  el("reply-cancel").addEventListener("click", () => setReplying(null));
+  el("topic-filter").addEventListener("input", () => drawTopicList());
   el("task").addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target.closest("[data-task-action]") : null;
     if (!target) return;

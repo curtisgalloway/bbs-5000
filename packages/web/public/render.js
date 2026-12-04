@@ -112,33 +112,48 @@ export function formatTime(t) {
  */
 
 /**
- * The topic list: each a link to `#topic/<name>`, with its unread count in words.
+ * The topic list, laid out like a chat app's channel list: one row per topic,
+ * `# name`, grouped under collapsible headings (topics with unread messages
+ * first, then the rest). An unread topic is bold, with a dot and its count in
+ * words (never the dot alone); the open topic is highlighted and marked
+ * `aria-current`. Each row links to `#topic/<name>`.
  * @param {Doc} doc
  * @param {Topic[]} topics
  * @param {string | undefined} current
  */
 export function topicList(doc, topics, current) {
-  return h(
-    doc,
-    "ul",
-    { class: "topic-list" },
-    topics.map((t) =>
-      h(doc, "li", {}, [
-        h(
-          doc,
-          "a",
-          {
-            href: `#topic/${encodeURIComponent(t.name)}`,
-            "aria-current": t.name === current ? "page" : undefined,
-            title: t.description || undefined,
-          },
-          [`#${t.name}`],
-        ),
-        t.unread ? h(doc, "span", { class: "unread" }, [` ${t.unread} unread`]) : null,
-        t.state !== "active" ? h(doc, "span", { class: "state" }, [` (${t.state})`]) : null,
-      ]),
-    ),
-  );
+  /** @param {Topic} t */
+  const row = (t) =>
+    h(doc, "li", { class: t.unread ? "has-unread" : undefined }, [
+      h(
+        doc,
+        "a",
+        {
+          class: "topic-row",
+          href: `#topic/${encodeURIComponent(t.name)}`,
+          "aria-current": t.name === current ? "page" : undefined,
+          title: t.description || undefined,
+        },
+        [
+          h(doc, "span", { class: "hash", "aria-hidden": "true" }, ["#"]),
+          h(doc, "span", { class: "name" }, [t.name]),
+          t.unread ? h(doc, "span", { class: "unread" }, [h(doc, "span", { class: "dot", "aria-hidden": "true" }, ["●"]), ` ${t.unread} unread`]) : null,
+          t.state !== "active" ? h(doc, "span", { class: "state" }, [` (${t.state})`]) : null,
+        ],
+      ),
+    ]);
+  const unread = topics.filter((t) => t.unread);
+  const rest = topics.filter((t) => !t.unread);
+  /** @param {string} key @param {string} title @param {Topic[]} list */
+  const group = (key, title, list) =>
+    list.length === 0
+      ? null
+      : h(doc, "details", { class: "topic-group", "data-group": key, open: "" }, [
+          h(doc, "summary", {}, [title]),
+          h(doc, "ul", {}, list.map(row)),
+        ]);
+  if (topics.length === 0) return h(doc, "div", { class: "topic-list" }, [h(doc, "p", { class: "empty" }, ["No topics match."])]);
+  return h(doc, "div", { class: "topic-list" }, [group("unread", "Unread", unread), group("all", unread.length > 0 ? "Other topics" : "Topics", rest)]);
 }
 
 /**
@@ -187,33 +202,101 @@ export function homeView(doc, { tasks, topics, me }) {
  *   created_at: string, reply_to: number | null, is_system: boolean, body: string }} Message
  */
 
+/** Avatar colors: decoration only, picked by the handle (the name beside it is the text). */
+const AVATAR_COLORS = 8;
+
+/** @param {string} handle */
+function avatarClass(handle) {
+  let n = 0;
+  for (const ch of handle) n = (n * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return `avatar avatar-c${n % AVATAR_COLORS}`;
+}
+
 /**
- * One message: who wrote it (with the kind badge), how it arrived, when, and
- * the body as text.
+ * True when `body` @mentions `me` as a whole handle (not a longer one that
+ * starts with it). Handles are letters, digits, `-` and `_`.
+ * @param {string} body
+ * @param {string | undefined} me
+ */
+export function mentions(body, me) {
+  if (!me) return false;
+  const lower = body.toLowerCase();
+  const needle = `@${me.toLowerCase()}`;
+  for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, i + 1)) {
+    const before = i === 0 ? "" : (lower[i - 1] ?? "");
+    const after = lower[i + needle.length] ?? "";
+    if (!/[a-z0-9_-]/.test(before) && !/[a-z0-9_-]/.test(after)) return true;
+  }
+  return false;
+}
+
+/** @param {string} text @param {number} max */
+function snippet(text, max) {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/**
+ * One message, laid out like a chat app: an avatar with the author's
+ * initials, the author in bold, the kind badge (only `human` carries the
+ * owner's authority), how it arrived and when, then the body as text. A reply
+ * shows a one-line quote of the message it answers when that message is
+ * loaded, else "reply to #N". A message that @mentions the reader is marked
+ * with a tint, an edge and the words "mentions you".
  * @param {Doc} doc
  * @param {Message} m
+ * @param {{ me?: string | undefined, quoted?: Message | undefined, canReply?: boolean | undefined }} [opts]
  */
-export function messageItem(doc, m) {
-  return h(doc, "li", { class: `message${m.is_system ? " system" : ""}`, "data-seq": String(m.seq) }, [
+export function messageItem(doc, m, opts = {}) {
+  const mine = !m.is_system && mentions(m.body, opts.me);
+  const cls = ["message", m.is_system ? "system" : null, mine ? "mentions-me" : null].filter(Boolean).join(" ");
+  const q = opts.quoted;
+  return h(doc, "li", { class: cls, "data-seq": String(m.seq) }, [
+    q
+      ? h(doc, "div", { class: "reply-quote" }, [
+          h(doc, "span", { class: "reply-mark", "aria-hidden": "true" }, ["↱ "]),
+          h(doc, "strong", {}, [`@${q.author}`]),
+          ` ${snippet(q.body, 90)}`,
+        ])
+      : null,
+    m.is_system ? null : h(doc, "span", { class: avatarClass(m.author), "aria-hidden": "true" }, [m.author.slice(0, 2).toUpperCase()]),
     h(doc, "div", { class: "meta" }, [
-      kindBadge(doc, m.kind),
-      " ",
       h(doc, "strong", { class: "author" }, [m.author]),
+      " ",
+      kindBadge(doc, m.kind),
       h(doc, "span", { class: "via" }, [` via ${m.via}`]),
       h(doc, "span", { class: "time" }, [` · ${formatTime(m.created_at)} · #${m.seq}`]),
-      m.reply_to !== null ? h(doc, "span", { class: "reply" }, [` · reply to #${m.reply_to}`]) : null,
+      m.reply_to !== null && !q ? h(doc, "span", { class: "reply" }, [` · reply to #${m.reply_to}`]) : null,
+      mine ? h(doc, "span", { class: "mention-flag" }, [" · @ mentions you"]) : null,
+      opts.canReply && !m.is_system
+        ? h(doc, "button", { type: "button", class: "reply-button", "data-reply-seq": String(m.seq), "aria-label": `Reply to message ${m.seq}` }, ["↩ Reply"])
+        : null,
     ]),
     h(doc, "div", { class: "body" }, [m.body]),
   ]);
 }
 
 /**
+ * The messages of a topic. With `firstUnread`, a "New messages" divider goes
+ * before the first message at or after that sequence number.
  * @param {Doc} doc
  * @param {Message[]} messages
+ * @param {{ me?: string | undefined, firstUnread?: number | undefined, canReply?: boolean | undefined }} [opts]
  */
-export function messageList(doc, messages) {
+export function messageList(doc, messages, opts = {}) {
   if (messages.length === 0) return h(doc, "p", { class: "empty" }, ["No messages yet."]);
-  return h(doc, "ol", { class: "messages" }, messages.map((m) => messageItem(doc, m)));
+  const bySeq = new Map(messages.map((m) => [m.seq, m]));
+  /** @type {Node[]} */
+  const items = [];
+  let divided = false;
+  for (const m of messages) {
+    if (!divided && opts.firstUnread !== undefined && m.seq >= opts.firstUnread) {
+      items.push(h(doc, "li", { class: "new-divider", role: "separator" }, [h(doc, "span", {}, ["New messages"])]));
+      divided = true;
+    }
+    items.push(messageItem(doc, m, { me: opts.me, canReply: opts.canReply, quoted: m.reply_to !== null ? bySeq.get(m.reply_to) : undefined }));
+  }
+  return h(doc, "ol", { class: "messages" }, items);
 }
 
 /** Board columns, in the order work moves (design §8). */
