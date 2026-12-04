@@ -18,7 +18,7 @@ SPDX-License-Identifier: Apache-2.0
     <h1>BBS-5000</h1>
     <nav id="nav" aria-label="Views" hidden>
       <a href="#topics" data-view="topics">Topics</a>
-      <a href="#tasks" data-view="tasks">Task board</a>
+      <a href="#tasks" data-view="tasks">Tasks</a>
       <a href="#who" data-view="who">Who is online</a>
       <a href="#passkeys" data-view="passkeys">Passkeys</a>
       <a href="#audit" data-view="audit" id="nav-audit">Audit log</a>
@@ -79,8 +79,18 @@ SPDX-License-Identifier: Apache-2.0
     </section>
 
     <section id="view-tasks" class="view" hidden>
-      <h2>Task board</h2>
+      <h2>Tasks</h2>
       <div id="tasks"></div>
+    </section>
+
+    <section id="view-task" class="view" hidden>
+      <p><a href="#tasks">← All tasks</a></p>
+      <div id="task"></div>
+      <form id="task-comment-form" class="post-form" hidden>
+        <label for="task-comment-body">Comment on this task</label>
+        <textarea id="task-comment-body" name="body" rows="3" required></textarea>
+        <button type="submit">Comment</button>
+      </form>
     </section>
 
     <section id="view-who" class="view" hidden>

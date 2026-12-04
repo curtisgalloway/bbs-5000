@@ -33,6 +33,8 @@ import {
   needsYou,
   passkeyList,
   taskBoard,
+  taskDetail,
+  taskList,
   topicList,
   userCards,
   whoTable,
@@ -191,6 +193,11 @@ function parseHash() {
       return { view: "topics", topic: undefined };
     }
   }
+  if (hash.startsWith("task/")) {
+    const id = /^[1-9][0-9]*$/.test(hash.slice(5)) ? Number(hash.slice(5)) : NaN;
+    if (Number.isInteger(id) && id > 0) return { view: "task", topic: undefined, task: id };
+    return { view: "tasks", topic: undefined };
+  }
   if (hash === "tasks" || hash === "who" || hash === "audit" || hash === "passkeys") return { view: hash, topic: undefined };
   if (hash === "admin" && me?.admin) return { view: "admin", topic: undefined };
   return { view: "topics", topic: currentTopic };
@@ -203,10 +210,15 @@ async function route() {
     /** @type {HTMLElement} */ (v).hidden = v.id !== `view-${view}`;
   }
   for (const a of document.querySelectorAll("#nav a")) {
-    if (a.getAttribute("data-view") === view) a.setAttribute("aria-current", "page");
+    if (a.getAttribute("data-view") === (view === "task" ? "tasks" : view)) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   currentTopic = topic;
+  // A task page from before is not shown for the next one, even for a moment, and a
+  // draft comment does not carry over to another task (review).
+  el("task").replaceChildren();
+  /** @type {HTMLFormElement} */ (el("task-comment-form")).hidden = true;
+  /** @type {HTMLTextAreaElement} */ (el("task-comment-body")).value = "";
   // The Passkeys tab reads once per visit (and after each change), not every few seconds.
   if (view === "passkeys") passkeyData = null;
   await refresh();
@@ -228,6 +240,7 @@ async function refresh() {
     const { view } = parseHash();
     if (view === "topics") await showTopics();
     else if (view === "tasks") await showTasks();
+    else if (view === "task") await showTask();
     else if (view === "who") await showWho();
     else if (view === "passkeys" && !passkeyData) await showPasskeys();
     else if (view === "audit" && el("audit").childElementCount === 0) await showAudit();
@@ -289,7 +302,59 @@ async function showTopics() {
 
 async function showTasks() {
   const { tasks } = await call("bbs_task_list", { limit: 500 });
-  replace(el("tasks"), taskBoard(document, tasks));
+  // Both are drawn; the style sheet shows the board on a wide screen and the list on a narrow one.
+  // The refresh keeps the finished group open if the person opened it.
+  const wasOpen = el("tasks").querySelector("details.task-finished")?.hasAttribute("open") ?? false;
+  el("tasks").replaceChildren(taskBoard(document, tasks), taskList(document, tasks));
+  if (wasOpen) el("tasks").querySelector("details.task-finished")?.setAttribute("open", "");
+}
+
+/** The open task's page: the task with its comment log (`bbs_task_list` with `task`). */
+async function showTask() {
+  const { task } = /** @type {{ task?: number }} */ (parseHash());
+  if (task === undefined) return;
+  const { tasks } = await call("bbs_task_list", { task });
+  // The person may have moved on while the read was in flight: draw only the task still asked for.
+  if (/** @type {{ task?: number }} */ (parseHash()).task !== task) return;
+  const t = tasks[0];
+  const form = /** @type {HTMLFormElement} */ (el("task-comment-form"));
+  if (!t) {
+    el("task").replaceChildren(Object.assign(document.createElement("p"), { className: "empty", textContent: `No task #${task}.` }));
+    form.hidden = true;
+    return;
+  }
+  replace(el("task"), taskDetail(document, t));
+  form.hidden = false;
+}
+
+/** A task action or comment in flight, so a second tap does nothing. */
+let taskBusy = false;
+
+/**
+ * Run one task action (a state change or a comment), then redraw the task.
+ * The board judges whether this person may do it; a refusal shows as an error.
+ * @param {string} tool
+ * @param {Record<string, unknown>} args
+ * @param {string} failed
+ */
+async function taskAction(tool, args, failed) {
+  if (taskBusy) return false;
+  taskBusy = true;
+  const buttons = /** @type {HTMLButtonElement[]} */ ([...el("view-task").querySelectorAll("button")]);
+  for (const b of buttons) b.disabled = true;
+  try {
+    await call(tool, args);
+    showError("");
+    await refresh();
+    return true;
+  } catch (err) {
+    if (err instanceof SignedOut) signOut("Signed out: the board no longer accepts this session.");
+    else showError(`${failed}: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  } finally {
+    taskBusy = false;
+    for (const b of buttons) b.disabled = false;
+  }
 }
 
 async function showWho() {
@@ -555,6 +620,24 @@ function wire() {
         posting = false;
         button.disabled = false;
       });
+  });
+  el("task").addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target.closest("[data-task-action]") : null;
+    if (!target) return;
+    const state = target.getAttribute("data-task-action") ?? "";
+    const task = Number(target.getAttribute("data-task"));
+    void taskAction("bbs_task_update", { task, state }, "Not changed");
+  });
+  el("task-comment-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    // The task on screen, not the address: the two differ only while a new task loads.
+    const task = Number(el("task").querySelector("article[data-task]")?.getAttribute("data-task") ?? NaN);
+    const area = /** @type {HTMLTextAreaElement} */ (el("task-comment-body"));
+    const body = area.value.trim();
+    if (!Number.isInteger(task) || !body) return;
+    void taskAction("bbs_task_comment", { task, body }, "Not commented").then((ok) => {
+      if (ok) area.value = "";
+    });
   });
   el("audit-form").addEventListener("submit", (ev) => {
     ev.preventDefault();

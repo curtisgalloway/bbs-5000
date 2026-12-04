@@ -212,6 +212,37 @@ try {
   check(headings.length === 7 && headings.some((t) => t.includes("In progress (1)")) && headings.some((t) => t.includes("Blocked (1)")), "task board columns by state");
   check((await page.textContent(".column-blocked")).includes(`blocked by #${t1} (in progress)`), "blocked task names its blocker");
   await page.screenshot({ path: join(outDir, "M5-web-tasks.png"), fullPage: true });
+  check(!(await page.isVisible(".task-list")), "a wide screen shows the board, not the task list");
+
+  // Phone-ready web view: on a phone-sized screen the tasks are one list grouped by state, and a
+  // task's page shows its comment log and lets a person comment and close a review.
+  const t4 = (await call(alice, "bbs_task_create", { topic: "plans", title: "Publish the release notes", description: "Post them on the site." })).task.id;
+  await call(alice, "bbs_task_claim", { task: t4 });
+  await call(alice, "bbs_task_update", { task: t4, state: "in_progress" });
+  await call(alice, "bbs_task_update", { task: t4, state: "in_review", comment: "Ready: notes are on the staging site." });
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Already on #tasks: reload so the page reads the new task now, not at the next refresh.
+  await page.reload();
+  await page.waitForSelector(`.task-list a[href="#task/${t4}"]`);
+  check(!(await page.isVisible(".task-board")), "a phone-sized screen hides the seven-column board");
+  const groups = await page.$$eval(".task-list > section h3", (els) => els.map((e) => e.textContent));
+  check(groups[0]?.includes("In review (1)") && groups[1]?.includes("Blocked (1)"), "the task list puts in review, then blocked, first");
+  await page.screenshot({ path: join(outDir, "phone-tasks.png"), fullPage: true });
+  await page.click(`.task-list a[href="#task/${t4}"]`);
+  await page.waitForSelector(".task-detail .task-review");
+  const detail = await page.textContent(".task-detail");
+  check(detail.includes("Post them on the site.") && detail.includes("Ready: notes are on the staging site.") && detail.includes("in progress → in review"), "the task page shows the description and the comment log with state changes");
+  await page.fill("#task-comment-body", "Looks good from my phone.");
+  await page.click("#task-comment-form button[type=submit]");
+  await page.waitForFunction(() => document.querySelector(".task-detail")?.textContent?.includes("Looks good from my phone."));
+  check(await page.inputValue("#task-comment-body") === "", "a comment from the task page is posted and the box clears");
+  await page.screenshot({ path: join(outDir, "phone-task.png"), fullPage: true });
+  await page.click('[data-task-action="done"]');
+  await page.waitForFunction(() => document.querySelector(".task-detail")?.textContent?.includes("● Done"));
+  check(!(await page.isVisible(".task-review")), "approving from the task page closes the review");
+  const closed = (await call(alice, "bbs_task_list", { task: t4 })).tasks[0];
+  check(closed.state === "done" && closed.comments.some((c) => c.kind === "human" && c.body === "Looks good from my phone."), "the board recorded the person's comment and the close");
+  await page.setViewportSize({ width: 1280, height: 860 });
 
   // Who is online.
   await page.goto(server.url + "/#who");

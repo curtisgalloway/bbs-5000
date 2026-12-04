@@ -24,6 +24,8 @@ import {
   sessionBadge,
   statusBadge,
   taskBoard,
+  taskDetail,
+  taskList,
   TASK_COLUMNS,
   topicList,
   whoTable,
@@ -315,6 +317,91 @@ describe("status is text and shape, never color alone", () => {
       ]),
     );
     expect(board.text).toContain("blocked by #1 (in progress)");
+  });
+});
+
+describe("task list and task page (phone-ready web view)", () => {
+  const task = (id: number, state: string, title = `t${id}`) => ({
+    id, topic: "work", title, state, stale: false, assignee: "a1", blocked_by: [] as { id: number; state: string }[],
+  });
+
+  it("groups tasks by state, in-review and blocked first, finished ones folded away, empty states left out", () => {
+    const list = tree(
+      taskList(doc, [task(1, "open"), task(2, "in_review"), task(3, "done"), task(4, "blocked"), task(5, "cancelled")]),
+    );
+    const top = list.children.filter((c): c is FakeElement => c instanceof FakeElement);
+    const sections = top.filter((e) => e.tagName === "SECTION").map((e) => e.attributes.get("aria-label"));
+    expect(sections).toEqual(["in review", "blocked", "open"]);
+    const details = top.find((e) => e.tagName === "DETAILS");
+    expect(details?.attributes.has("open")).toBe(false);
+    expect(details?.text).toContain("Finished (2)");
+    expect(details?.text).toContain("#3 t3");
+    expect(details?.text).toContain("#5 t5");
+  });
+
+  it("links every task to its own page, in the list and on the board", () => {
+    for (const n of [taskList(doc, [task(9, "open")]), taskBoard(doc, [task(9, "open")])]) {
+      const a = [...tree(n).all()].find((e) => e.tagName === "A");
+      expect(a?.attributes.get("href")).toBe("#task/9");
+    }
+  });
+
+  it("says so when there are no tasks", () => {
+    expect(tree(taskList(doc, [])).text).toBe("No tasks yet.");
+  });
+
+  it("a task page shows its facts, blockers, the comment log with state changes, and review buttons in review", () => {
+    const page = tree(
+      taskDetail(doc, {
+        ...task(7, "in_review", "Ship it"),
+        blocked_by: [{ id: 3, state: "done" }],
+        description: "Do the thing",
+        created_by: "coord",
+        created_at: T(0),
+        updated_at: T(0),
+        blocks: [8],
+        review: { closers: ["coordinator", "human"], prompt: "Check it" },
+        comments: [
+          { id: 1, author: "a1", kind: "agent", state_change: "in_progress>in_review", created_at: T(0), body: "PR is up" },
+          { id: 2, author: "pat", kind: "human", state_change: null, created_at: T(0), body: "Looking" },
+        ],
+      }),
+    );
+    expect(page.text).toContain("#7 Ship it");
+    expect(page.text).toContain("◕ In review");
+    expect(page.text).toContain("Do the thing");
+    expect(page.text).toContain("Who may close it: the coordinator, a person.");
+    expect(page.text).toContain("in progress → in review");
+    expect(page.text).toContain("Comments (2)");
+    const hrefs = [...page.all()].filter((e) => e.tagName === "A").map((e) => e.attributes.get("href"));
+    expect(hrefs).toEqual(["#topic/work", "#task/3", "#task/8"]);
+    const buttons = [...page.all()].filter((e) => e.tagName === "BUTTON").map((e) => e.attributes.get("data-task-action"));
+    expect(buttons).toEqual(["done", "in_progress"]);
+  });
+
+  it("offers no review buttons on a task that is not in review", () => {
+    const page = tree(
+      taskDetail(doc, { ...task(7, "in_progress"), description: null, created_by: "c", created_at: T(0), updated_at: T(0), comments: [] }),
+    );
+    expect([...page.all()].some((e) => e.tagName === "BUTTON")).toBe(false);
+    expect(page.text).toContain("No comments yet.");
+  });
+
+  it("renders a hostile title, description, comment and author as text only", () => {
+    const page = tree(
+      taskDetail(doc, {
+        ...task(7, "open", HOSTILE),
+        description: HOSTILE,
+        created_by: HOSTILE,
+        created_at: T(0),
+        updated_at: T(0),
+        comments: [{ id: 1, author: HOSTILE, kind: "agent", state_change: null, created_at: T(0), body: HOSTILE }],
+      }),
+    );
+    const tags = [...page.all()].map((e) => e.tagName);
+    expect(tags).not.toContain("IMG");
+    expect(tags).not.toContain("SCRIPT");
+    for (const e of page.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
   });
 });
 
