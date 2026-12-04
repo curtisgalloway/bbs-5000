@@ -198,7 +198,7 @@ const COLUMN_LABEL = /** @type {Record<string, string>} */ ({
  */
 function taskCard(doc, t) {
   return h(doc, "li", { class: `task${t.stale ? " stale" : ""}`, "data-task": String(t.id) }, [
-    h(doc, "div", { class: "title" }, [`#${t.id} `, t.title]),
+    h(doc, "div", { class: "title" }, [taskLink(doc, t)]),
     h(doc, "div", { class: "meta" }, [
       `#${t.topic}`,
       ` · ${t.assignee ? `assignee ${t.assignee}` : "unassigned"}`,
@@ -229,6 +229,143 @@ export function taskBoard(doc, tasks) {
       ]);
     }),
   );
+}
+
+/**
+ * A link to a task's own page (`#task/<id>`), its text the id and title.
+ * @param {Doc} doc
+ * @param {{ id: number, title: string }} t
+ */
+function taskLink(doc, t) {
+  return h(doc, "a", { href: `#task/${t.id}` }, [`#${t.id} `, t.title]);
+}
+
+/** States still being worked on, in the order a person is likely to act on them. */
+export const TASK_LIST_ORDER = ["in_review", "blocked", "in_progress", "assigned", "open"];
+/** Finished states, folded away under the list. */
+const TASK_FINISHED = ["done", "cancelled"];
+
+/**
+ * The task list for a narrow screen: one section per state, the states that
+ * may need a person first (in review, then blocked), finished ones folded
+ * into a closed `details`. Empty states are left out. Each task links to its
+ * page. Within a state the board's order (most recently changed first) holds.
+ * @param {Doc} doc
+ * @param {Task[]} tasks
+ */
+export function taskList(doc, tasks) {
+  if (tasks.length === 0) return h(doc, "p", { class: "empty" }, ["No tasks yet."]);
+  /** @param {string} state */
+  const group = (state) => {
+    const inState = tasks.filter((t) => t.state === state);
+    if (inState.length === 0) return null;
+    return h(doc, "section", { class: `task-group group-${state}`, "aria-label": state.replace("_", " ") }, [
+      h(doc, "h3", {}, [`${COLUMN_LABEL[state] ?? state} (${inState.length})`]),
+      h(doc, "ul", {}, inState.map((t) => taskCard(doc, t))),
+    ]);
+  };
+  const finished = tasks.filter((t) => TASK_FINISHED.includes(t.state));
+  return h(doc, "div", { class: "task-list" }, [
+    ...TASK_LIST_ORDER.map(group),
+    finished.length > 0
+      ? h(doc, "details", { class: "task-finished" }, [
+          h(doc, "summary", {}, [`Finished (${finished.length})`]),
+          ...TASK_FINISHED.map(group),
+        ])
+      : null,
+  ]);
+}
+
+/**
+ * @typedef {Task & { description: string | null, created_by: string, created_at: string,
+ *   updated_at: string, blocks?: number[],
+ *   comments?: { id: number, author: string, kind: string, state_change: string | null,
+ *     created_at: string, body: string }[],
+ *   review?: { closers: string[], prompt: string } }} TaskDetail
+ */
+
+/** What each closer word means, for the review panel. */
+const CLOSER_LABEL = /** @type {Record<string, string>} */ ({
+  coordinator: "the coordinator",
+  reviewer: "a reviewer agent",
+  human: "a person",
+});
+
+/**
+ * One task's page: its state, who holds it, what blocks it and what it
+ * blocks, its description, the comment log (state changes included), and,
+ * for a person, the actions a person may take on it. The buttons carry
+ * `data-task-action` and the page wires them; the board still judges every
+ * action (a refusal shows as an error).
+ * @param {Doc} doc
+ * @param {TaskDetail} t
+ */
+export function taskDetail(doc, t) {
+  const stateLabel = COLUMN_LABEL[t.state] ?? t.state;
+  const comments = t.comments ?? [];
+  const blocks = t.blocks ?? [];
+  /** @param {string} action @param {string} label */
+  const button = (action, label) =>
+    h(doc, "button", { type: "button", "data-task-action": action, "data-task": String(t.id) }, [label]);
+  const actions = [];
+  if (t.state === "in_review") {
+    actions.push(button("done", "Approve: mark done"), button("in_progress", "Send back for rework"));
+  }
+  return h(doc, "article", { class: `task-detail${t.stale ? " stale" : ""}`, "data-task": String(t.id) }, [
+    h(doc, "h2", { class: "task-title" }, [`#${t.id} `, t.title]),
+    h(doc, "dl", { class: "task-facts" }, [
+      h(doc, "dt", {}, ["State"]),
+      h(doc, "dd", {}, [stateLabel, t.stale ? " " : null, t.stale ? badge(doc, "⚠", "stale (lease ran out)", "stale-flag") : null]),
+      h(doc, "dt", {}, ["Topic"]),
+      h(doc, "dd", {}, [h(doc, "a", { href: `#topic/${encodeURIComponent(t.topic)}` }, [`#${t.topic}`])]),
+      h(doc, "dt", {}, ["Assignee"]),
+      h(doc, "dd", {}, [t.assignee ?? "unassigned"]),
+      h(doc, "dt", {}, ["Created"]),
+      h(doc, "dd", {}, [`by ${t.created_by} · ${formatTime(t.created_at)}`]),
+      t.blocked_by.length > 0 ? h(doc, "dt", {}, ["Blocked by"]) : null,
+      t.blocked_by.length > 0
+        ? h(doc, "dd", {}, t.blocked_by.flatMap((b, i) => [
+            i > 0 ? ", " : null,
+            h(doc, "a", { href: `#task/${b.id}` }, [`#${b.id}`]),
+            ` (${b.state.replace("_", " ")})`,
+          ]))
+        : null,
+      blocks.length > 0 ? h(doc, "dt", {}, ["Blocks"]) : null,
+      blocks.length > 0
+        ? h(doc, "dd", {}, blocks.flatMap((id, i) => [i > 0 ? ", " : null, h(doc, "a", { href: `#task/${id}` }, [`#${id}`])]))
+        : null,
+    ]),
+    t.description ? h(doc, "div", { class: "body task-description" }, [t.description]) : null,
+    t.review
+      ? h(doc, "section", { class: "task-review", "aria-label": "Review" }, [
+          h(doc, "h3", {}, ["Waiting for review"]),
+          h(doc, "p", { class: "note" }, [
+            `Who may close it: ${t.review.closers.map((c) => CLOSER_LABEL[c] ?? c).join(", ")}.`,
+          ]),
+        ])
+      : null,
+    actions.length > 0 ? h(doc, "div", { class: "task-actions" }, actions) : null,
+    h(doc, "h3", {}, [`Comments (${comments.length})`]),
+    comments.length === 0
+      ? h(doc, "p", { class: "empty" }, ["No comments yet."])
+      : h(
+          doc,
+          "ol",
+          { class: "messages task-comments" },
+          comments.map((c) =>
+            h(doc, "li", { class: `message${c.state_change ? " state-change" : ""}`, "data-comment": String(c.id) }, [
+              h(doc, "div", { class: "meta" }, [
+                kindBadge(doc, c.kind),
+                " ",
+                h(doc, "strong", { class: "author" }, [c.author]),
+                h(doc, "span", { class: "time" }, [` · ${formatTime(c.created_at)}`]),
+                c.state_change ? h(doc, "span", { class: "state-change" }, [` · ${c.state_change.replace(">", " → ").replaceAll("_", " ")}`]) : null,
+              ]),
+              c.body ? h(doc, "div", { class: "body" }, [c.body]) : null,
+            ]),
+          ),
+        ),
+  ]);
 }
 
 /**

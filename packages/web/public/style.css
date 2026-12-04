@@ -134,8 +134,30 @@ select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px sol
 .card dt, dl.export dt { color: var(--muted); }
 .card dd, dl.export dd { margin: 0; }
 
+/* Task list (narrow screens) and a task's own page. */
+.task-list { display: none; }
+.task-list h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
+.task-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.task-finished summary { cursor: pointer; margin-top: 0.8rem; font-weight: 600; }
+.task a { color: inherit; }
+.task-detail { max-width: 48rem; }
+.task-detail.stale { border-left: 3px dashed var(--fg); padding-left: 0.6rem; }
+.task-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; margin: 0.4rem 0 0.8rem; }
+.task-facts dt { color: var(--muted); }
+.task-facts dd { margin: 0; overflow-wrap: anywhere; }
+.task-description { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 4px; padding: 0.5rem 0.6rem; }
+.task-review { border: 2px solid var(--fg); border-radius: 4px; padding: 0.3rem 0.7rem; margin: 0.8rem 0; }
+.task-review h3 { margin: 0.3rem 0; font-size: 1rem; }
+.task-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
+.task-actions button { padding: 0.5rem 1rem; border-width: 2px; }
+.task-comments .state-change { font-style: italic; }
+#view-task .post-form { max-width: 48rem; }
+
 @media (max-width: 800px) {
   .topics-layout { grid-template-columns: 1fr; }
+  .task-board { display: none; }
+  .task-list { display: block; }
+  .task { padding: 0.55rem 0.6rem; }
 }
 
 /* Connector consent page (issue #55). */
