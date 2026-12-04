@@ -217,6 +217,8 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     // The Discord mirror (design D14): turned on, then off, so nothing is ever sent from the test.
     await b.ok(H, "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/e2e" }, asCli);
     await b.ok(H, "bbs_admin_discord_mirror", { off: true }, asCli);
+    await b.ok(H, "bbs_admin_zulip_mirror", { url: "https://zulip.example.com", email: "mirror@example.com", api_key: "abcdefghijklmnop" }, asCli);
+    await b.ok(H, "bbs_admin_zulip_mirror", { off: true }, asCli);
     const inboxSocket = await ScriptedAdapter.connect(b.server.url, inboxAgent);
     sockets.push(inboxSocket);
     inboxSocket.hello(inboxSession, "idle");

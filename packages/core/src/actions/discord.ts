@@ -123,7 +123,7 @@ export function discordMirrorPending(sql: Sql, limit: number): DiscordMirrorPend
  * topic deletes its messages and unarchiving puts them back with their old
  * seqs, which must count as history too.
  */
-function highWater(sql: Sql): number {
+export function highWater(sql: Sql): number {
   const row = sql.one<{ s: number | null }>(
     `SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0),
                 COALESCE((SELECT MAX(seq) FROM messages), 0)) AS s`,

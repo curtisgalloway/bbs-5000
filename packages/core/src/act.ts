@@ -83,6 +83,7 @@ import {
   type AuditExporter,
 } from "./audit-export.ts";
 import { auditRead } from "./actions/audit-read.ts";
+import { adminZulipMirror, zulipMirrorDue, zulipMirrorFinish, zulipMirrorPending, type ZulipFinishInput, type ZulipMirrorPending } from "./actions/zulip.ts";
 import { adminDiscordMirror, discordMirrorDue, discordMirrorFinish, discordMirrorPending, type DiscordFinishInput, type DiscordMirrorPending } from "./actions/discord.ts";
 import {
   adminCoordinatorGrant,
@@ -258,6 +259,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   oauth_grants: oauthGrants,
   oauth_grant_revoke: oauthGrantRevoke,
   admin_discord_mirror: adminDiscordMirror,
+  admin_zulip_mirror: adminZulipMirror,
 });
 
 /** Timer kinds `runDueTimers` knows, and the system action each one runs. */
@@ -1216,6 +1218,23 @@ export class Board implements AuditExporter, ColdExporter {
   discordMirrorFinish(params: DiscordFinishInput): ActResult<{ applied: boolean }> {
     return this.#run(
       SYSTEM_CTX, discordMirrorFinish.name, discordMirrorFinish, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ applied: boolean }>;
+  }
+
+  /** The Zulip mirror (design D15): true when it is on and a message waits. A read. */
+  zulipMirrorDue(): boolean {
+    return zulipMirrorDue(this.#sql);
+  }
+
+  /** The Zulip mirror's next batch, in board order; undefined when it is off. A read. */
+  zulipMirrorPending(limit: number): ZulipMirrorPending | undefined {
+    return zulipMirrorPending(this.#sql, limit);
+  }
+
+  /** After a Zulip mirror run: move cursors, record bots, one audit row. */
+  zulipMirrorFinish(params: ZulipFinishInput): ActResult<{ applied: boolean }> {
+    return this.#run(
+      SYSTEM_CTX, zulipMirrorFinish.name, zulipMirrorFinish, params, () => SYSTEM_ACTOR,
     ) as ActResult<{ applied: boolean }>;
   }
 

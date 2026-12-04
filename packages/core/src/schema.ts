@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 23;
+export const SCHEMA_VERSION = 24;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -861,6 +861,40 @@ export const V23_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 24: the Zulip mirror (design D15). `zulip_mirror` holds the one
+ * setting (the server, the mirror's own account and API key, the channel,
+ * skipped topics, the start below which nothing is copied) and the last
+ * run's result. `zulip_cursors` holds, per topic, the last message sent or
+ * skipped and the parts already sent of the next one; `zulip_bots` the bot
+ * (email and API key) each board author posts as.
+ */
+export const V24_STATEMENTS: readonly string[] = [
+  `CREATE TABLE zulip_mirror (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    url            TEXT NOT NULL,
+    email          TEXT NOT NULL,
+    api_key        TEXT NOT NULL,
+    channel        TEXT NOT NULL,
+    skip           TEXT NOT NULL DEFAULT '[]',
+    include_system INTEGER NOT NULL DEFAULT 0,
+    start_seq      INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    last_run_at    INTEGER,
+    last_status    TEXT
+  )`,
+  `CREATE TABLE zulip_cursors (
+    topic          TEXT PRIMARY KEY,
+    seq            INTEGER NOT NULL,
+    part           INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE zulip_bots (
+    author         TEXT PRIMARY KEY,
+    email          TEXT NOT NULL,
+    api_key        TEXT NOT NULL
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -887,6 +921,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   20: V21_STATEMENTS,
   21: V22_STATEMENTS,
   22: V23_STATEMENTS,
+  23: V24_STATEMENTS,
 };
 
 /**
@@ -931,6 +966,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V21_STATEMENTS,
   ...V22_STATEMENTS,
   ...V23_STATEMENTS,
+  ...V24_STATEMENTS,
 ];
 
 /**

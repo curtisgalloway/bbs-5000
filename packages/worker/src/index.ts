@@ -1283,11 +1283,15 @@ export default {
       return json({ ok: false, error: { code: "internal", message: `internal error (ref ${ref})` } }, 500);
     }
   },
-  /** Once a minute (wrangler.jsonc `triggers`): send new messages to Discord when the mirror is on (design D14). */
+  /** Once a minute (wrangler.jsonc `triggers`): send new messages to Discord and Zulip when a mirror is on (designs D14, D15). */
   async scheduled(_controller: ScheduledController, env: Env, exec: ExecutionContext): Promise<void> {
     exec.waitUntil(board(env).mirrorDiscord().then(
       () => undefined,
       (err: unknown) => console.error(`discord-mirror: ${err instanceof Error ? err.name : "error"}`),
+    ));
+    exec.waitUntil(board(env).mirrorZulip().then(
+      () => undefined,
+      (err: unknown) => console.error(`zulip-mirror: ${err instanceof Error ? err.name : "error"}`),
     ));
   },
 } satisfies ExportedHandler<Env>;
