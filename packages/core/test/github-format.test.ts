@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe as suite, expect, it } from "vitest";
-import { clean, describe, type CiRecord } from "../src/events.ts";
+import { clean, describe, type CiRecord } from "../src/github.ts";
 
 const repository = { id: 7, full_name: "octo/widgets", default_branch: "main" };
 const none = () => undefined;

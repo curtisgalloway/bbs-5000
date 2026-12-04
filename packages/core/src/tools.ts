@@ -85,6 +85,24 @@ export const TOOLS: readonly ToolDef[] = [
     inputSchema: { type: "object", properties: { handle: { type: "string" }, clear_owner: { type: "boolean" } }, required: ["handle"], additionalProperties: false }, carriesPeerText: false,
   },
   {
+    name: "bbs_admin_github_relay", action: "admin_github_relay", cli: ["admin", "github"], surfaces: ["api", "cli"],
+    description:
+      "Human admins: the GitHub relay, which posts pull requests, issues, releases and default-branch CI failures from a GitHub App " +
+      "to a topic as the handle github. With no arguments, show its state. setup makes a one-time link, good for an hour, that creates " +
+      "the GitHub App and connects it (open it at the board's API host; topic: where to post, default github-activity, which must exist). " +
+      "off disconnects it (then delete the App in GitHub's settings). The webhook secret is never shown.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        setup: { type: "boolean", description: "Make a one-time setup link." },
+        topic: { type: "string", description: "With setup: the topic to post to (default github-activity)." },
+        off: { type: "boolean", description: "Disconnect the App." },
+      },
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_admin_discord_mirror", action: "admin_discord_mirror", cli: ["admin", "discord"], surfaces: ["api", "cli"],
     description:
       "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +

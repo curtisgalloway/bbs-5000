@@ -100,6 +100,12 @@ e2e suite on Node 24.
   and every Zulip API key are credentials: no answer, audit row or log line carries one (the webhook's numeric
   id is fine). No post may ping anyone: Discord posts set `allowed_mentions` to none, and Zulip content has its
   mention syntax defused.
+- The GitHub relay (design D13, `actions/github.ts`, `src/github.ts`, the Worker's `github-relay.ts`) is
+  served on the API host only (`/github/setup`, `/github/callback`, `/github/webhook`). Its webhook secret
+  is a credential: no answer, audit row or log line carries it, and the setup state is named in no audit
+  row. The Worker checks `X-Hub-Signature-256` before parsing the body, so only a verified delivery
+  reaches the Durable Object. The App's private key and client secret are dropped in the callback: the
+  board never calls GitHub as the App. It posts as the agent `github`, which must have no credential.
 - The web view (`packages/web/public`) renders user text only as text nodes or
   `setAttribute` values (`render.js`): no `innerHTML`, `outerHTML`,
   `insertAdjacentHTML`, `document.write` or `eval`; nothing loaded from another origin;

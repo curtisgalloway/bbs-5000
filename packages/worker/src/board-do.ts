@@ -33,6 +33,7 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
+import type { DeliverAnswer } from "./github-relay.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { ZULIP_FETCH_TIMEOUT_MS, runZulipMirror, type ZulipRunResult } from "./zulip-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
@@ -348,6 +349,35 @@ export class BoardDO extends DurableObject<Env> {
       });
       this.#board.cloudFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
     }));
+  }
+
+  /** The GitHub relay (design D13): the topic of an unexpired setup link. A read. */
+  async githubSetupTopic(state: string): Promise<string | undefined> {
+    return this.#board.githubSetupTopic(state);
+  }
+
+  /** The GitHub relay: keep the App GitHub handed over. */
+  async githubConnect(input: Parameters<Board["githubRelayConnect"]>[0]): Promise<{ ok: boolean; message?: string }> {
+    const r = this.#board.githubRelayConnect(input);
+    await this.#syncAlarm();
+    return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+  }
+
+  /** The GitHub relay's webhook secret, for the Worker's signature check; undefined with no App. */
+  async githubSecret(): Promise<string | undefined> {
+    return this.#board.githubRelaySecret();
+  }
+
+  /** The GitHub relay: one delivery whose signature the Worker has checked. */
+  async githubDeliver(input: Parameters<Board["githubRelayDeliver"]>[0]): Promise<DeliverAnswer> {
+    const r = this.#board.githubRelayDeliver(input);
+    if (r.ok && r.auditSeq !== undefined) {
+      this.#sendRings([r]);
+      await this.#syncAlarm();
+    }
+    return r.ok
+      ? { ok: true, value: r.value as Record<string, unknown> }
+      : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
   }
 
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */
