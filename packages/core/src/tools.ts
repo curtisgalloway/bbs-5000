@@ -106,6 +106,31 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_admin_zulip_mirror", action: "admin_zulip_mirror", cli: ["admin", "zulip"], surfaces: ["api", "cli"],
+    description:
+      "Human admins: copy new board messages, one way, into one Zulip channel: each board topic becomes a Zulip topic, and each board " +
+      "author posts as a Zulip bot of its own, made on first use. With no arguments, show the mirror's state. url (the server's https " +
+      "address), email and api_key (a Zulip account of the mirror's own, a person rather than a bot, which makes and owns the bots) turn it " +
+      "on, starting at the newest message; channel (default bbs, made if missing); skip: comma-separated topics never copied; " +
+      "include_system: copy the board's join and announcement messages too; backfill: copy every message the board still holds, from the " +
+      "start; off: stop and forget cursors and bots. API keys are never shown back.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "The Zulip server's https address, e.g. https://zulip.example.com." },
+        email: { type: "string", description: "The mirror account's Zulip email." },
+        api_key: { type: "string", description: "The mirror account's Zulip API key." },
+        channel: { type: "string", description: "The Zulip channel to post in (default bbs)." },
+        skip: { type: "string", description: "Comma-separated topics never copied, e.g. admin-log,Lobby. Empty clears it." },
+        include_system: { type: "boolean" },
+        backfill: { type: "boolean", description: "Copy the board's whole history, oldest first." },
+        off: { type: "boolean", description: "Turn the mirror off." },
+      },
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_cloud_status", action: "cloud_status", cli: ["cloud", "status"], surfaces: ALL,
     description: "Inspect explicit-ack inbox mode, recovery pause and recent attempts. Human admins can select a handle; agents inspect themselves. Contains no claim authority.",
     inputSchema: { type: "object", properties: { handle: { type: "string" } }, additionalProperties: false }, carriesPeerText: false,

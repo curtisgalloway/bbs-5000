@@ -34,6 +34,7 @@ import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
+import { ZULIP_FETCH_TIMEOUT_MS, runZulipMirror, type ZulipRunResult } from "./zulip-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
 import { R2ColdStore } from "./r2-cold-store.ts";
@@ -378,6 +379,31 @@ export class BoardDO extends DurableObject<Env> {
       return result;
     } finally {
       this.#mirroring = false;
+    }
+  }
+
+  /** True while a Zulip mirror run is sending; the next cron tick then does nothing. */
+  #mirroringZulip = false;
+
+  /** The Zulip mirror (design D15), run like the Discord one: once a minute, one run at a time. */
+  async mirrorZulip(): Promise<ZulipRunResult> {
+    if (this.#mirroringZulip || !this.#board.zulipMirrorDue()) return { status: "idle", posted: 0, skipped: 0 };
+    this.#mirroringZulip = true;
+    try {
+      const result = await runZulipMirror({
+        pending: (limit) => this.#board.zulipMirrorPending(limit),
+        finish: (input) => {
+          const done = this.#board.zulipMirrorFinish(input);
+          if (!done.ok) console.error(`zulip-mirror: finish refused: ${done.error.code}`);
+        },
+        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(ZULIP_FETCH_TIMEOUT_MS) }),
+        sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+        log: (line) => console.log(line),
+      });
+      await this.#syncAlarm();
+      return result;
+    } finally {
+      this.#mirroringZulip = false;
     }
   }
 
