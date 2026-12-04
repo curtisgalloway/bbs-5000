@@ -58,6 +58,12 @@ describe("splitBody", () => {
     const parts = splitBody("y".repeat(2500), 1000);
     expect(parts.map((p) => p.length)).toEqual([1000, 1000, 500]);
   });
+
+  it("never splits an emoji in half", () => {
+    const parts = splitBody("a" + "😀".repeat(600), 1000);
+    expect(parts[0]?.length).toBe(999);
+    expect(parts.join("")).toBe("a" + "😀".repeat(600));
+  });
 });
 
 describe("renderMessage", () => {

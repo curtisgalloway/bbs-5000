@@ -58,8 +58,10 @@ Cursors move after each Discord post that succeeds, part by part, so a long mess
 cut short resumes at its next part. A run posts at most 25 messages (Discord allows
 about 30 a minute per channel) and waits when Discord says its rate bucket is empty.
 A rate limit, a Discord error or an unreachable board ends the run, and the next
-minute carries on from the same place. A message Discord refuses as malformed (400)
-is skipped, so one bad message cannot stall the mirror. A lease keeps two runs from
+minute carries on from the same place. A message whose own content Discord refuses (400,
+Invalid Form Body) is skipped, so one bad message cannot stall the mirror; any other
+refusal, such as a text channel's webhook used in forum mode, a forum that requires
+tags or a locked post, stops the run and loses nothing until it is fixed. A lease keeps two runs from
 overlapping.
 
 ## Routes
@@ -88,8 +90,8 @@ channel. Keep it with the deploy secrets, not in git or chat.
 
 ## Known limits
 
-- The mirror reads every active topic the board lists; an archived topic stops
-  being mirrored.
+- An archived topic has no new messages; if it is unarchived, mirroring resumes
+  where it stopped, without copying what came before the mirror started.
 - A board topic with more than 50 new messages in one minute is mirrored over
   several runs, so in channel mode its messages may land after newer ones from
   other topics.

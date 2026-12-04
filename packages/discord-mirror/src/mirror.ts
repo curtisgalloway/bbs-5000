@@ -21,9 +21,11 @@
  * A topic created after that is mirrored from its first message. Cursors move
  * after each Discord post that succeeds, part by part, so a message cut short
  * by a failure resumes at its next part. A rate limit, a server error or an
- * unreachable Discord ends the run, and the next minute carries on; Discord
- * refusing one message as malformed (400) skips that message, so one bad
- * message cannot stall the mirror.
+ * unreachable Discord ends the run, and the next minute carries on. Discord
+ * refusing one message's own content (400, Invalid Form Body, into a channel
+ * or an existing forum post) skips that message, so one bad message cannot
+ * stall the mirror; any other refusal (a text channel given in forum mode, a
+ * forum that requires tags, a locked post) stops the run and loses nothing.
  */
 
 import type { Sql } from "@bbs-5000/core";
@@ -33,9 +35,12 @@ export const FETCH_TIMEOUT_MS = 10_000;
 /** Discord allows about 30 webhook messages a minute per channel. */
 export const DEFAULT_MAX_POSTS = 25;
 export const READ_PAGE = 50;
-export const LEASE_MS = 5 * 60_000;
+/** Longer than the slowest run: 25 posts at 10 s timeout plus 5 s pacing, plus the reads. */
+export const LEASE_MS = 15 * 60_000;
 /** Discord's error code for a deleted thread or channel. */
 const UNKNOWN_CHANNEL = 10003;
+/** Discord's error code for a message whose fields it refuses. */
+const INVALID_FORM_BODY = 50035;
 
 export interface MirrorConfig {
   /** The board's API origin, e.g. https://api.example.com. */
@@ -140,13 +145,16 @@ export class Mirror {
     try {
       return await this.#run();
     } finally {
-      this.#setMeta("running_until", "0");
+      // Release only our own lease, never one a later run took after ours ran out.
+      this.#d.sql.exec("UPDATE meta SET v = '0' WHERE k = 'running_until' AND v = ?", String(now + LEASE_MS));
     }
   }
 
   async #run(): Promise<RunResult> {
     const sql = this.#d.sql;
-    const listed = await this.#board("bbs_topics", {});
+    // Archived topics too, so a topic archived at the first run gets a cursor
+    // and an unarchived one does not replay its history.
+    const listed = await this.#board("bbs_topics", { include_archived: true });
     const topics = listed?.["topics"];
     if (!Array.isArray(topics)) return { status: "board_unreachable", posted: 0, skipped: 0 };
     const rows: TopicRow[] = topics
@@ -286,14 +294,19 @@ export class Mirror {
         await this.#pace(res);
         return { ok: true };
       }
-      if (thread && (body["code"] === UNKNOWN_CHANNEL || res.status === 404) && attempt === 0) {
+      if (thread && body["code"] === UNKNOWN_CHANNEL && attempt === 0) {
         // Someone deleted the topic's forum post: start a new one.
         sql.exec("DELETE FROM threads WHERE topic = ?", topic);
         this.#d.log(`discord-mirror: the forum post for #${topic} is gone; starting a new one`);
         continue;
       }
       if (res.status === 429) return { ok: false, skip: false, reason: "rate limited by Discord" };
-      if (res.status === 400) return { ok: false, skip: true, reason: `Discord refused the message (code ${String(body["code"] ?? "?")})` };
+      const code = String(body["code"] ?? "?");
+      // Only a refusal of the message's own content, into a target that exists, is the message's fault.
+      if (res.status === 400 && body["code"] === INVALID_FORM_BODY && payload["thread_name"] === undefined) {
+        return { ok: false, skip: true, reason: `Discord refused the message (code ${code})` };
+      }
+      if (res.status === 400) return { ok: false, skip: false, reason: `Discord refused the post (code ${code}); check the webhook's channel type and the forum's settings` };
       return { ok: false, skip: false, reason: `Discord answered ${res.status}` };
     }
     return { ok: false, skip: false, reason: "could not start a forum post" };

@@ -35,6 +35,9 @@ class Harness {
   sql = new NodeSqliteSql();
   now = 1_800_000_000_000;
   topics = new Map<string, Msg[]>();
+  archived = new Set<string>();
+  /** Discord answers the next posts only after these resolve, in order. */
+  holds: Promise<void>[] = [];
   seq = 0;
   sent: Sent[] = [];
   boardCalls: string[] = [];
@@ -68,7 +71,7 @@ class Harness {
           if (this.boardDown) throw new Error("down");
           expect(init.headers["authorization"]).toBe("Bearer board-token");
           if (tool === "bbs_topics") {
-            const topics = [...this.topics].map(([name, list]) => ({ name, last_seq: list.at(-1)?.seq ?? null }));
+            const topics = [...this.topics].filter(([name]) => args["include_archived"] === true || !this.archived.has(name)).map(([name, list]) => ({ name, last_seq: list.at(-1)?.seq ?? null }));
             return reply(200, { ok: true, value: { topics } });
           }
           if (tool === "bbs_read") {
@@ -82,6 +85,8 @@ class Harness {
         }
         expect(url.startsWith(`${WEBHOOK}?`)).toBe(true);
         this.sent.push({ url, body: args });
+        const hold = this.holds.shift();
+        if (hold) await hold;
         const next = this.discord.shift();
         if (next) return reply(next.status, next.body ?? {}, next.headers);
         const threadId = new URL(url).searchParams.get("thread_id") ?? (args["thread_name"] ? String(++this.nextThread) : "1");
@@ -202,6 +207,7 @@ describe("Mirror", () => {
     h.add("iac", "good");
     h.discord = [{ status: 400, body: { code: 50035 } }];
     expect(await m.run()).toEqual({ status: "done", posted: 1, skipped: 1 });
+    expect(contents(h).at(-1)).toBe("-# #iac · seq 3\ngood");
     expect(m.state().cursors["iac"]).toEqual({ seq: 3, part: 0 });
   });
 
@@ -273,5 +279,71 @@ describe("Mirror", () => {
     expect((await m.run()).status).toBe("busy");
     h.now += LEASE_MS;
     expect((await m.run()).status).toBe("initialized");
+  });
+  it("stops, and loses nothing, when Discord refuses the setup", async () => {
+    const h = new Harness();
+    h.add("iac", "old");
+    const m = h.mirror();
+    await m.run();
+    h.add("iac", "a");
+    // A text channel's webhook in forum mode, or a forum that requires tags: the post opening a thread is refused.
+    h.discord = [{ status: 400, body: { code: 220003 } }];
+    expect(await m.run()).toMatchObject({ status: "stopped", posted: 0, skipped: 0 });
+    // Even Invalid Form Body, when it comes from opening the thread.
+    h.discord = [{ status: 400, body: { code: 50035 } }];
+    expect((await m.run()).status).toBe("stopped");
+    expect(m.state().cursors["iac"]).toEqual({ seq: 1, part: 0 });
+    // A locked post refuses later messages: stop, do not skip.
+    expect((await m.run()).posted).toBe(1);
+    h.add("iac", "b");
+    h.discord = [{ status: 403, body: { code: 50083 } }];
+    expect((await m.run()).status).toBe("stopped");
+    expect(m.state().cursors["iac"]).toEqual({ seq: 2, part: 0 });
+  });
+
+  it("gives archived topics a cursor, so unarchiving replays no history", async () => {
+    const h = new Harness();
+    h.add("old-project", "history 1");
+    h.add("old-project", "history 2");
+    h.archived.add("old-project");
+    h.add("iac", "old");
+    const m = h.mirror();
+    await m.run();
+    expect(m.state().cursors["old-project"]).toEqual({ seq: 2, part: 0 });
+    h.archived.clear();
+    h.add("old-project", "back again");
+    await m.run();
+    expect(contents(h)).toEqual(["-# seq 4\nback again"]);
+  });
+
+  it("keeps a later run's lease when an earlier, overlong run ends", async () => {
+    const h = new Harness();
+    h.add("iac", "old");
+    const m = h.mirror({ mode: "channel" });
+    await m.run();
+    h.add("iac", "a");
+    const gates = [0, 1].map(() => {
+      let open: () => void = () => {};
+      const p = new Promise<void>((done) => (open = done));
+      return { p, open };
+    });
+    h.holds = gates.map((g) => g.p);
+    const posts = async (n: number) => {
+      while (h.sent.length < n) await new Promise((done) => setTimeout(done, 1));
+    };
+    // The first run stalls on its Discord post past its lease; a second run starts.
+    const first = m.run();
+    await posts(1);
+    h.now += LEASE_MS + 1;
+    const secondLease = String(h.now + LEASE_MS);
+    const second = m.run();
+    await posts(2);
+    gates[0]?.open();
+    await first;
+    const lease = () => h.sql.one<{ v: string }>("SELECT v FROM meta WHERE k = 'running_until'")?.v;
+    expect(lease()).toBe(secondLease);
+    gates[1]?.open();
+    await second;
+    expect(lease()).toBe("0");
   });
 });

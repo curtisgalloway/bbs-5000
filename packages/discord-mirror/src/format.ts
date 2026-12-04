@@ -61,7 +61,12 @@ export function splitBody(text: string, max = PART_MAX): string[] {
   while (rest.length > max) {
     let cut = rest.lastIndexOf("\n", max);
     if (cut < max / 2) cut = rest.lastIndexOf(" ", max);
-    if (cut < max / 2) cut = max;
+    if (cut < max / 2) {
+      cut = max;
+      // Never between the two halves of a surrogate pair (an emoji).
+      const c = rest.charCodeAt(cut - 1);
+      if (c >= 0xd800 && c <= 0xdbff) cut--;
+    }
     parts.push(rest.slice(0, cut).trimEnd());
     rest = rest.slice(cut).replace(/^[\n ]/, "");
   }
