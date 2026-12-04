@@ -217,11 +217,13 @@ describe("backfill", () => {
     const f = setup();
     ok(mirror(f, { webhook: HOOK }));
     const a = post(f, "iac", "a");
-    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
-    expect(f.board.discordMirrorDue()).toBe(false);
+    const b = post(f, "web", "long");
+    // iac sent through a; web's b cut short after two parts.
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }, { topic: "web", seq: b - 1, part: 2 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 3, skipped: 0, status: "stopped", generation: gen(f) }));
+    expect(f.board.discordMirrorPending(50)?.parts).toEqual({ web: 2 });
     ok(mirror(f, { backfill: true }));
     const batch = f.board.discordMirrorPending(50);
-    expect(batch?.messages.filter((m) => !m.is_system).map((m) => m.body)).toEqual(["before the mirror", "a"]);
+    expect(batch?.messages.filter((m) => !m.is_system).map((m) => m.body)).toEqual(["before the mirror", "a", "long"]);
     expect(batch?.threads).toEqual({});
     expect(batch?.parts).toEqual({});
   });
@@ -239,6 +241,10 @@ describe("backfill", () => {
   it("is refused with off", () => {
     const f = setup();
     ok(mirror(f, { webhook: HOOK }));
-    expect(mirror(f, { off: true, backfill: true }).ok).toBe(false);
+    const before = f.sql.one("SELECT start_seq, updated_at FROM discord_mirror");
+    const refused = mirror(f, { off: true, backfill: true });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.code).toBe("bad_request");
+    expect(f.sql.one("SELECT start_seq, updated_at FROM discord_mirror")).toEqual(before);
   });
 });
