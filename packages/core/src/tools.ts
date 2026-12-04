@@ -88,7 +88,8 @@ export const TOOLS: readonly ToolDef[] = [
     name: "bbs_admin_discord_mirror", action: "admin_discord_mirror", cli: ["admin", "discord"], surfaces: ["api", "cli"],
     description:
       "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +
-      "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); mode forum (default: one forum post per topic, " +
+      "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); backfill: copy every message still on " +
+      "the board, oldest first, starting over in new forum posts (when turning it on, or later); mode forum (default: one forum post per topic, " +
       "for a forum channel's webhook) or channel (one text channel); skip: comma-separated topics never copied; include_system: copy the board's " +
       "join and announcement messages too; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
     inputSchema: {
@@ -98,6 +99,7 @@ export const TOOLS: readonly ToolDef[] = [
         mode: { type: "string", enum: ["forum", "channel"] },
         skip: { type: "string", description: "Comma-separated topics never copied, e.g. admin-log,Lobby. Empty clears it." },
         include_system: { type: "boolean" },
+        backfill: { type: "boolean", description: "Copy every message still on the board, oldest first; cursors and forum posts start over." },
         off: { type: "boolean", description: "Turn the mirror off." },
       },
       additionalProperties: false,

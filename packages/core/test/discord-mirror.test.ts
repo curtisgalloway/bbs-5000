@@ -194,6 +194,51 @@ describe("the mirror's batch and finish", () => {
     expect(gen(f)).not.toBe(old);
     ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: old }));
     expect(f.board.discordMirrorPending(50)?.threads).toEqual({});
+    // Nor does it move a cursor: the new setting sends the message again.
+    expect(f.board.discordMirrorPending(50)?.messages.map((m) => m.seq)).toEqual([a]);
+  });
+});
+
+describe("backfill", () => {
+  it("turned on with backfill, hands out every message on the board, oldest first", () => {
+    const f = setup();
+    const on = ok(mirror(f, { webhook: HOOK, backfill: true })).value;
+    expect(on).toMatchObject({ enabled: true });
+    expect(on["pending"]).toBeGreaterThan(0);
+    post(f, "web", "after");
+    // The board's own announcements are handed out too; the Worker skips them unless include_system.
+    const own = (f.board.discordMirrorPending(50)?.messages ?? []).filter((m) => !m.is_system);
+    expect(own.map((m) => [m.topic, m.body])).toEqual([["iac", "before the mirror"], ["web", "after"]]);
+    const row = f.auditRows().find((r) => r.action === "admin_discord_mirror");
+    expect(JSON.parse(String(row?.detail))).toMatchObject({ started: true, backfill: true });
+  });
+
+  it("on a running mirror, starts over: every message again, in new forum posts", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "iac", "a");
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
     expect(f.board.discordMirrorDue()).toBe(false);
+    ok(mirror(f, { backfill: true }));
+    const batch = f.board.discordMirrorPending(50);
+    expect(batch?.messages.filter((m) => !m.is_system).map((m) => m.body)).toEqual(["before the mirror", "a"]);
+    expect(batch?.threads).toEqual({});
+    expect(batch?.parts).toEqual({});
+  });
+
+  it("is not cut short by a run that was in flight when it started", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "iac", "a");
+    const inFlight = gen(f);
+    ok(mirror(f, { backfill: true }));
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: inFlight }));
+    expect(f.board.discordMirrorPending(50)?.messages.filter((m) => !m.is_system).map((m) => m.body)).toEqual(["before the mirror", "a"]);
+  });
+
+  it("is refused with off", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    expect(mirror(f, { off: true, backfill: true }).ok).toBe(false);
   });
 });
