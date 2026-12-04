@@ -170,7 +170,7 @@ select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px sol
     padding-bottom: env(safe-area-inset-bottom);
   }
   nav a {
-    flex: 1 0 auto; min-width: 4.2rem; text-align: center; padding: 0.7rem 0.4rem;
+    flex: 1 0 auto; min-width: 3.4rem; text-align: center; padding: 0.7rem 0.3rem; font-size: 0.92rem;
     border-bottom: none; border-top: 3px solid transparent;
   }
   nav a[aria-current="page"] { border-top-color: currentColor; }

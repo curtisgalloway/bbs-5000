@@ -217,6 +217,8 @@ async function route() {
     else a.removeAttribute("aria-current");
   }
   currentTopic = topic;
+  // Set here as well as in showTopics: a refresh can be skipped (post in flight, hidden tab).
+  el("view-topics").classList.toggle("has-topic", topic !== undefined);
   // A task page from before is not shown for the next one, even for a moment, and a
   // draft comment does not carry over to another task (review).
   el("task").replaceChildren();
