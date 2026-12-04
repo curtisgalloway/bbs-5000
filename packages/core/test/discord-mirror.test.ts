@@ -185,6 +185,28 @@ describe("the mirror's batch and finish", () => {
     expect(next?.parts).toEqual({ iac: 2 });
   });
 
+  it("backfills: replays every message from the start into fresh forum posts", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK }));
+    const a = post(f, "web", "after");
+    ok(f.board.discordMirrorFinish({ cursors: [{ topic: "web", seq: a, part: 0 }], threads: [{ topic: "web", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: gen(f) }));
+    expect(f.board.discordMirrorDue()).toBe(false);
+    const on = ok(mirror(f, { backfill: true })).value;
+    expect(on).toMatchObject({ enabled: true, forum_posts: 0 });
+    const batch = f.board.discordMirrorPending(50);
+    const bodies = batch?.messages.map((m) => m.body) ?? [];
+    expect(bodies).toContain("before the mirror");
+    expect(bodies.at(-1)).toBe("after");
+    expect(batch?.threads).toEqual({});
+    expect(f.auditRows().some((r) => JSON.stringify(r).includes("backfill"))).toBe(true);
+  });
+
+  it("backfills from the start when turned on with backfill", () => {
+    const f = setup();
+    ok(mirror(f, { webhook: HOOK, backfill: true }));
+    expect(f.board.discordMirrorPending(50)?.messages.map((m) => m.body)).toContain("before the mirror");
+  });
+
   it("records no forum post made under an older setting", () => {
     const f = setup();
     ok(mirror(f, { webhook: HOOK }));
@@ -194,6 +216,7 @@ describe("the mirror's batch and finish", () => {
     expect(gen(f)).not.toBe(old);
     ok(f.board.discordMirrorFinish({ cursors: [{ topic: "iac", seq: a, part: 0 }], threads: [{ topic: "iac", thread_id: "77" }], posted: 1, skipped: 0, status: "ok", generation: old }));
     expect(f.board.discordMirrorPending(50)?.threads).toEqual({});
-    expect(f.board.discordMirrorDue()).toBe(false);
+    // Its cursors do not move either: the new channel still gets the message.
+    expect(f.board.discordMirrorDue()).toBe(true);
   });
 });

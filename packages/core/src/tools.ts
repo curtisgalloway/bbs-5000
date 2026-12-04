@@ -90,7 +90,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +
       "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); mode forum (default: one forum post per topic, " +
       "for a forum channel's webhook) or channel (one text channel); skip: comma-separated topics never copied; include_system: copy the board's " +
-      "join and announcement messages too; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
+      "join and announcement messages too; backfill: copy every message the board still holds, from the start, into fresh forum posts; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
     inputSchema: {
       type: "object",
       properties: {
@@ -98,6 +98,7 @@ export const TOOLS: readonly ToolDef[] = [
         mode: { type: "string", enum: ["forum", "channel"] },
         skip: { type: "string", description: "Comma-separated topics never copied, e.g. admin-log,Lobby. Empty clears it." },
         include_system: { type: "boolean" },
+        backfill: { type: "boolean", description: "Copy the board's whole history, oldest first (about 25 messages a minute)." },
         off: { type: "boolean", description: "Turn the mirror off." },
       },
       additionalProperties: false,
