@@ -906,6 +906,22 @@ describe("approving a review (issue #87)", () => {
     expect(row(f, id)).toMatchObject({ state: "done" });
   });
 
+  it("lets an agent in the topic approve though it neither holds nor made the task", () => {
+    const f = setup();
+    const id = inReview(f, "bob");
+    ok(task(f, "carol", { task: id, state: "done" }));
+    expect(row(f, id)).toMatchObject({ state: "done" });
+  });
+
+  it("refuses an agent outside the topic, and keeps other moves to those who manage the task", () => {
+    const f = setup();
+    const id = inReview(f, "bob");
+    fails(task(f, "dave", { task: id, state: "done" }), "forbidden", /not in #t/);
+    fails(task(f, "carol", { task: id, state: "in_progress" }), "forbidden", /only the assignee/);
+    fails(task(f, "carol", { task: id, state: "cancelled" }), "forbidden", /only the assignee/);
+    expect(row(f, id)).toMatchObject({ state: "in_review" });
+  });
+
   it("lets a coordinator who is not the assignee approve, and refuses one who is", () => {
     const f = setup();
     makeCoordinator(f, "carol");
