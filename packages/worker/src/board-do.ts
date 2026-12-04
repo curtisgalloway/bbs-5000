@@ -33,6 +33,7 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
+import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
 import { R2ColdStore } from "./r2-cold-store.ts";
@@ -346,6 +347,38 @@ export class BoardDO extends DurableObject<Env> {
       });
       this.#board.cloudFinishDelivery({ id: delivery.id, attempt: delivery.attempt, status });
     }));
+  }
+
+  /** True while a Discord mirror run is sending; the next cron tick then does nothing. */
+  #mirroring = false;
+
+  /**
+   * The Discord mirror (design D14), run by the Worker's cron trigger once a
+   * minute. Idle (mirror off, or nothing new) is one read and no write. A run
+   * awaits Discord, and this object takes other calls meanwhile, so a run in
+   * progress makes the next tick return at once.
+   */
+  async mirrorDiscord(): Promise<DiscordRunResult> {
+    if (this.#mirroring || !this.#board.discordMirrorDue()) return { status: "idle", posted: 0, skipped: 0 };
+    this.#mirroring = true;
+    try {
+      const result = await runDiscordMirror({
+        pending: (limit) => this.#board.discordMirrorPending(limit),
+        finish: (input) => {
+          const done = this.#board.discordMirrorFinish(input);
+          // Cursors did not move: the same posts would go out again. Log the code only.
+          if (!done.ok) console.error(`discord-mirror: finish refused: ${done.error.code}`);
+        },
+        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(DISCORD_FETCH_TIMEOUT_MS) }),
+        sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+        log: (line) => console.log(line),
+      });
+      // The finish wrote an audit row, which may bring an export forward.
+      await this.#syncAlarm();
+      return result;
+    } finally {
+      this.#mirroring = false;
+    }
   }
 
   /** Core reserves starts and owns recovery; a successful webhook only records delivery. */

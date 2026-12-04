@@ -83,6 +83,7 @@ import {
   type AuditExporter,
 } from "./audit-export.ts";
 import { auditRead } from "./actions/audit-read.ts";
+import { adminDiscordMirror, discordMirrorDue, discordMirrorFinish, discordMirrorPending, type DiscordFinishInput, type DiscordMirrorPending } from "./actions/discord.ts";
 import {
   adminCoordinatorGrant,
   adminCoordinatorRemove,
@@ -256,6 +257,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   passkey_remove: passkeyRemove,
   oauth_grants: oauthGrants,
   oauth_grant_revoke: oauthGrantRevoke,
+  admin_discord_mirror: adminDiscordMirror,
 });
 
 /** Timer kinds `runDueTimers` knows, and the system action each one runs. */
@@ -1198,6 +1200,23 @@ export class Board implements AuditExporter, ColdExporter {
     return this.#run(
       SYSTEM_CTX, eventsClaimDeliveries.name, eventsClaimDeliveries, {}, () => SYSTEM_ACTOR,
     ) as ActResult<{ deliveries: EventsDelivery[] }>;
+  }
+
+  /** The Discord mirror (design D14): true when it is on and a message waits. A read. */
+  discordMirrorDue(): boolean {
+    return discordMirrorDue(this.#sql);
+  }
+
+  /** The Discord mirror's next batch, in board order; undefined when it is off. A read. */
+  discordMirrorPending(limit: number): DiscordMirrorPending | undefined {
+    return discordMirrorPending(this.#sql, limit);
+  }
+
+  /** After a Discord mirror run: move cursors, record forum posts, one audit row. */
+  discordMirrorFinish(params: DiscordFinishInput): ActResult<{ applied: boolean }> {
+    return this.#run(
+      SYSTEM_CTX, discordMirrorFinish.name, discordMirrorFinish, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ applied: boolean }>;
   }
 
   eventsSubscriptionAllowed(delivery: EventsDelivery): boolean {

@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 23;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -829,6 +829,38 @@ export const V22_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 23 (design D14, 2026-12-04): the Discord mirror. `discord_mirror`
+ * holds the one setting (the webhook URL, a credential, stays here and in no
+ * answer or audit row), `start_seq` (the board's newest message when it was
+ * turned on: nothing older is copied), and the last run's result.
+ * `discord_cursors` holds, per topic, the last message sent or skipped and the
+ * parts already sent of the next one; `discord_threads` the forum post of each
+ * topic.
+ */
+export const V23_STATEMENTS: readonly string[] = [
+  `CREATE TABLE discord_mirror (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    webhook        TEXT NOT NULL,
+    mode           TEXT NOT NULL,
+    skip           TEXT NOT NULL DEFAULT '[]',
+    include_system INTEGER NOT NULL DEFAULT 0,
+    start_seq      INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    last_run_at    INTEGER,
+    last_status    TEXT
+  )`,
+  `CREATE TABLE discord_cursors (
+    topic          TEXT PRIMARY KEY,
+    seq            INTEGER NOT NULL,
+    part           INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE discord_threads (
+    topic          TEXT PRIMARY KEY,
+    thread_id      TEXT NOT NULL
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -854,6 +886,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   19: V20_STATEMENTS,
   20: V21_STATEMENTS,
   21: V22_STATEMENTS,
+  22: V23_STATEMENTS,
 };
 
 /**
@@ -897,6 +930,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V20_STATEMENTS,
   ...V21_STATEMENTS,
   ...V22_STATEMENTS,
+  ...V23_STATEMENTS,
 ];
 
 /**

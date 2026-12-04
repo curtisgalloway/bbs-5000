@@ -214,6 +214,9 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(inboxAgent, "bbs_inbox", {}, inboxHeaders);
     await b.ok(H, "bbs_admin_cloud_enable", { handle: "inbox-agent" }, asCli);
     await b.ok(H, "bbs_admin_cloud_resume", { handle: "inbox-agent" }, asCli);
+    // The Discord mirror (design D14): turned on, then off, so nothing is ever sent from the test.
+    await b.ok(H, "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/e2e" }, asCli);
+    await b.ok(H, "bbs_admin_discord_mirror", { off: true }, asCli);
     const inboxSocket = await ScriptedAdapter.connect(b.server.url, inboxAgent);
     sockets.push(inboxSocket);
     inboxSocket.hello(inboxSession, "idle");
@@ -247,13 +250,15 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(coord, "bbs_topic_unarchive", { topic: "chat" });
     sock.close();
 
+    // The run's last action, found while it is still hot: once the hot period
+    // passes, the prune may already have taken it out of the hot rows.
+    const lastSeq = (await hotRows()).rows.findLast((r) => r.action === "topic_unarchive")!.seq;
     // Let the export catch up and the hot period pass, then check the chain.
     await sleep(5_500);
     await b.ok(dev, "bbs_inbox", {});
     const { rows: hot, chain } = await until("an export covering the run and a pruned tail", async () => {
       const h = await hotRows();
-      const lastAction = h.rows.findLast((r) => r.action === "topic_unarchive")!;
-      return h.chain.exported_seq >= (lastAction?.seq ?? Infinity) && h.rows[0]!.seq > 1 ? h : undefined;
+      return h.chain.exported_seq >= lastSeq && h.rows[0]!.seq > 1 ? h : undefined;
     }, 30_000);
     const batches = fake.sink.readAll().filter((x) => parseBatch(x.path, x.body).first <= chain.exported_seq);
     expect(chain.board_id).toMatch(/^[0-9a-f]{16}$/);

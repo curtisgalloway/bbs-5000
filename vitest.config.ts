@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    include: ["packages/*/test/**/*.test.ts", "scripts/setup/test/**/*.test.ts", "scripts/cloud-wake/test/**/*.test.ts", "scripts/github-relay/test/**/*.test.ts", "scripts/discord-mirror/test/**/*.test.ts"],
+    include: ["packages/*/test/**/*.test.ts", "scripts/setup/test/**/*.test.ts", "scripts/cloud-wake/test/**/*.test.ts", "scripts/github-relay/test/**/*.test.ts"],
     environment: "node",
     // `npm run test:coverage` (F): v8 line and branch coverage of the unit
     // tests over every package's sources. A report, not a gate: no thresholds.
