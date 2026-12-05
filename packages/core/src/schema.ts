@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 25;
+export const SCHEMA_VERSION = 26;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -930,6 +930,15 @@ export const V25_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 26 (issue #47, 2026-12-04): `github_ci.attempt`, the run attempt of
+ * the recorded workflow run, so a rerun (same run number, higher attempt) is
+ * ordered after the run it reruns. Rows from version 25 read as attempt 1.
+ */
+export const V26_STATEMENTS: readonly string[] = [
+  `ALTER TABLE github_ci ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -958,6 +967,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   22: V23_STATEMENTS,
   23: V24_STATEMENTS,
   24: V25_STATEMENTS,
+  25: V26_STATEMENTS,
 };
 
 /**
@@ -1004,6 +1014,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V23_STATEMENTS,
   ...V24_STATEMENTS,
   ...V25_STATEMENTS,
+  ...V26_STATEMENTS,
 ];
 
 /**

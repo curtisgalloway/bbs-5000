@@ -197,8 +197,8 @@ export type GithubPlan = { kind: "invalid"; reason: string } | { kind: "off" } |
 
 function lastCi(sql: Sql) {
   return (key: string): CiRecord | undefined => {
-    const row = sql.one<{ state: CiState; run: number }>("SELECT state, run FROM github_ci WHERE key = ?", key);
-    return row ? { state: row.state, run: Number(row.run) } : undefined;
+    const row = sql.one<{ state: CiState; run: number; attempt: number }>("SELECT state, run, attempt FROM github_ci WHERE key = ?", key);
+    return row ? { state: row.state, run: Number(row.run), attempt: Number(row.attempt) } : undefined;
   };
 }
 
@@ -231,9 +231,9 @@ export const githubRelayDeliver: ActionDef = {
     tx.sql.exec("INSERT INTO github_deliveries (id, at) VALUES (?, ?)", p.delivery, tx.now);
     if (plan.d.ci) {
       tx.sql.exec(
-        `INSERT INTO github_ci (key, state, run, at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET state = excluded.state, run = excluded.run, at = excluded.at`,
-        plan.d.ci.key, plan.d.ci.state, plan.d.ci.run, tx.now,
+        `INSERT INTO github_ci (key, state, run, attempt, at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET state = excluded.state, run = excluded.run, attempt = excluded.attempt, at = excluded.at`,
+        plan.d.ci.key, plan.d.ci.state, plan.d.ci.run, plan.d.ci.attempt, tx.now,
       );
     }
     let seq: number | undefined;

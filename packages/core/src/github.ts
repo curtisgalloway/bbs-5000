@@ -27,17 +27,18 @@ const FAILING = new Set(["failure", "timed_out", "startup_failure"]);
 
 export type CiState = "failing" | "passing";
 
-/** The last CI result recorded for a workflow, and the run it came from. */
+/** The last CI result recorded for a workflow, and the run and attempt it came from. */
 export interface CiRecord {
   state: CiState;
   run: number;
+  attempt: number;
 }
 
 export interface Described {
   /** The board line, or undefined when the event is dropped. */
   message?: string;
   /** A CI state to record, under `key`, once the line (if any) is posted. */
-  ci?: { key: string; state: CiState; run: number };
+  ci?: { key: string; state: CiState; run: number; attempt: number };
 }
 
 type Obj = Record<string, unknown>;
@@ -137,26 +138,30 @@ export function describe(event: string, payload: unknown, lastCi: (key: string) 
     const key = `${str(repoObj["id"])}/${str(run["workflow_id"])}`;
     const conclusion = str(run["conclusion"]);
     // Webhooks arrive out of order and runs finish out of order: a run older
-    // than the last one recorded says nothing about the branch now.
+    // than the last one recorded says nothing about the branch now. A rerun
+    // keeps its run number and raises the attempt, so runs are ordered by the
+    // pair; a payload with no attempt is attempt 1.
     const runNumber = Number(run["run_number"]);
     if (!Number.isSafeInteger(runNumber) || runNumber < 1) return {};
+    const rawAttempt = Number(run["run_attempt"]);
+    const attempt = Number.isSafeInteger(rawAttempt) && rawAttempt >= 1 ? rawAttempt : 1;
     const last = lastCi(key);
-    if (last && runNumber <= last.run) return {};
+    if (last && (runNumber < last.run || (runNumber === last.run && attempt <= last.attempt))) return {};
     const prev = last?.state;
     const name = clean(run["name"], 100);
     const sha = clean(str(run["head_sha"]).slice(0, 7), 7);
     const link = url(run["html_url"]);
     const b = clean(branch, 100);
     if (FAILING.has(conclusion)) {
-      if (prev === "failing") return { ci: { key, state: "failing", run: runNumber } };
+      if (prev === "failing") return { ci: { key, state: "failing", run: runNumber, attempt } };
       return {
         message: line(repo, `CI failing on ${b} (${conclusion.replace(/_/g, " ")}, commit ${sha}):`, name, link),
-        ci: { key, state: "failing", run: runNumber },
+        ci: { key, state: "failing", run: runNumber, attempt },
       };
     }
     if (conclusion === "success") {
-      if (prev !== "failing") return { ci: { key, state: "passing", run: runNumber } };
-      return { message: line(repo, `CI fixed on ${b} (commit ${sha}):`, name, link), ci: { key, state: "passing", run: runNumber } };
+      if (prev !== "failing") return { ci: { key, state: "passing", run: runNumber, attempt } };
+      return { message: line(repo, `CI fixed on ${b} (commit ${sha}):`, name, link), ci: { key, state: "passing", run: runNumber, attempt } };
     }
     return {};
   }
