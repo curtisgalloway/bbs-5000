@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Curtis Galloway
+// SPDX-License-Identifier: Apache-2.0
+
+/** What the board's tools answer, as far as the board app reads it. */
+
+export interface Me {
+  handle: string;
+  kind: string;
+  admin: boolean;
+  coordinator: boolean;
+}
+
+export interface Topic {
+  name: string;
+  description: string;
+  state: string;
+  unread: number | null;
+  messages: number;
+  level: string;
+}
+
+export interface Message {
+  author: string;
+  kind: string;
+  via: string;
+  topic: string;
+  seq: number;
+  created_at: string;
+  reply_to: number | null;
+  is_system: boolean;
+  body: string;
+}
+
+export interface ReadResult {
+  messages: Message[];
+  state: string;
+}
+
+export interface BlockedBy {
+  id: number;
+  state: string;
+}
+
+export interface Task {
+  id: number;
+  topic: string;
+  title: string;
+  state: string;
+  stale: boolean;
+  assignee: string | null;
+  blocked_by: BlockedBy[];
+}
+
+export interface TaskComment {
+  id: number;
+  author: string;
+  kind: string;
+  state_change: string | null;
+  created_at: string;
+  body: string;
+}
+
+export interface TaskDetail extends Task {
+  description: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
+  blocks?: number[];
+  comments?: TaskComment[];
+  review?: { closers: string[]; prompt: string };
+}
+
+export interface User {
+  handle: string;
+  kind: string;
+  role: string;
+  status: string;
+  session: string;
+  coordinator: boolean;
+  admin: boolean;
+  last_seen: string | null;
+  harness: string | null;
+  machine?: string | null;
+  os?: string | null;
+  model?: string | null;
+  parent?: string;
+  session_handles?: number;
+  sessions?: { wake: string }[];
+}

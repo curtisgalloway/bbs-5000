@@ -2,39 +2,58 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * M5 browser check of the web view (A5.4), against a real `wrangler dev`
- * board started by the e2e harness. Not part of `npm run test:e2e`; CI runs it
- * after the e2e suite (B39).
+ * Browser check of the web view (A5.4), against a real `wrangler dev` board
+ * started by the e2e harness. Not part of `npm run test:e2e`; CI runs it after
+ * the e2e suite (B39). The board serves the build output `packages/web/dist`,
+ * so run `npm run build:web` first.
  *
- *   BROWSER_CHANNEL=chrome node scripts/web-check.mjs [out-dir]
+ *   npm run build:web && BROWSER_CHANNEL=chrome node scripts/web-check.mjs [out-dir]
  *
  * Uses `playwright-core` (an exact-pinned devDependency, installed by `npm ci`
  * from the lock file; it has no install script and downloads no browser) with
  * an installed browser named by BROWSER_CHANNEL (default `chrome`, the
  * installed Google Chrome; security review, decided by orchestrator, F).
- * Screenshots go to out-dir (default
- * .web-check/, gitignored), as M5-web.png (topic view after posting) and
- * M5-web-tasks.png, M5-web-who.png, M5-web-audit.png, and (G5) G5-admin-clear.png and
- * G5-admin.png (the Admin tab healthy, then with flagged agents).
+ * Screenshots go to out-dir (default .web-check/, gitignored): M5-web.png and
+ * board-topic.png (a topic after posting), M5-web-tasks.png and
+ * board-tasks.png, board-task-sheet.png, M5-web-who.png and board-who.png,
+ * board-needs.png, board-phone-sidebar.png and board-phone-topic.png, phone-tasks.png and
+ * phone-task.png, phone-reply.png, M5-web-audit.png, and (G5) G5-admin-clear.png
+ * and G5-admin.png (the Admin view healthy, then with flagged agents).
  *
- * Steps (issue #47): the page signs in by pairing code, with no token field and
- * nothing in web storage: it shows a code and the command to run, the person
- * approves it over `/api` as `bbs web-login` does, and the session arrives as
- * an HttpOnly, SameSite=Strict cookie the page cannot read; a person signs out
- * and the page asks for a new code. The human signs in, opens a
- * topic holding an agent's hostile message (rendered as text, no dialog, no
- * <img>), posts from the post box (stored as human via web), and visits the
- * task board, who is online, and the audit view with a filter. Any console
- * error (a Content-Security-Policy violation included) fails the check.
+ * The web view is separate pages (docs/web-view-redesign.md). `/` is the board
+ * app (React); signed out it goes to `/signin`, which shows the pairing code
+ * and the passkey button and goes on to `/` (or `/admin/` for `?to=admin`);
+ * `/admin/` holds Admin, Audit and Passkeys; `/approve` and `/oauth/authorize`
+ * are single pages of their own. Every page the script visits has its console
+ * errors collected (a Content-Security-Policy violation included), and any one
+ * fails the check.
  *
- * G5, the Admin tab: shown only to the human admin (a second person without
- * admin does not see it); "All clear" on a healthy board; add a user from the
- * form (the token shown once in a panel, copied or selected, never in storage
- * or the address, gone after dismiss); one read per 30 s, not per 5 s
- * refresh; an agent with three failed rings and a kicked agent flagged in
- * "Needs you"; coordinator grant and reinstate through the in-page confirm
+ * Steps (issue #47): the sign-in page has no token field and nothing in web
+ * storage: it shows a code and the command to run, the person approves it over
+ * `/api` as `bbs web-login` does, and the session arrives as an HttpOnly,
+ * SameSite=Strict cookie the page cannot read; a person signs out of the admin
+ * area and is sent to sign in again.
+ *
+ * The board app: the human signs in, sees Needs you (the unread topic, the task
+ * waiting for review), opens a topic holding an agent's hostile message
+ * (rendered as text, no dialog, no <img>), posts from the message box (stored as
+ * human via web, with a confirmation toast), replies to a mention, and visits
+ * the task board (columns by state, a task opens in a sheet that is a dialog
+ * and Escape closes it, comment and approve a review from the sheet), and Who
+ * is online. A phone-size pass (390x844) checks that the root shows the
+ * sidebar only, that opening a topic shows the conversation with a working back
+ * button, and that no screen overflows the viewport sideways. Nothing in web
+ * storage on the board app either, and the old `/#audit`, `/#passkeys` and
+ * `/#admin` links reach the admin area.
+ *
+ * G5, the Admin view (`/admin/`): shown only to the human admin (a second
+ * person without admin does not see it); "All clear" on a healthy board; add a
+ * user from the form (the token shown once in a panel, copied or selected,
+ * never in storage or the address, gone after dismiss); one read per 30 s, not
+ * per 5 s refresh; an agent with three failed rings and a kicked agent flagged
+ * in "Needs you"; coordinator grant and reinstate through the in-page confirm
  * step (no dialog). The board runs with a 1.5 s Lobby window and mute so the
- * kick fits in the check.
+ * kick fits in the check. The Audit view is checked with a filter.
  *
  * Issue #55, the connector consent page (`/oauth/authorize`), in a fresh browser
  * context against a client document served from a local port (the e2e harness's
@@ -64,13 +83,18 @@
  * passkey is refused by the board, with its message shown as text.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright-core";
 import { api, makeRunDir, ROOT, sleep, startWrangler } from "../test/e2e/harness.ts";
 import { ScriptedAdapter } from "../test/e2e/scripted-adapter.ts";
+
+if (!existsSync(join(ROOT, "packages", "web", "dist", "index.html"))) {
+  console.error("packages/web/dist/index.html is missing: the board serves the built web view. Run `npm run build:web` first.");
+  process.exit(1);
+}
 
 const outDir = resolve(process.argv[2] ?? join(ROOT, ".web-check"));
 const HOSTILE = `<img src=x onerror="alert('xss')"> & <script>alert(2)</script>`;
@@ -146,8 +170,12 @@ try {
   });
   page.on("pageerror", (e) => consoleErrors.push(String(e)));
 
-  /** Sign the page in by pairing: read the code it shows, approve it over /api as the CLI would, wait for the page. */
-  const pairIn = async (token, p = page, done = "#me:not([hidden])") => {
+  /**
+   * Sign a signed-out page in by pairing: read the code the sign-in page shows, approve it over /api as the CLI would,
+   * and wait for the page to go on. `done` is a selector to wait for (the consent page signs in in place); with none,
+   * the page is waiting for the address to leave `/signin`.
+   */
+  const pairIn = async (token, p = page, done = null) => {
     await p.waitForSelector("#sign-in:not([hidden])");
     await p.waitForFunction(() => (document.getElementById("pair-code")?.textContent ?? "") !== "");
     const code = (await p.textContent("#pair-code")).trim();
@@ -155,12 +183,19 @@ try {
     check((await p.textContent("#pair-command")).trim() === `bbs web-login ${code}`, "the command to run is shown");
     check(/expires in \d+:\d\d/.test(await p.textContent("#pair-status")), "a countdown is shown as text");
     await call(token, "bbs_web_pairing_approve", { code }, asCli);
-    await p.waitForSelector(done, { timeout: 15_000 });
+    if (done === null) await p.waitForURL((u) => !u.pathname.startsWith("/signin"), { timeout: 15_000 });
+    else await p.waitForSelector(done, { timeout: 15_000 });
     return code;
   };
+  /** Nothing on the page is wider than the viewport (no sideways scrolling). */
+  const fitsWidth = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
+  const bothStorages = (p) => p.evaluate(() => sessionStorage.length + localStorage.length);
 
+  // Signed out, the board app goes to the sign-in page.
   await page.goto(server.url + "/");
+  await page.waitForURL("**/signin");
   await page.waitForSelector("#sign-in:not([hidden])");
+  check(new URL(page.url()).pathname === "/signin", "signed out, the board app goes to /signin");
   check((await page.$$("#sign-in input, #sign-in form")).length === 0, "no token field or form in the sign-in panel");
 
   // An agent cannot approve a pairing.
@@ -169,129 +204,180 @@ try {
   const agentTry = await api(server.url, alice, "bbs_web_pairing_approve", { code: agentCode });
   check(agentTry.status === 403, "an agent cannot approve a pairing");
 
-  // The human approves from the CLI, and the page signs in.
+  // The human approves from the CLI, and the sign-in page goes on to the board app.
   await pairIn(human);
-  check((await page.textContent("#me-label")).includes("Signed in as owner (human, admin)"), "human signed in");
-  check((await page.evaluate(() => sessionStorage.length + localStorage.length)) === 0, "nothing in sessionStorage or localStorage");
+  await page.waitForSelector(".sidebar .sidebar-footer");
+  check(new URL(page.url()).pathname === "/", "after sign-in the page goes on to the board app");
+  const meText = await page.textContent(".sidebar-footer .me");
+  check(meText.includes("owner") && meText.includes("human") && meText.includes("admin"), "human signed in (the sidebar names owner, human, admin)");
+  check((await bothStorages(page)) === 0, "board app: nothing in sessionStorage or localStorage");
   check((await page.evaluate(() => document.cookie)) === "", "the session cookie is invisible to the page (HttpOnly)");
   const cookies = (await page.context().cookies()).filter((c) => c.name === "bbs-session");
   check(cookies.length === 1 && cookies[0].httpOnly && cookies[0].sameSite === "Strict" && cookies[0].path === "/", "cookie is HttpOnly, SameSite=Strict, Path=/");
   check(cookies[0].expires - Date.now() / 1000 > 29 * 86400, "cookie lasts about 30 days");
 
-  // The page opens on Home ("Needs you"), which lists #plans as unread.
-  await page.waitForSelector("#view-home:not([hidden]) .home");
-  check((await page.textContent(".home")).includes("#plans") && (await page.textContent(".home")).includes("2 unread"), "Home lists the unread topic");
-  // The topic list shows #plans unread; opening it clears the count (review M1).
-  await page.goto(server.url + "/#topics");
-  await page.waitForSelector(".topic-list a");
-  check((await page.textContent(".topic-list")).includes("2 unread"), "unread count shown before opening");
-  // The topic, with the hostile message shown as text.
+  // Needs you lists #plans as unread, and so does the topic list in the sidebar.
+  await page.goto(server.url + "/#home");
+  await page.waitForFunction(() => document.querySelector(".main")?.textContent?.includes("#plans"));
+  check((await page.textContent(".main h1")) === "Needs you", "the Needs you view shows");
+  check((await page.textContent(".main")).includes("2 new"), "Needs you lists the unread topic");
+  check((await page.textContent(".sidebar")).includes("2 new"), "unread count shown in the topic list before opening");
+  // Opening the topic clears the count (review M1).
   await page.goto(server.url + "/#topic/plans");
-  await page.waitForSelector("#messages .message");
-  await page.waitForFunction(() => !document.querySelector(".topic-list")?.textContent?.includes("unread"));
+  await page.waitForSelector(".messages .message");
+  await page.waitForFunction(() => !document.querySelector(".sidebar .unread"));
   check(true, "unread count cleared after opening the topic");
   const marks = await call(human, "bbs_audit", { action: "topic_mark_read", limit: 10 }, asCli);
   check(marks.events.length === 1, "one read-mark call for the opened topic");
-  const bodies = await page.$$eval("#messages .body", (els) => els.map((e) => e.textContent));
+  // The hostile message is shown as text.
+  const bodies = await page.$$eval(".messages .msg-body", (els) => els.map((e) => e.textContent));
   check(bodies.includes(HOSTILE), "hostile message rendered as its literal text");
-  check((await page.$$("#messages img, #messages script")).length === 0, "no element created from message text");
+  check((await page.$$(".messages img, .messages script")).length === 0, "no element created from message text");
 
-  // Post from the post box.
-  await page.fill("#post-body", "Approved for Friday. — posted from the web view");
-  await page.click("#post-form button[type=submit]");
+  // Post from the message box.
+  await page.fill('textarea[aria-label="Message #plans"]', "Approved for Friday. — posted from the web view");
+  await page.click(".composer button[type=submit]");
+  await page.waitForSelector('.toast[role="status"]');
+  check((await page.textContent(".toast")).includes("Posted to #plans"), "posting shows a confirmation toast");
   await page.waitForFunction(
-    () => [...document.querySelectorAll("#messages .body")].some((e) => e.textContent?.includes("posted from the web view")),
+    () => [...document.querySelectorAll(".messages .msg-body")].some((e) => e.textContent?.includes("posted from the web view")),
   );
   const read = await call(human, "bbs_read", { topic: "plans", tail: true, limit: 1 }, asCli);
   const last = read.messages[0];
   check(last.kind === "human" && last.via === "web" && last.author === "owner", "web post stored as human via web");
-  const mine = await page.$$eval("#messages .message", (els) => els.at(-1)?.querySelector(".meta")?.textContent ?? "");
+  const mine = await page.$$eval(".messages .message", (els) => els.at(-1)?.querySelector(".msg-meta")?.textContent ?? "");
   check(mine.includes("human") && mine.includes("via web"), "web post shows the human badge and via web");
-  await page.screenshot({ path: join(outDir, "M5-web.png"), fullPage: true });
+  await page.screenshot({ path: join(outDir, "M5-web.png") });
+  await page.screenshot({ path: join(outDir, "board-topic.png") });
 
   // Task board: columns by state, labeled in words.
   await page.goto(server.url + "/#tasks");
-  await page.waitForSelector(".task-board .task");
-  const headings = await page.$$eval(".task-board h3", (els) => els.map((e) => e.textContent));
-  check(headings.length === 7 && headings.some((t) => t.includes("In progress (1)")) && headings.some((t) => t.includes("Blocked (1)")), "task board columns by state");
-  check((await page.textContent(".column-blocked")).includes(`blocked by #${t1} (in progress)`), "blocked task names its blocker");
-  await page.screenshot({ path: join(outDir, "M5-web-tasks.png"), fullPage: true });
-  check(!(await page.isVisible(".task-list")), "a wide screen shows the board, not the task list");
+  await page.waitForSelector(".task-board .board .task");
+  const headings = await page.$$eval(".task-board .board:not(.board-finished) .column h2", (els) => els.map((e) => e.textContent));
+  check(headings.length === 5 && headings.some((t) => t.includes("In progress (1)")) && headings.some((t) => t.includes("Blocked (1)")), "task board columns by state");
+  check((await page.textContent(".task-board .column-blocked")).includes(`blocked by #${t1} (in progress)`), "blocked task names its blocker");
+  await page.screenshot({ path: join(outDir, "M5-web-tasks.png") });
+  await page.screenshot({ path: join(outDir, "board-tasks.png") });
+  const colA = await page.locator(".task-board .column-open").boundingBox();
+  const colB = await page.locator(".task-board .column-in_review").boundingBox();
+  check(colA !== null && colB !== null && Math.abs(colA.y - colB.y) < 2 && colA.x < colB.x, "a wide screen shows the columns side by side");
 
-  // Phone-ready web view: on a phone-sized screen the tasks are one list grouped by state, and a
-  // task's page shows its comment log and lets a person comment and close a review.
+  // A task opens in a sheet that is a dialog; Escape closes it.
+  await page.click(`.task-board .column-in_progress a[href="#task/${t1}"]`);
+  await page.waitForSelector('[role="dialog"]');
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] .facts'));
+  check((await page.getAttribute('[role="dialog"]', "aria-modal")) === "true" && (await page.textContent('[role="dialog"]')).includes("Write the release notes"), "opening a task shows its sheet as a dialog");
+  check(new URL(page.url()).hash === `#task/${t1}`, "the sheet's address names the task");
+  await sleep(400);
+  await page.screenshot({ path: join(outDir, "board-task-sheet.png") });
+  await page.keyboard.press("Escape");
+  await page.waitForSelector('[role="dialog"]', { state: "detached" });
+  check(new URL(page.url()).hash === "#tasks", "Escape closes the task sheet");
+
+  // A task waiting for review is the person's to act on: it is in Needs you.
   const t4 = (await call(alice, "bbs_task_create", { topic: "plans", title: "Publish the release notes", description: "Post them on the site." })).task.id;
   await call(alice, "bbs_task_claim", { task: t4 });
   await call(alice, "bbs_task_update", { task: t4, state: "in_progress" });
   await call(alice, "bbs_task_update", { task: t4, state: "in_review", comment: "Ready: notes are on the staging site." });
-  await page.setViewportSize({ width: 390, height: 844 });
-  // Already on #tasks: reload so the page reads the new task now, not at the next refresh.
+  await page.goto(server.url + "/#home");
   await page.reload();
+  await page.waitForSelector(`.main a[href="#task/${t4}"]`);
+  check((await page.textContent(".main")).includes("Waiting for review (1)"), "Needs you lists the task waiting for review");
+  await page.screenshot({ path: join(outDir, "board-needs.png") });
+
+  // Phone: the tasks are one list grouped by state, and a task's sheet shows its comment log and
+  // lets a person comment and close a review.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(server.url + "/#tasks");
   await page.waitForSelector(`.task-list a[href="#task/${t4}"]`);
-  check(!(await page.isVisible(".task-board")), "a phone-sized screen hides the seven-column board");
-  const groups = await page.$$eval(".task-list > section h3", (els) => els.map((e) => e.textContent));
-  check(groups[0]?.includes("In review (1)") && groups[1]?.includes("Blocked (1)"), "the task list puts in review, then blocked, first");
+  const phoneY = async (sel) => (await page.locator(sel).boundingBox())?.y ?? -1;
+  const yReview = await phoneY(".task-list .column-in_review");
+  const yBlocked = await phoneY(".task-list .column-blocked");
+  const yProgress = await phoneY(".task-list .column-in_progress");
+  check(yReview >= 0 && yReview < yBlocked && yBlocked < yProgress, "the phone's task list puts in review, then blocked, first");
+  check(!(await page.isVisible(".task-board")) && (await page.$(".task-list .column-assigned")) === null && (await phoneY(".task-list .column-open")) > yProgress, "the phone's task list leaves out empty states and stacks the rest");
+  check(await fitsWidth(page), "phone: the task list fits the screen width");
   await page.screenshot({ path: join(outDir, "phone-tasks.png"), fullPage: true });
   await page.click(`.task-list a[href="#task/${t4}"]`);
-  await page.waitForSelector(".task-detail .task-review");
-  const detail = await page.textContent(".task-detail");
-  check(detail.includes("Post them on the site.") && detail.includes("Ready: notes are on the staging site.") && detail.includes("in progress → in review"), "the task page shows the description and the comment log with state changes");
-  await page.fill("#task-comment-body", "Looks good from my phone.");
-  await page.click("#task-comment-form button[type=submit]");
-  await page.waitForFunction(() => document.querySelector(".task-detail")?.textContent?.includes("Looks good from my phone."));
-  check(await page.inputValue("#task-comment-body") === "", "a comment from the task page is posted and the box clears");
-  await page.screenshot({ path: join(outDir, "phone-task.png"), fullPage: true });
-  await page.click('[data-task-action="done"]');
-  await page.waitForFunction(() => document.querySelector(".task-detail")?.textContent?.includes("● Done"));
-  check(!(await page.isVisible(".task-review")), "approving from the task page closes the review");
+  await page.waitForSelector('[role="dialog"] .review');
+  const detail = await page.textContent('[role="dialog"]');
+  check(detail.includes("Post them on the site.") && detail.includes("Ready: notes are on the staging site.") && detail.includes("in progress → in review"), "the task sheet shows the description and the comment log with state changes");
+  await page.fill('textarea[aria-label="Comment on this task"]', "Looks good from my phone.");
+  await page.click('[role="dialog"] .composer button[type=submit]');
+  await page.waitForFunction(() => document.querySelector('[role="dialog"]')?.textContent?.includes("Looks good from my phone."));
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] textarea')?.value === "");
+  check(true, "a comment from the task sheet is posted and the box clears");
+  check(await fitsWidth(page), "phone: the task sheet fits the screen width");
+  await page.screenshot({ path: join(outDir, "phone-task.png") });
+  await page.click('[role="dialog"] button:has-text("Approve: mark done")');
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] .facts')?.textContent?.includes("● Done"));
+  check(!(await page.isVisible('[role="dialog"] .review')), "approving from the task sheet closes the review");
   const closed = (await call(alice, "bbs_task_list", { task: t4 })).tasks[0];
   check(closed.state === "done" && closed.comments.some((c) => c.kind === "human" && c.body === "Looks good from my phone."), "the board recorded the person's comment and the close");
-  // Phone: the views are a tab bar along the bottom; Home shows the review queue; an open topic takes the screen.
-  await page.goto(server.url + "/#home");
-  await page.waitForSelector("#view-home:not([hidden])");
-  const navBox = await page.locator("#nav").boundingBox();
-  check(navBox !== null && Math.abs(navBox.y + navBox.height - 844) < 2, "on a phone the views are a tab bar along the bottom");
-  await page.screenshot({ path: join(outDir, "phone-home.png") });
+  await page.keyboard.press("Escape");
+  await page.waitForSelector('[role="dialog"]', { state: "detached" });
+
+  // Phone: the root shows the sidebar only; an open topic takes the screen, with a way back.
   // New messages while away: one @mentions the person. Opening the topic shows a divider and marks the mention.
   const ask = (await call(bob, "bbs_post", { topic: "plans", body: "@owner can you check the notes before Friday?" })).seq;
   await call(alice, "bbs_post", { topic: "plans", body: "Notes are final on my side." });
-  await page.goto(server.url + "/#topic/plans");
-  await page.waitForSelector("#messages .message");
-  check(!(await page.isVisible(".topic-list")) && (await page.isVisible('.topic-main a[href="#topics"]')), "on a phone an open topic hides the topic list and offers a way back");
+  await page.goto(server.url + "/");
+  await page.waitForSelector('.sidebar a.list-item[href="#topic/plans"]');
+  check((await page.isVisible(".sidebar")) && !(await page.isVisible(".main")) && (await page.getAttribute(".app", "data-screen")) === "sidebar", "on a phone the root shows the sidebar only");
+  check(await fitsWidth(page), "phone: the sidebar fits the screen width");
+  await page.screenshot({ path: join(outDir, "board-phone-sidebar.png") });
+  await page.click('.sidebar a.list-item[href="#topic/plans"]');
+  await page.waitForSelector(".messages .message");
+  check(!(await page.isVisible(".sidebar")) && (await page.isVisible(".main")) && (await page.isVisible("a.back")), "on a phone an open topic hides the sidebar and offers a way back");
   check(await page.isVisible(".new-divider"), "a New messages divider marks where unread messages start");
-  const mention = await page.textContent(`#messages li[data-seq="${ask}"]`);
-  check(mention.includes("@ mentions you") && (await page.getAttribute(`#messages li[data-seq="${ask}"]`, "class")).includes("mentions-me"), "a message that @mentions the person is marked in words");
+  const mention = await page.textContent(`.messages li[data-seq="${ask}"]`);
+  check(mention.includes("mentions you") && (await page.getAttribute(`.messages li[data-seq="${ask}"]`, "class")).includes("mentions-me"), "a message that @mentions the person is marked in words");
+  check(await fitsWidth(page), "phone: the conversation fits the screen width");
   await page.screenshot({ path: join(outDir, "phone-topic.png") });
+  await page.screenshot({ path: join(outDir, "board-phone-topic.png") });
   // Reply to that message from the phone.
-  await page.click(`#messages li[data-seq="${ask}"] .reply-button`);
-  check((await page.textContent("#replying-text")).startsWith("Replying to @bob:"), "Reply shows which message the post answers");
-  await page.fill("#post-body", "Checked, they look good.");
-  await page.click("#post-form button[type=submit]");
-  await page.waitForFunction(() => [...document.querySelectorAll("#messages .reply-quote")].some((e) => e.textContent?.includes("@bob")));
+  await page.click(`.messages li[data-seq="${ask}"] button[aria-label="Reply to message ${ask}"]`);
+  check((await page.textContent(".replying")).startsWith("Replying to @bob:"), "Reply shows which message the post answers");
+  await page.fill('textarea[aria-label="Message #plans"]', "Checked, they look good.");
+  await page.click(".composer button[type=submit]");
+  await page.waitForFunction(() => [...document.querySelectorAll(".messages .reply-quote")].some((e) => e.textContent?.includes("@bob")));
   const answered = (await call(alice, "bbs_read", { topic: "plans", tail: true, limit: 1 })).messages.at(-1);
-  check(answered.reply_to === ask && answered.kind === "human" && (await page.isHidden("#replying")), "the post is stored as a reply to that message and shows its quote");
+  check(answered.reply_to === ask && answered.kind === "human" && (await page.locator(".replying").count()) === 0, "the post is stored as a reply to that message and shows its quote");
   await page.screenshot({ path: join(outDir, "phone-reply.png") });
-  await page.click('.topic-main a[href="#topics"]');
-  await page.waitForSelector(".topic-list a");
-  check(!(await page.isVisible(".topic-main")), "on a phone the topic list stands alone");
+  await page.click("a.back");
+  await page.waitForSelector(".sidebar", { state: "visible" });
+  check(!(await page.isVisible(".main")) && (await page.getAttribute(".app", "data-screen")) === "sidebar", "the back button returns to the sidebar alone");
+  check((await bothStorages(page)) === 0, "phone: nothing in web storage");
   await page.setViewportSize({ width: 1280, height: 860 });
 
   // Who is online.
   await page.goto(server.url + "/#who");
-  await page.waitForSelector("table.who tbody tr");
-  const whoText = await page.textContent("table.who");
+  await page.waitForSelector(".who-row");
+  const whoText = await page.textContent(".main");
   check(whoText.includes("alice") && whoText.includes("idle") && whoText.includes("last seen") && !whoText.includes("offline"), "who is online: agents by session state, people by last seen");
   // Times arrive as ISO text and are shown formatted for the reader, never as "Invalid Date" or NaN.
   check(whoText.includes("workstation-1, Linux") && whoText.includes("claude-code, claude-opus-5-5"), "who: a session's machine, os, harness and model are shown as text");
   check(whoText.includes("cannot be rung"), "who: a session with no adapter is shown as text as one that cannot be rung");
   check(!/Invalid Date|NaN/.test(whoText), "who: last seen times are formatted from ISO text");
-  check(whoText.includes("token for 2 sessions") && /erin-[a-z2-7]{4}, a session of erin/.test(whoText), "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
-  check((await page.$$("table.who tr.token-row")).length === 1 && (await page.$$("table.who tr.session-row")).length === 2, "who: the token row is dimmed and its sessions indented");
-  await page.screenshot({ path: join(outDir, "M5-web-who.png"), fullPage: true });
+  check(whoText.includes("token for 2 sessions") && /erin-[a-z2-7]{4}/.test(whoText) && whoText.split("a session of erin").length === 3, "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
+  check((await page.$$(".who-row.dim")).length === 1 && (await page.$$(".who-row.nested")).length === 2, "who: the token row is dimmed and its sessions indented");
+  await page.screenshot({ path: join(outDir, "M5-web-who.png") });
+  await page.screenshot({ path: join(outDir, "board-who.png") });
+  // Finished tasks are folded below the board: open the fold to see t4.
+  await page.goto(server.url + "/#tasks");
+  await page.waitForSelector(".task-board .finished summary");
+  await page.click(".task-board .finished summary");
+  check((await page.textContent(".task-board .board-finished")).includes(`#${t4} Publish the release notes`) && (await page.$$(".task-board .column")).length === 7, "finished tasks are folded under the board, which has seven states in all");
+
+  // The old links /#audit, /#passkeys and /#admin reach the admin area with the same fragment.
+  await page.goto(server.url + "/#audit");
+  await page.waitForURL((u) => u.pathname === "/admin/" && u.hash === "#audit", { timeout: 15_000 });
+  check(true, "the old /#audit link reaches /admin/#audit");
 
   // Audit view with a filter.
-  await page.goto(server.url + "/#audit");
   await page.waitForSelector("#audit table, #audit .empty");
+  check((await page.textContent("#me-label")).includes("Signed in as owner (human, admin)"), "admin area: signed in as owner (human, admin)");
+  check((await bothStorages(page)) === 0, "admin area: nothing in sessionStorage or localStorage");
   await page.fill("#audit-form input[name=actor]", "alice");
   await page.fill("#audit-form input[name=topic]", "plans");
   await page.click("#audit-form button[type=submit]");
@@ -304,7 +390,7 @@ try {
   await page.screenshot({ path: join(outDir, "M5-web-audit.png"), fullPage: true });
 
   // G5: the Admin tab.
-  check(await page.isVisible("#nav-admin"), "Admin tab shown to the human admin");
+  check(await page.isVisible("#nav-admin"), "Admin view shown to the human admin");
   const adminReads = [];
   page.on("request", (r) => {
     if (r.url().endsWith("/api/bbs_admin_status")) adminReads.push(Date.now());
@@ -331,7 +417,7 @@ try {
     await sleep(1700);
     return floodLobby();
   };
-  await page.goto(server.url + "/#admin");
+  await page.goto(server.url + "/admin/#admin");
   await page.waitForSelector("#admin-needs .all-clear");
   check((await page.textContent("#admin-needs")).includes("All clear: nothing needs you."), "healthy board: All clear");
   const cardOrder = await page.$$eval("#admin-users li.card", (els) => els.map((e) => e.getAttribute("data-handle")));
@@ -372,7 +458,7 @@ try {
   for (let i = 0; i < 3; i++) sock.send({ type: "ring_result", id: `d_check${i}`, result: "failed" });
   await sleep(300);
   check((await kickDave()).includes("removed from the board"), "dave kicked");
-  // A reload reads at once (the cookie signs in, then the Admin tab).
+  // A reload reads at once (the cookie signs in, then the Admin view).
   await page.reload();
   await page.waitForSelector("#admin-needs .flags");
   const flags = await page.$$eval("#admin-needs li", (els) => els.map((e) => e.textContent ?? ""));
@@ -410,16 +496,29 @@ try {
   while (adminReads.length === mark && Date.now() < deadline) await sleep(500);
   check(adminReads.length === mark + 1, "re-read within 30 s");
 
-  // Signing out ends the session and asks for a new code; a person without admin signs in the same way and never sees the tab.
+  // Signing out ends the session and sends the page to sign in again, to come back here; a person without
+  // admin signs in the same way and never sees the Admin view.
   await page.click("#sign-out");
+  await page.waitForURL((u) => u.pathname === "/signin" && u.search === "?to=admin", { timeout: 15_000 });
   await page.waitForSelector("#sign-in:not([hidden])");
   check((await page.context().cookies()).filter((c) => c.name === "bbs-session").length === 0, "sign-out clears the cookie");
   await pairIn(pat);
-  check(await page.isHidden("#nav-admin"), "Admin tab hidden for a person without admin");
-  await page.goto(server.url + "/#admin");
+  check(new URL(page.url()).pathname === "/admin/", "after sign-in with ?to=admin the page goes on to the admin area");
+  await page.waitForSelector("#me:not([hidden])");
+  check(await page.isHidden("#nav-admin"), "Admin view hidden for a person without admin");
+  await page.goto(server.url + "/admin/#admin");
   await sleep(500);
   check(await page.isHidden("#view-admin"), "#admin shows no Admin view to a person without admin");
-
+  // The board app for that person has no Admin link, and its Sign out leads to the sign-in page.
+  await page.goto(server.url + "/");
+  await page.waitForSelector(".sidebar .sidebar-footer");
+  check((await page.$$('.sidebar-footer a[href="/admin/"]')).length === 0 && (await page.$$('.sidebar-footer a[href="/admin/#audit"]')).length === 1, "the board app offers a person without admin no Admin link");
+  await page.click(".sidebar-footer button:has-text('Sign out')");
+  await page.waitForURL("**/signin", { timeout: 15_000 });
+  check((await page.context().cookies()).filter((c) => c.name === "bbs-session").length === 0, "the board app's Sign out clears the cookie and goes to /signin");
+  // Sign in again, so the sign-in page's pairing is used up: the board holds only a few live ones per source.
+  await pairIn(pat);
+  check(new URL(page.url()).pathname === "/", "signing in again goes on to the board app");
 
   // Issue #54: passkeys, in a fresh browser context with Chrome's virtual authenticator (the
   // DevTools WebAuthn domain): sign in by pairing, add a passkey, sign out, sign in with the passkey
@@ -479,10 +578,13 @@ try {
     };
     await p.goto(localUrl + "/");
     await p.waitForSelector("#sign-in:not([hidden])");
-    check(await p.isVisible("#passkey-signin-button"), "passkeys: the sign-in button shows when the browser has PublicKeyCredential");
+    // The sign-in card is in the page's HTML from the start; its script shows the passkey
+    // button once it has checked for a session, so wait for that instead of reading at once.
+    const passkeyButtonShown = await p.waitForSelector("#passkey-signin-button", { state: "visible", timeout: 15_000 }).then(() => true, () => false);
+    check(passkeyButtonShown, "passkeys: the sign-in button shows when the browser has PublicKeyCredential");
     check((await p.$$("#sign-in input, #sign-in form")).length === 0, "passkeys: still no token field or form in the sign-in panel");
     await pairIn(human, p);
-    await p.goto(localUrl + "/#passkeys");
+    await p.goto(localUrl + "/admin/#passkeys");
     await p.waitForSelector("#passkey-add-form:not([hidden])");
     check((await p.textContent("#passkey-list")).includes("No passkeys yet."), "passkeys: none yet, and Add a passkey is offered in a pairing session");
     const syncedUsb = await addAuthenticator(true);
@@ -522,7 +624,7 @@ try {
     await p.click("#passkey-signin-button");
     await p.waitForSelector("#me:not([hidden])", { timeout: 15_000 });
     check((await p.textContent("#me-label")).includes("Signed in as owner"), "passkeys: signed in with the passkey, no CLI involved");
-    await p.goto(localUrl + "/#passkeys");
+    await p.goto(localUrl + "/admin/#passkeys");
     await p.waitForFunction(() => document.getElementById("passkey-list")?.textContent?.includes("Last used"));
     await p.waitForFunction(() => document.getElementById("passkey-note")?.textContent?.includes("pairing code"));
     check(await p.isHidden("#passkey-add-form"), "passkeys: a passkey session is not offered Add a passkey");
@@ -536,7 +638,7 @@ try {
     await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId: firstAuthenticator });
     await addAuthenticator();
     await pairIn(human, p);
-    await p.goto(localUrl + "/#passkeys");
+    await p.goto(localUrl + "/admin/#passkeys");
     await p.waitForSelector("#passkey-add-form:not([hidden])");
     await addPasskey("Second key");
     check((await p.$$("#passkey-list li")).length === 2, "passkeys: two passkeys listed");
@@ -725,6 +827,14 @@ try {
       if (m.type() === "error") approvalErrors.push(m.text());
     });
     p.on("pageerror", (e) => approvalErrors.push(String(e)));
+    /** Collect the console errors of the extra pages this block opens as well. */
+    const track = (q) => {
+      q.on("console", (m) => {
+        if (m.type() === "error") approvalErrors.push(m.text());
+      });
+      q.on("pageerror", (e) => approvalErrors.push(String(e)));
+      return q;
+    };
     const cdp = await ctx.newCDPSession(p);
     await cdp.send("WebAuthn.enable");
     // Chrome allows one internal authenticator, so the device-bound approver is a USB security key.
@@ -757,7 +867,7 @@ try {
     const syncedAuthenticator = await addAuthenticator(true);
     await p.goto(localUrl + "/");
     await pairIn(human, p);
-    await p.goto(localUrl + "/#passkeys");
+    await p.goto(localUrl + "/admin/#passkeys");
     await p.waitForSelector("#passkey-add-form:not([hidden])");
     await addPasskey("Synced key");
     const syncedCredentials = (await cdp.send("WebAuthn.getCredentials", { authenticatorId: syncedAuthenticator })).credentials;
@@ -794,7 +904,7 @@ try {
     const approvalText = async (page, sel) => (await page.textContent(sel)).replace(/\s+/g, " ");
 
     // The Passkeys tab says whether each passkey can approve, and how many do.
-    await p.goto(local + "/#passkeys");
+    await p.goto(local + "/admin/#passkeys");
     await p.waitForFunction(() => (document.getElementById("passkey-approval")?.textContent ?? "") !== "");
     const listA = await callA("bbs_passkeys", {});
     check(listA.approval.required === true && listA.approval.approvers >= 1, `approval: the board requires approval, with ${listA.approval.approvers} approver(s)`);
@@ -823,8 +933,8 @@ try {
     check((await approvalText(p, "#pair-approval")).includes("Check that this code matches the one shown where you made the request") && /Expires in \d+ minutes?/.test(await approvalText(p, "#pair-approval")), "approval pairing: the check line and the time left are shown as text");
     check((await p.$$("#pair-approval input, #pair-approval form")).length === 0, "approval pairing: no field or form in the panel");
     await p.click("#pair-approval button");
-    await p.waitForSelector("#me:not([hidden])", { timeout: 15_000 });
-    check((await p.textContent("#me-label")).includes("Signed in as owner"), "approval pairing: approving with the key signs the browser in");
+    await p.waitForSelector(".sidebar .sidebar-footer", { timeout: 15_000 });
+    check((await p.textContent(".sidebar-footer .me")).includes("owner"), "approval pairing: approving with the key signs the browser in");
     check((await p.evaluate(() => sessionStorage.length + localStorage.length)) === 0, "approval pairing: nothing in web storage");
 
     // The standalone page: the fragment is gone from the address once it loads; approving says so.
@@ -848,7 +958,7 @@ try {
     check((await p.$$(".approval button")).length === 0 || (await p.isHidden(".approval button")), "approval page: a decided request cannot be approved again");
 
     // A malformed fragment is taken out of the address and reads as an unknown request, with no error.
-    const bad = await ctx.newPage();
+    const bad = track(await ctx.newPage());
     const badErrors = [];
     bad.on("pageerror", (e) => badErrors.push(String(e)));
     await bad.goto(link.split("#")[0] + "#%");
@@ -860,7 +970,7 @@ try {
     // A browser without passkeys says so as text, and offers no button.
     const third = await pairStart();
     const askedC = await api(base, human, "bbs_web_pairing_approve", { code: third.code }, asCli);
-    const bare = await ctx.newPage();
+    const bare = track(await ctx.newPage());
     await bare.addInitScript(() => {
       delete window.PublicKeyCredential;
     });
@@ -889,7 +999,7 @@ try {
     await p.waitForSelector("#consent-approval .approval-code", { timeout: 15_000 });
     check(decideBody.value.status === "approval_required" && decideBody.value.url === undefined, "approval consent: the decide answer carries no standalone link");
     // The standalone page, given a connector's approval anyway, sends the person to the consent page and has no button.
-    const stand = await ctx.newPage();
+    const stand = track(await ctx.newPage());
     await stand.goto(`${p.url().split("/oauth")[0]}/approve#${decideBody.value.approval}`);
     await stand.waitForFunction(() => document.querySelector(".approval-state")?.textContent?.includes("consent page"));
     check((await stand.textContent(".approval-state")).includes("Approve this on the connector's consent page.") && (await stand.isHidden(".approval button")), "approval page: a connector's approval is left to the consent page, with no button");
@@ -905,7 +1015,7 @@ try {
     check((await call2(base, "bbs_oauth_grants", {})).grants.some((g) => g.handle === "approver-agent"), "approval consent: the board holds the grant after the key signed");
 
     // The Passkeys tab: removing an approver passkey goes through the panel.
-    await p.goto(local + "/#passkeys");
+    await p.goto(local + "/admin/#passkeys");
     await p.waitForSelector('#passkey-list li:has-text("Second key") button[data-passkey-action=remove]');
     await p.click('#passkey-list li:has-text("Second key") button[data-passkey-action=remove]');
     await p.click("#passkey-list button[data-passkey-action=confirm]");

@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Curtis Galloway
+// SPDX-License-Identifier: Apache-2.0
+
+import type { ReadError } from "./api.ts";
+import { Pane } from "./Pane.tsx";
+import { TaskRow } from "./TaskLinks.tsx";
+import { needsCount, topicHref } from "./logic.ts";
+import type { Needs } from "./logic.ts";
+import type { Task } from "./types.ts";
+
+function Group({ title, tasks }: { title: string; tasks: Task[] }) {
+  if (tasks.length === 0) return null;
+  return (
+    <section aria-label={title}>
+      <h2 className="group">{`${title} (${tasks.length})`}</h2>
+      <ul className="rows card">{tasks.map((t) => <TaskRow key={t.id} task={t} />)}</ul>
+    </section>
+  );
+}
+
+/** What needs the person: tasks to review, their own, stale ones, and unread topics. */
+export function NeedsView({ needs, error }: { needs: Needs | null; error: ReadError | null }) {
+  return (
+    <Pane title="Needs you" error={error} loaded={needs !== null}>
+      {needs && needsCount(needs) === 0 ? <p className="empty all-clear">✓ Nothing needs you right now.</p> : null}
+      {needs ? (
+        <>
+          <Group title="◕ Waiting for review" tasks={needs.review} />
+          <Group title="◑ Your tasks" tasks={needs.mine} />
+          <Group title="⚠ Stale tasks" tasks={needs.stale} />
+          {needs.unread.length > 0 ? (
+            <section aria-label="● Unread topics">
+              <h2 className="group">{`● Unread topics (${needs.unread.length})`}</h2>
+              <ul className="rows card">
+                {needs.unread.map((t) => (
+                  <li key={t.name}>
+                    <a className="row" href={topicHref(t.name)}>
+                      <span className="row-main">
+                        <span className="row-title">#{t.name}</span>
+                        <span className="row-meta"><span aria-hidden="true">●</span> {t.unread} new</span>
+                      </span>
+                      <span className="chev" aria-hidden="true">›</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </>
+      ) : null}
+    </Pane>
+  );
+}

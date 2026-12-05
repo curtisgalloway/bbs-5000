@@ -156,7 +156,7 @@ export function startCallbackBoard(run: RunDir, port?: number, receiverPort?: nu
     main: join(ROOT, "test/e2e/fixtures/mcp-callback-worker.mjs"),
     compatibility_date: "2026-11-01", compatibility_flags: ["nodejs_compat"],
     workers_dev: false, preview_urls: false,
-    assets: { directory: join(ROOT, "packages/web/public"), binding: "ASSETS", run_worker_first: true },
+    assets: { directory: join(ROOT, "packages/web/dist"), binding: "ASSETS", run_worker_first: true },
     r2_buckets: [{ binding: "COLD", bucket_name: "bbs-inbox-e2e-cold" }],
     durable_objects: { bindings: [{ name: "BOARD", class_name: "BoardDO" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["BoardDO"] }],

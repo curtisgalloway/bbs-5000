@@ -42,6 +42,8 @@ interface Script {
   listFail?: RunResult;
   createFail?: RunResult;
   deploy?: RunResult;
+  /** What `npm run build:web` returns (default: success). */
+  build?: RunResult;
   /** `build` is the id setup wrote into the generated config before the deploy. */
   health?: (ctx: { build: string; polls: number }) => { status: number; body: string };
   whoami?: (configText: string | undefined) => { code: number; value?: Record<string, unknown> };
@@ -82,6 +84,7 @@ function world(script: Script = {}): World {
   const deps: Deps = {
     async run(cmd, args, { stdin }) {
       calls.push({ cmd, args: [...args], stdin });
+      if (cmd === "npm" && args[0] === "run") return script.build ?? OK;
       if (cmd === "npm") {
         const r = script.link ?? OK;
         if (r.code === 0 && script.linkOnPath !== false) bbsPath = CLI_BIN;
@@ -155,11 +158,12 @@ describe("setup: a fresh run", () => {
       "whoami --json",
       "r2 bucket list",
       `r2 bucket create ${BUCKET}`,
+      "",
       "deploy -c packages/worker/wrangler.deploy.jsonc",
       "secret list -c packages/worker/wrangler.deploy.jsonc --format json",
       "secret bulk -c packages/worker/wrangler.deploy.jsonc",
     ]);
-    expect(w.calls.every((c) => c.cmd === "npx" && c.args[0] === "--no-install" && c.args[1] === "wrangler")).toBe(true);
+    expect(w.calls.filter((c) => c.cmd !== "npm").every((c) => c.cmd === "npx" && c.args[0] === "--no-install" && c.args[1] === "wrangler")).toBe(true);
     const gen = parseJsonc(w.files.get(`${ROOT}/packages/worker/wrangler.deploy.jsonc`) as string);
     expect((gen.routes as { pattern: string }[]).map((x) => x.pattern)).toEqual(["app.example.com", "api.example.com"]);
     expect(JSON.parse(w.files.get(CLI_CONFIG) as string).url).toBe("https://api.example.com");
@@ -212,6 +216,42 @@ describe("setup: a fresh run", () => {
     expect(w.calls.some((c) => (c.stdin ?? "").includes(token))).toBe(false);
     expect(w.fetches.join(" ")).not.toContain(token);
     expect(w.writes.filter((x) => x.text.includes(token)).map((x) => x.path)).toEqual([CLI_CONFIG]);
+  });
+});
+
+describe("setup: the web view build", () => {
+  const index = (w: World, what: (c: Call) => boolean): number => w.calls.findIndex(what);
+
+  it("runs npm run build:web from the repository root, after the generated config and before wrangler deploy", async () => {
+    const w = world();
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.ok);
+    const builds = w.calls.filter((c) => c.cmd === "npm" && c.args[0] === "run");
+    expect(builds.map((c) => c.args.join(" "))).toEqual(["run build:web"]);
+    const build = index(w, (c) => c.cmd === "npm" && c.args[0] === "run");
+    const deploy = index(w, (c) => sub(c).startsWith("deploy"));
+    expect(build).toBeGreaterThan(-1);
+    expect(build).toBeLessThan(deploy);
+    expect(w.logs.join("\n")).toContain("Built the web view.");
+  });
+
+  it("stops with a clear message and deploys nothing when the build fails", async () => {
+    const w = world({ build: { code: 1, stdout: "", stderr: "vite: cannot resolve entry\nmore" } });
+    const r = await runSetup(opts({ domain: "example.com" }), w.deps);
+    expect(r.code).toBe(EXIT.failed);
+    expect(w.logs.join("\n")).toMatch(/the web view build failed \(exit 1\): vite: cannot resolve entry\. Nothing was deployed\./);
+    expect(w.calls.some((c) => sub(c).startsWith("deploy"))).toBe(false);
+    expect(w.calls.some((c) => sub(c).startsWith("secret"))).toBe(false);
+    expect(w.files.has(CLI_CONFIG)).toBe(false);
+  });
+
+  it("--dry-run lists the build before the deploy and runs nothing", async () => {
+    const w = world();
+    await runSetup(opts({ domain: "example.com", dryRun: true }), w.deps);
+    const text = w.logs.join("\n");
+    expect(text).toContain("npm run build:web");
+    expect(text.indexOf("npm run build:web")).toBeLessThan(text.indexOf("wrangler deploy"));
+    expect(w.calls).toEqual([]);
   });
 });
 
@@ -676,7 +716,7 @@ describe("setup: health checks", () => {
 });
 
 const NPM_LINK = "npm link --workspace packages/cli";
-const npmCalls = (w: World): string[] => w.calls.filter((c) => c.cmd === "npm").map((c) => `${c.cmd} ${c.args.join(" ")}`);
+const npmCalls = (w: World): string[] => w.calls.filter((c) => c.cmd === "npm" && c.args[0] !== "run").map((c) => `${c.cmd} ${c.args.join(" ")}`);
 
 describe("setup: the bbs command on the PATH (#57)", () => {
   it("--link-cli runs npm link from the repository root, then uses bbs in the closing text", async () => {
@@ -684,7 +724,7 @@ describe("setup: the bbs command on the PATH (#57)", () => {
     const r = await runSetup(opts({ domain: "example.com", linkCli: true }), w.deps);
     expect(r.code).toBe(EXIT.ok);
     expect(npmCalls(w)).toEqual([NPM_LINK]);
-    expect(w.calls.find((c) => c.cmd === "npm")?.stdin).toBeUndefined();
+    expect(w.calls.find((c) => c.cmd === "npm" && c.args[0] === "link")?.stdin).toBeUndefined();
     const text = w.logs.join("\n");
     expect(text).toContain("Linked the bbs command");
     expect(text).toContain("Run `bbs web-login <code>`");

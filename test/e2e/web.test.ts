@@ -65,7 +65,9 @@ describe("web view at /", () => {
     const page = await get("/");
     expect(page.status).toBe(200);
     expect(page.type).toMatch(/^text\/html/);
-    expect(page.text).toContain('<script type="module" src="/app.js"></script>');
+    // The board app's built page: one root element, scripts only by src.
+    expect(page.text).toContain('<div id="root">');
+    expect(page.text).not.toMatch(/<script(?![^>]*\bsrc=)/);
     expect(page.csp).toContain("default-src 'none'");
     expect(page.csp).toContain("script-src 'self'");
     expect(page.csp).not.toMatch(/unsafe-inline|unsafe-eval|https?:/);
@@ -73,10 +75,21 @@ describe("web view at /", () => {
     expectSecurityHeaders(page.headers, "/");
   });
 
-  it("serves the script, renderer and style sheet, none of them loading anything from elsewhere", async () => {
+  it("serves the no-build pages (sign-in, admin area) and their scripts and style sheets, none loading anything from elsewhere", async () => {
+    for (const path of ["/signin", "/admin/"]) {
+      const page = await get(path);
+      expect(page.status, path).toBe(200);
+      expect(page.type, path).toMatch(/^text\/html/);
+      expect(page.text, path).toContain('href="/tokens.css"');
+      expectSecurityHeaders(page.headers, path);
+    }
+    expect((await get("/signin")).text).toContain('src="/signin-page.js"');
+    expect((await get("/admin/")).text).toContain('src="/admin.js"');
     for (const [path, type] of [
-      ["/app.js", /javascript/],
+      ["/signin-page.js", /javascript/],
+      ["/admin.js", /javascript/],
       ["/render.js", /javascript/],
+      ["/tokens.css", /^text\/css/],
       ["/style.css", /^text\/css/],
     ] as const) {
       const r = await get(path);

@@ -3,275 +3,162 @@ SPDX-FileCopyrightText: 2026 Curtis Galloway
 SPDX-License-Identifier: Apache-2.0
 */
 
-/* The web view. System fonts only (no external fonts). Status is carried by
-   text and shape; the colors here only repeat it (design §12). */
+/* The no-build pages: sign-in, the admin area, the approving page and the
+   connector consent page. Colors, sizes and the look of buttons, fields and
+   badges come from tokens.css, which each page links first. System fonts only.
+   Status is carried by text and shape; the colors here only repeat it (design §12). */
 
-:root {
-  color-scheme: light dark;
-  --fg: #1d1d1f;
-  --bg: #fbfbfa;
-  --muted: #5f6368;
-  --line: #d6d6d2;
-  --panel: #ffffff;
-  --accent: #1f4e9a;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: 15px;
-  line-height: 1.45;
+h1, h2, h3 { line-height: 1.2; }
+h2 { font-size: 1.4rem; margin: 0 0 0.6rem; }
+h3 { font-size: 1.05rem; margin: 1.2rem 0 0.5rem; }
+p { margin: 0.5rem 0; }
+.note, .description, .empty { color: var(--muted); font-size: 0.92rem; }
+.shape { font-style: normal; }
+
+/* Centered pages: sign-in, approval, consent. */
+.centered { min-height: 100dvh; display: flex; justify-content: center; align-items: flex-start; padding: 24px 16px; }
+.center-card { width: min(100%, 34rem); margin: auto 0; }
+.brand-title { font-size: 1.1rem; letter-spacing: 0.06em; text-align: center; margin: 0 0 16px; color: var(--muted); }
+.panel {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 20px 24px; margin: 0 0 16px;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #ececec;
-    --bg: #161617;
-    --muted: #a3a3a8;
-    --line: #3a3a3d;
-    --panel: #1f1f21;
-    --accent: #8fb3ff;
-  }
+.panel > :first-child { margin-top: 0; }
+.panel > :last-child { margin-bottom: 0; }
+.sign-in .pair-code, .approval-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; letter-spacing: 0.15em;
 }
+.pair-code { font-size: 2.4rem; margin: 0.25rem 0 0.75rem; overflow-wrap: anywhere; }
+.pair-command { display: inline-block; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 1rem; overflow-wrap: anywhere; }
+.passkey-block { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 
-* { box-sizing: border-box; }
-body { margin: 0; color: var(--fg); background: var(--bg); }
-code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.92em; }
-
-.top {
-  display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap;
-  padding: 0.6rem 1.2rem; border-bottom: 1px solid var(--line); background: var(--panel);
-}
-.top h1 { font-size: 1.15rem; margin: 0; letter-spacing: 0.04em; }
-nav { display: flex; gap: 1rem; }
-nav a { color: var(--accent); text-decoration: none; padding: 0.2rem 0; border-bottom: 2px solid transparent; }
-nav a[aria-current="page"] { border-bottom-color: currentColor; font-weight: 600; }
-.me { margin-left: auto; display: flex; gap: 0.8rem; align-items: center; color: var(--muted); }
-
-main { padding: 1rem 1.2rem; }
-[hidden] { display: none !important; }
-
+/* A page-level message: a word, a shape and a solid border, never only a hue. */
 .error {
-  margin: 0.8rem 1.2rem 0; padding: 0.5rem 0.8rem; border: 2px solid currentColor;
-  border-radius: 4px; font-weight: 600;
+  margin: 0 0 16px; padding: 10px 14px; border: 2px solid var(--danger); border-radius: var(--radius);
+  background: var(--panel); font-weight: 600;
 }
 .error::before { content: "⚠ "; }
-.note, .description, .empty { color: var(--muted); font-size: 0.92rem; }
 
-.sign-in { max-width: 32rem; }
-.sign-in form { display: flex; flex-direction: column; gap: 0.5rem; }
-.pair-code { font-family: ui-monospace, monospace; font-size: 2.4rem; font-weight: 700; letter-spacing: 0.15em; margin: 0.25rem 0 0.75rem; }
-.pair-command { font-size: 1.05rem; }
-input, textarea, button { font: inherit; color: inherit; }
-input, textarea {
-  padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 4px; background: var(--panel);
+/* The admin area: a header bar and a content column. */
+.top {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px;
+  padding: 6px 16px; padding-top: max(6px, env(safe-area-inset-top));
+  background: var(--panel); border-bottom: 1px solid var(--line);
 }
-button {
-  padding: 0.35rem 0.9rem; border: 1px solid var(--accent); border-radius: 4px;
-  background: transparent; color: var(--accent); cursor: pointer; align-self: flex-start;
+.brand { display: flex; align-items: baseline; gap: 14px; }
+.top h1 { font-size: 1.1rem; margin: 0; letter-spacing: 0.04em; }
+.board-link { display: inline-flex; align-items: center; min-height: var(--tap); text-decoration: none; font-weight: 600; }
+.board-link::before { content: "← "; margin-right: 0.25em; }
+.top nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.top nav a {
+  display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 14px; border-radius: 10px;
+  color: var(--text); text-decoration: none;
 }
+.top nav a:hover { background: var(--bg); }
+.top nav a[aria-current="page"] { background: var(--bg); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); }
+.me { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 
-.topics-layout { display: grid; grid-template-columns: minmax(12rem, 18rem) 1fr; gap: 1.5rem; }
-/* Topic list, laid out like a chat app's channel list. */
-.board-name { font-size: 1.5rem; margin: 0.2rem 0 0.6rem; }
-.topic-filter { width: 100%; border-radius: 8px; padding: 0.5rem 0.7rem; margin-bottom: 0.6rem; }
-.topic-list ul { list-style: none; padding: 0; margin: 0; }
-.topic-group summary { color: var(--muted); font-weight: 600; font-size: 0.9rem; padding: 0.6rem 0 0.2rem; cursor: pointer; }
-.topic-row {
-  display: flex; align-items: baseline; gap: 0.5rem; padding: 0.45rem 0.6rem; border-radius: 8px;
-  color: var(--muted); text-decoration: none; font-size: 1.05rem;
-}
-.topic-row .hash { font-weight: 400; }
-.topic-row .name { overflow-wrap: anywhere; }
-.has-unread .topic-row { color: var(--fg); font-weight: 700; }
-.topic-row .unread { margin-left: auto; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
-.topic-row .dot { font-size: 0.6rem; vertical-align: middle; }
-.topic-row[aria-current="page"] { background: var(--line); color: var(--fg); font-weight: 700; }
-.unread { font-weight: 600; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+main.wide { max-width: 72rem; margin: 0 auto; padding: 16px; padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+main.wide > .error, .top + .error { margin: 16px 16px 0; }
 
-/* An open topic: header, messages with avatars, replies, mentions, the new-messages divider. */
-.topic-head { display: flex; align-items: flex-start; gap: 0.6rem; }
-.topic-head h2 { margin: 0.2rem 0 0; }
-.topic-head .description { margin: 0.1rem 0 0.4rem; }
-.topic-head .back { font-size: 1.5rem; text-decoration: none; color: var(--fg); padding: 0 0.3rem; }
-#messages { max-height: 60vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
-.messages { list-style: none; margin: 0; padding: 0; }
-.message {
-  display: grid; grid-template-columns: 2.4rem 1fr; column-gap: 0.6rem;
-  padding: 0.55rem 0.8rem; border-left: 4px solid transparent;
+/* Cards: one look for every boxed thing. */
+.card-form, .needs-you, .token-panel, .passkey-list li, .card, table.audit {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.message > * { grid-column: 2; }
-.message .avatar { grid-column: 1; grid-row: 1 / span 3; }
-.message .reply-quote + .avatar { grid-row: 2 / span 3; }
-.avatar {
-  width: 2.4rem; height: 2.4rem; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-  font-size: 0.85rem; font-weight: 700; color: #fff; margin-top: 0.15rem;
-}
-.avatar-c0 { background: #1f4e9a; } .avatar-c1 { background: #8a3b12; } .avatar-c2 { background: #2d6a4f; } .avatar-c3 { background: #6b3fa0; }
-.avatar-c4 { background: #9c2f55; } .avatar-c5 { background: #4a5568; } .avatar-c6 { background: #00676b; } .avatar-c7 { background: #7a5c00; }
-.message.system { color: var(--muted); font-size: 0.9rem; }
-.message .meta { font-size: 0.8rem; color: var(--muted); }
-.message .author { color: var(--fg); font-size: 1rem; margin-right: 0.2rem; }
-.message .body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.1rem; font-size: 1.02rem; }
-.reply-quote { font-size: 0.85rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 0.15rem; }
-.reply-quote strong { color: var(--fg); }
-.message.mentions-me { border-left-color: var(--fg); background: color-mix(in srgb, #e0a800 14%, var(--panel)); }
-.mention-flag { font-weight: 700; color: var(--fg); }
-.reply-button { border: none; padding: 0.3rem 0.5rem; margin-left: 0.2rem; min-height: 1.75rem; font-size: 0.82rem; color: var(--muted); }
-.reply-button:hover, .reply-button:focus { color: var(--accent); }
-.new-divider { display: flex; align-items: center; gap: 0.6rem; margin: 0.4rem 0.8rem; color: var(--fg); font-weight: 700; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
-.new-divider::before, .new-divider::after { content: ""; flex: 1; border-top: 2px solid currentColor; }
-.post-form { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.8rem; }
-.composer { display: flex; gap: 0.5rem; align-items: flex-end; }
-.composer textarea { flex: 1; border-radius: 12px; padding: 0.55rem 0.8rem; resize: vertical; }
-.replying { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
-.replying button { border: none; padding: 0 0.4rem; color: var(--muted); }
+.card-form, .needs-you, .token-panel { padding: 16px 20px; margin: 0 0 16px; }
 
-/* Badges: shape + word; the border style differs too, so nothing rests on hue. */
-.badge { display: inline-block; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 3px; font-size: 0.82rem; white-space: nowrap; }
-.kind-human { border: 2px solid var(--fg); font-weight: 700; }
+/* Forms: labels over fields, the main action filled. */
+.filters { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; }
+.filters label, .oauth-field label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
+.filters h3 { flex-basis: 100%; margin: 0; color: var(--text); }
+.form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.confirm { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 8px; }
+.confirm p { margin: 4px 0 8px; font-weight: 600; }
+.confirm button { margin-right: 8px; }
+
+/* Badges beyond tokens.css: a shape, a word, and a border that differs by kind. */
+.kind-human, .status-kicked, .result-denied, .result-error, .stale-flag, .flag { border: 2px solid var(--text); font-weight: 700; }
 .kind-agent { border-style: dashed; }
 .kind-system { border-style: dotted; }
-.status-kicked, .result-denied, .result-error, .stale-flag { border: 2px solid var(--fg); font-weight: 700; }
 .session-busy { font-weight: 700; }
 
-.task-board { display: grid; grid-template-columns: repeat(7, minmax(10rem, 1fr)); gap: 0.6rem; overflow-x: auto; }
-.column { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 0.4rem; min-height: 6rem; }
-.column h3 { font-size: 0.9rem; margin: 0.2rem 0 0.4rem; }
-.column ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
-.task { border: 1px solid var(--line); border-radius: 4px; padding: 0.35rem 0.45rem; overflow-wrap: anywhere; }
-.task.stale { border-style: dashed; border-width: 2px; }
-.task .meta { font-size: 0.8rem; color: var(--muted); }
-
-table { border-collapse: collapse; width: 100%; background: var(--panel); }
-th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-td.detail { font-family: ui-monospace, Menlo, monospace; font-size: 0.8rem; overflow-wrap: anywhere; max-width: 32rem; }
-.filters { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: flex-end; margin-bottom: 0.6rem; }
-.filters label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.2rem; }
-
-/* Admin tab (G5). Dark cockpit: healthy cards carry no badge or heavy border;
-   a flagged item gets a shape, a word and a solid 2px border, never only a hue. */
-select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
-.needs-you { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 0.4rem 0.8rem; margin-bottom: 1rem; }
-.needs-you h3 { margin: 0.2rem 0 0.4rem; font-size: 1rem; }
-.all-clear { margin: 0.3rem 0; }
-.flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
-.flag-item { border: 2px solid var(--fg); border-radius: 4px; padding: 0.4rem 0.6rem; }
-.flag-item p { margin: 0.25rem 0; }
-.flag { border: 2px solid var(--fg); font-weight: 700; }
-.token-panel { border: 2px dashed var(--fg); border-radius: 4px; padding: 0.4rem 0.8rem; margin-bottom: 1rem; max-width: 48rem; }
-.token-panel h3 { margin: 0.2rem 0 0.4rem; font-size: 1rem; }
-#token-value { display: block; width: 100%; margin: 0.3rem 0; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-.passkey-list { list-style: none; padding: 0; margin: 0 0 1rem; max-width: 40rem; }
-.passkey-list li { border: 1px solid var(--line); border-radius: 4px; padding: 0.4rem 0.8rem; margin-bottom: 0.5rem; }
-.passkey-list p { margin: 0.2rem 0; }
-.actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.4rem; }
-.confirm { border-top: 1px solid var(--line); margin-top: 0.4rem; padding-top: 0.3rem; }
-.confirm p { margin: 0.2rem 0 0.4rem; font-weight: 600; }
-.user-add { margin: 0.4rem 0 1rem; }
-.user-group h3 { font-size: 1rem; margin: 1rem 0 0.4rem; }
-.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.6rem; }
-.card { border: 1px solid var(--line); border-radius: 4px; background: var(--panel); padding: 0.45rem 0.6rem; overflow-wrap: anywhere; }
-.card.flagged { border: 2px solid var(--fg); }
-.card .tags, .card .role { font-size: 0.85rem; color: var(--muted); }
-.card dl, dl.export { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 0.6rem; margin: 0.4rem 0 0; font-size: 0.88rem; }
+/* Admin view (G5). A healthy board shows no badge and no heavy border; a flagged item
+   gets a shape, a word and a solid 2px border, never only a hue. */
+.needs-you h3 { margin: 0 0 8px; }
+.all-clear { margin: 4px 0; }
+.flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.flag-item { border: 2px solid var(--text); border-radius: var(--radius); padding: 10px 14px; }
+.flag-item p { margin: 4px 0; }
+.token-panel { border: 2px dashed var(--text); max-width: 48rem; }
+.token-panel h3 { margin: 0 0 8px; }
+#token-value { display: block; width: 100%; margin: 6px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.user-group h3 { margin: 20px 0 8px; }
+.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 12px; }
+.card { padding: 12px 16px; overflow-wrap: anywhere; }
+.card.flagged { border: 2px solid var(--text); }
+.card .tags, .card .role { font-size: 0.9rem; color: var(--muted); }
+.card dl, dl.export { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0 0; font-size: 0.92rem; }
 .card dt, dl.export dt { color: var(--muted); }
 .card dd, dl.export dd { margin: 0; }
+.passkey-list { list-style: none; padding: 0; margin: 0 0 16px; max-width: 40rem; display: flex; flex-direction: column; gap: 10px; }
+.passkey-list li { padding: 12px 16px; }
+.passkey-list p { margin: 4px 0; }
 
-/* Task list (narrow screens) and a task's own page. */
-.task-list { display: none; }
-.task-list h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
-.task-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
-.task-finished summary { cursor: pointer; margin-top: 0.8rem; font-weight: 600; }
-.task a { color: inherit; }
-.task-detail { max-width: 48rem; }
-.task-detail.stale { border-left: 3px dashed var(--fg); padding-left: 0.6rem; }
-.task-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; margin: 0.4rem 0 0.8rem; }
-.task-facts dt { color: var(--muted); }
-.task-facts dd { margin: 0; overflow-wrap: anywhere; }
-.task-description { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 4px; padding: 0.5rem 0.6rem; }
-.task-review { border: 2px solid var(--fg); border-radius: 4px; padding: 0.3rem 0.7rem; margin: 0.8rem 0; }
-.task-review h3 { margin: 0.3rem 0; font-size: 1rem; }
-.task-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
-.task-actions button { padding: 0.5rem 1rem; border-width: 2px; }
-.task-comments .state-change { font-style: italic; }
-#view-task .post-form { max-width: 48rem; }
-
-/* Wide screens: like a desktop chat app, the topic list and the open topic fill the window side by
-   side; the list and the messages scroll on their own, and the message box stays at the bottom. */
-@media (min-width: 801px) {
-  #view-topics .topics-layout { height: calc(100dvh - 6.5rem); min-height: 24rem; }
-  .board-name { display: none; }
-  #view-topics aside { overflow-y: auto; border-right: 1px solid var(--line); padding-right: 1rem; }
-  #view-topics .topic-main { display: flex; flex-direction: column; min-height: 0; }
-  #view-topics .topic-main #messages { flex: 1; max-height: none; min-height: 8rem; }
-}
-
-/* Home ("Needs you"). */
-.home h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
-.home ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; max-width: 48rem; }
-.all-clear { font-size: 1rem; }
-.phone-only { display: none; }
-
-@media (max-width: 800px) {
-  /* Phone: a compact header, and the views as a tab bar along the bottom (thumb reach). */
-  .top { gap: 0.5rem; padding: 0.4rem 0.8rem; padding-top: max(0.4rem, env(safe-area-inset-top)); }
-  .top h1 { font-size: 1rem; }
-  .me { font-size: 0.85rem; gap: 0.5rem; }
-  nav {
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-    gap: 0; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-  nav a {
-    flex: 1 0 auto; min-width: 3.4rem; text-align: center; padding: 0.7rem 0.3rem; font-size: 0.92rem;
-    border-bottom: none; border-top: 3px solid transparent;
-  }
-  nav a[aria-current="page"] { border-top-color: currentColor; }
-  main { padding: 0.8rem 0.8rem calc(4.5rem + env(safe-area-inset-bottom)); }
-  .phone-only { display: block; }
-  .topics-layout { grid-template-columns: 1fr; }
-  #view-topics.has-topic aside { display: none; }
-  #view-topics:not(.has-topic) .topic-main { display: none; }
-  .post-form textarea, .topic-filter { font-size: 16px; } /* 16px or more: iOS does not zoom into the field. */
-  /* An open topic on a phone: the header sticks to the top, the page scrolls, the message box sits above the tabs. */
-  .topic-head { position: sticky; top: 0; z-index: 5; background: var(--bg); margin: -0.8rem -0.8rem 0; padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--line); }
-  .topic-head h2 { font-size: 1.2rem; }
-  .topic-head .description { font-size: 0.85rem; margin: 0; }
-  #messages { max-height: none; overflow: visible; border: none; background: transparent; margin: 0 -0.8rem; }
-  .message { padding: 0.5rem 0.8rem; }
-  .message .via { display: none; } /* Kept on wide screens; on a phone the name, kind and time are enough. */
-  #post-form {
-    position: fixed; left: 0; right: 0; bottom: calc(2.9rem + env(safe-area-inset-bottom)); z-index: 9;
-    margin: 0; padding: 0.5rem 0.8rem; background: var(--bg); border-top: 1px solid var(--line);
-  }
-  .post-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-  .composer textarea { resize: none; min-height: 2.6rem; }
-  .composer textarea:not(:focus):placeholder-shown { height: 2.6rem; }
-  /* Room for the pinned message box at its tallest (focused, replying), so the last message stays visible. */
-  #view-topics.has-topic { padding-bottom: 8rem; }
-  .task-board { display: none; }
-  .task-list { display: block; }
-  .task { padding: 0.55rem 0.6rem; }
-}
+/* Audit log: a table on a wide screen. */
+table.audit { border-collapse: separate; border-spacing: 0; width: 100%; overflow: hidden; font-size: 0.92rem; }
+.audit th, .audit td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.audit th { color: var(--muted); font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.audit tbody tr:last-child td { border-bottom: none; }
+.audit td.detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; overflow-wrap: anywhere; max-width: 32rem; }
 
 /* Connector consent page (issue #55). */
-.oauth-panel { max-width: 40rem; }
-.oauth-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; margin: 0.6rem 0; }
+.oauth-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 10px 0; }
 .oauth-facts dt { color: var(--muted); }
 .oauth-facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
-.oauth-warning { border: 2px solid var(--fg); border-radius: 4px; padding: 0.4rem 0.7rem; }
+.oauth-warning { border: 2px solid var(--danger); border-radius: var(--radius); padding: 8px 14px; background: var(--panel); }
 .oauth-warning::before { content: "⚠ "; }
-.oauth-field { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.7rem 0; max-width: 24rem; }
-.oauth-panel .actions button { padding: 0.45rem 1.4rem; border-width: 2px; }
+.oauth-field { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; }
+.oauth-field input, .oauth-field select { width: 100%; }
+.oauth-panel .actions { margin-top: 16px; }
 h2[tabindex="-1"]:focus { outline: none; }
 
 /* The approval panel (issue #54): the match code is large, monospace and boxed, never color alone. */
-.approval { max-width: 40rem; margin: 0.8rem 0; }
-.approval-what { font-weight: 600; margin: 0.4rem 0; overflow-wrap: anywhere; }
-.approval-code { font-family: ui-monospace, monospace; font-size: 2.4rem; font-weight: 700; letter-spacing: 0.15em; border: 2px solid var(--fg); border-radius: 4px; display: inline-block; padding: 0.2rem 0.8rem; margin: 0.25rem 0; }
-.approval-state { margin: 0.5rem 0; }
-.approval .note { margin: 0.2rem 0; }
-.approval button { padding: 0.45rem 1.4rem; border-width: 2px; margin-top: 0.4rem; }
+.approval { margin: 12px 0; }
+.approval-what { font-weight: 600; margin: 6px 0; overflow-wrap: anywhere; }
+.approval-code { font-size: 2.4rem; border: 2px solid var(--text); border-radius: var(--radius); display: inline-block; padding: 2px 14px; margin: 4px 0; }
+.approval-state { margin: 8px 0; }
+.approval .note { margin: 4px 0; }
+.approval button { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; padding: 0 22px; margin-top: 8px; }
 
-/* Who tab (issue #27): session handles sit under the token they run under. */
-table.who tr.session-row td:first-child { padding-left: 1.6rem; }
-table.who tr.token-row td { color: var(--muted); }
-.token-holder { font-size: 0.85rem; color: var(--muted); }
+/* Phone: the header wraps, forms stack, and the audit table reads as stacked cards. */
+@media (max-width: 700px) {
+  .centered { padding: 16px 12px; }
+  .panel { padding: 16px; }
+  .pair-code, .approval-code { font-size: 1.9rem; }
+
+  .top { padding: 4px 12px; padding-top: max(4px, env(safe-area-inset-top)); gap: 0 12px; }
+  .brand { flex: 1 1 auto; justify-content: space-between; }
+  .top nav { order: 3; flex: 1 0 100%; border-top: 1px solid var(--line); padding-top: 4px; }
+  .top nav a { flex: 1 1 0; justify-content: center; padding: 0 8px; }
+  .me { order: 2; margin-left: 0; gap: 8px; }
+  #me-label { display: none; }
+  main.wide { padding: 12px; }
+  main.wide > .error, .top + .error { margin: 12px 12px 0; }
+
+  .filters { flex-direction: column; align-items: stretch; }
+  .filters label { width: 100%; }
+  .filters input, .filters select { width: 100%; }
+  .form-actions { flex-direction: column; }
+  .form-actions button { width: 100%; }
+  .actions button { flex: 1 1 auto; }
+  .cards { grid-template-columns: 1fr; }
+
+  table.audit, .audit thead, .audit tbody, .audit tr, .audit td { display: block; }
+  table.audit { background: none; border: none; }
+  .audit thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .audit tr { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 14px; margin-bottom: 12px; }
+  .audit td { display: flex; gap: 12px; padding: 4px 0; border-bottom: none; max-width: none; overflow-wrap: anywhere; }
+  .audit td::before { content: attr(data-label); flex: 0 0 5.5rem; color: var(--muted); font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; padding-top: 0.15em; }
+  .audit td.detail { max-width: none; }
+}

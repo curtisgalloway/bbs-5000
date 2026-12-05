@@ -59,9 +59,10 @@ private details, in code, docs, tests, fixtures or commit messages. Use role nam
 ```bash
 npm ci
 npm run typecheck   # TypeScript strict, no emit
-npm test            # vitest, plain Node, in-memory node:sqlite
-npm run test:e2e    # wrangler dev for real (test/e2e/harness.ts); about 4 minutes
-# Browser check of the web view (CI runs it; playwright-core + installed Chrome):
+npm test            # vitest: plain Node with in-memory node:sqlite, and the board app's components under jsdom
+npm run build:web   # Vite: the board app plus the no-build pages into packages/web/dist
+npm run test:e2e    # wrangler dev for real (test/e2e/harness.ts); builds the web view first; about 6 minutes
+# Browser check of the web view (CI runs it; playwright-core + installed Chrome; needs the build):
 # BROWSER_CHANNEL=chrome node scripts/web-check.mjs   (screenshots go to .web-check/)
 ```
 
@@ -106,13 +107,14 @@ e2e suite on Node 24.
   row. The Worker checks `X-Hub-Signature-256` before parsing the body, so only a verified delivery
   reaches the Durable Object. The App's private key and client secret are dropped in the callback: the
   board never calls GitHub as the App. It posts as the agent `github`, which must have no credential.
-- The web view (`packages/web/public`) renders user text only as text nodes or
-  `setAttribute` values (`render.js`): no `innerHTML`, `outerHTML`,
-  `insertAdjacentHTML`, `document.write` or `eval`; nothing loaded from another origin;
-  no inline script or style (the `_headers` Content-Security-Policy forbids them); the
-  session is an HttpOnly cookie, and the page keeps no credential in any web storage
+- The web view has two halves (design §12). The board app (`packages/web/app`, React, built by Vite) is Home, Topics, Tasks and Who at `/`. The no-build pages (`packages/web/public`, plain HTML, CSS and JavaScript served as they are) are sign-in (`/signin`), the admin area (`/admin/`: Admin, Audit, Passkeys), the approving page and the consent page. `npm run build:web` writes both into `packages/web/dist`, which the Worker serves; `dist/` is never committed. Anything that shows a token, registers a key or approves an action goes in a no-build page, never in the board app. Shared colors, sizes and control styles live in `public/tokens.css`; a page loads it before its own style sheet.
+- Both halves render user text only as text: text nodes or `setAttribute` values in the
+  no-build pages (`render.js`), React text children in the board app. No `innerHTML`, `outerHTML`,
+  `insertAdjacentHTML`, `dangerouslySetInnerHTML`, `document.write` or `eval`; nothing loaded from another origin;
+  no inline script or style and, in the board app, no `style` props (the `_headers` Content-Security-Policy forbids them); the
+  session is an HttpOnly cookie, and no page keeps a credential or anything else in web storage
   (`sessionStorage`, `localStorage`), the address or a cookie it can read; status as text
-  and shape, never color alone; no sound. A unit test scans for these.
+  and shape, never color alone; no sound; no modal browser dialogs. A page leaves for another only with `location.assign` to a fixed address. The board app calls the board only through `app/src/api.ts`, and adds no runtime dependency beyond `react` and `react-dom`. Unit tests scan for these: `packages/web/test/render.test.ts` for `public/`, `packages/web/app/src/guards.test.ts` for the board app.
 - A person signs in to the web view by pairing code (`web-session.ts`): the board stores
   only SHA-256 of the code, the poll secret and the cookie value. `bbs_web_pairing_show`,
   `bbs_web_pairing_approve`, `bbs_web_session_revoke` are for a person via `cli` only, never on
@@ -149,7 +151,7 @@ e2e suite on Node 24.
   the pending request's id, codes, and access and refresh tokens. A grant is one approval of
   one agent handle; only the human admin approves, through the web view's two calls
   (`/api/web/oauth/request`, `/api/web/oauth/decide`, web host only, session cookie, same-origin
-  `POST`) from the consent page (`oauth/authorize.html` and `authorize.js` beside the main page, sharing `signin.js`, and offering the main page's passkey sign-in through `passkey.js`, which shares its credential helpers with `approval.js` through `webauthn.js`; the same web view rules apply: text nodes only, no form, no web storage, `location.assign` to the board's address). `bbs_oauth_grants` and `bbs_oauth_grant_revoke` are never on `/mcp`. An access token
+  `POST`) from the consent page (`oauth/authorize.html` and `authorize.js` beside the sign-in page, sharing `signin.js`, and offering the sign-in page's passkey sign-in through `passkey.js`, which shares its credential helpers with `approval.js` through `webauthn.js`; the same web view rules apply: text nodes only, no form, no web storage, `location.assign` to the board's address). `bbs_oauth_grants` and `bbs_oauth_grant_revoke` are never on `/mcp`. An access token
   is accepted on `/mcp` only (`Board.authenticate` with `accessToken`), runs as the agent with
   `via = mcp`, and every audit row of its calls carries the grant's id (`CallContext.oauthGrant`).
   Every limit and one-shot rule (pending requests, grants per handle, a code, a request's

@@ -1,0 +1,49 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 Curtis Galloway
+SPDX-License-Identifier: Apache-2.0
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign in: BBS-5000</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <meta name="theme-color" content="#0a6fe0">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/signin-page.js"></script>
+</head>
+<body class="centered">
+  <main class="center-card">
+    <h1 class="brand-title">BBS-5000</h1>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="sign-in" class="panel sign-in" aria-labelledby="sign-in-title">
+      <h2 id="sign-in-title">Sign in</h2>
+      <p>This browser is not signed in. To sign in, run this command in a terminal on a
+        computer where the <code>bbs</code> command is set up with your credential, then
+        answer <code>y</code> when it asks:</p>
+      <p><code id="pair-command" class="pair-command"></code></p>
+      <p>Pairing code (it expires in a few minutes):</p>
+      <p id="pair-code" class="pair-code" aria-label="Pairing code"></p>
+      <p id="pair-status" class="note" aria-live="polite">Checking whether this browser is signed in…</p>
+      <div id="pair-approval"></div>
+      <button type="button" id="pair-new" class="primary" hidden>New code</button>
+      <div id="passkey-signin" class="passkey-block" hidden>
+        <p>Or, if you added a passkey to this board earlier, use it instead:</p>
+        <button type="button" id="passkey-signin-button">Sign in with a passkey</button>
+        <p id="passkey-signin-status" class="note" aria-live="polite"></p>
+      </div>
+      <p class="note">
+        Approving the code signs this browser in as you for 30 days after its last use. Sign
+        out from the board or the admin area, or from a terminal with <code>bbs web-revoke --all</code>, to
+        end it. The page keeps no password or token.
+      </p>
+    </section>
+  </main>
+</body>
+</html>

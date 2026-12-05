@@ -310,7 +310,7 @@ again is safe.
    tell which build it is talking to. With `--require-approval` it adds
    `BBS_REQUIRE_APPROVAL=1` (and, with `--approver-allow-synced`,
    `BBS_APPROVER_ALLOW_SYNCED=1`); without the flags neither is written.
-4. Deploys with that file (`wrangler deploy -c ...`).
+4. Builds the web view first (`npm run build:web`, which writes `packages/web/dist`; setup stops without deploying if the build fails), then deploys with that file (`wrangler deploy -c ...`).
 5. Looks at the board's secrets, then (for a fresh install or `--rotate-admin-token`)
    makes the admin token on your machine and saves it, with the API URL, in the `bbs`
    config (`~/.config/bbs/config.json`, or the file named by `BBS_CONFIG`; mode 600). If
