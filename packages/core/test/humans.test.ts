@@ -65,8 +65,8 @@ describe("bootstrap rotation (B17)", () => {
     const auth = f.board.authenticate(ADMIN_TOKEN, { via: "cli" });
     expect(auth).toMatchObject({ ok: false, reason: "revoked_token" });
     expect(f.auditRows().at(-1)).toMatchObject({ actor: ADMIN, action: "auth", result: "denied" });
-    // Even a call that skipped sign-in would have no admin power left.
-    expect(fail(f.board.act(f.ctx(ADMIN, "cli"), "admin_user_add", { handle: "x" })).error.code).toBe("forbidden");
+    // Even a call that skipped sign-in is refused: the person is retired (issue #5), so the caller check stops it before any admin power is looked at.
+    expect(fail(f.board.act(f.ctx(ADMIN, "cli"), "admin_user_add", { handle: "x" })).error.code).toBe("unauthorized");
     expect(f.board.authenticate("second credential", { via: "cli" })).toMatchObject({ ok: true, handle: "owner2" });
   });
 
@@ -83,6 +83,59 @@ describe("bootstrap rotation (B17)", () => {
     expect(user(f, "owner2")).toMatchObject({ is_admin: 0, token_hash: null });
     expect(f.board.authenticate(ADMIN_TOKEN, { via: "cli" })).toMatchObject({ ok: true, handle: ADMIN });
     expect(f.board.authenticate("second credential", { via: "cli" })).toMatchObject({ ok: false, reason: "revoked_token" });
+  });
+
+  describe("a retired human admin reads as retired (issue #5)", () => {
+    type Who = { users: { handle: string; status: string }[] };
+    const statusOf = (f: Fixture, h: string): string | undefined =>
+      ok(f.board.act<Who>(f.ctx("owner2", "cli"), "who", { include_retired: true })).value.users.find((u) => u.handle === h)?.status;
+
+    it("shows retired in who and the admin views, and the new admin active", () => {
+      const f = makeBoard();
+      ok(f.board.bootstrapHuman("owner2", sha256("second credential")));
+      expect(statusOf(f, ADMIN)).toBe("retired");
+      expect(statusOf(f, "owner2")).toBe("active");
+      // Left out of who unless include_retired is set, like any retired handle.
+      const plain = ok(f.board.act<Who>(f.ctx("owner2", "cli"), "who", {})).value.users.map((u) => u.handle);
+      expect(plain).not.toContain(ADMIN);
+      expect(plain).toContain("owner2");
+      const status = ok(f.board.act<{ users: { handle: string; status: string }[] }>(f.ctx("owner2", "cli"), "admin_status", {}));
+      expect(status.value.users.find((u) => u.handle === ADMIN)?.status).toBe("retired");
+      expect(status.value.users.find((u) => u.handle === "owner2")?.status).toBe("active");
+      // The status column itself keeps its value; the retirement is retired_at, and the audit row says so.
+      expect(f.sql.one("SELECT status, retired_at FROM users WHERE handle = ?", ADMIN)).toEqual({
+        status: "active",
+        retired_at: f.clock.t,
+      });
+      expect(JSON.parse(String(f.auditRows().at(-1)?.detail))).toMatchObject({ retired: [ADMIN], retired_at: f.clock.t });
+    });
+
+    it("switching the admin handle back makes the first active again and the other retired", () => {
+      const f = makeBoard();
+      ok(f.board.bootstrapHuman("owner2", sha256("second credential")));
+      f.clock.advance(MIN);
+      ok(f.board.bootstrapHuman(ADMIN, sha256(ADMIN_TOKEN)));
+      expect(f.sql.one("SELECT retired_at FROM users WHERE handle = ?", ADMIN)).toEqual({ retired_at: null });
+      expect(f.sql.one("SELECT retired_at FROM users WHERE handle = ?", "owner2")).toEqual({ retired_at: f.clock.t });
+      const users = ok(f.board.act<Who>(f.ctx(ADMIN, "cli"), "who", { include_retired: true })).value.users;
+      expect(users.find((u) => u.handle === ADMIN)?.status).toBe("active");
+      expect(users.find((u) => u.handle === "owner2")?.status).toBe("retired");
+      expect(ok(f.board.act<Who>(f.ctx(ADMIN, "cli"), "who", {})).value.users.map((u) => u.handle)).not.toContain("owner2");
+    });
+
+    it("the session-handle timer and a join neither revive nor touch a retired person", () => {
+      const f = makeBoard();
+      ok(f.board.bootstrapHuman("owner2", sha256("second credential")));
+      const row = (): unknown => f.sql.one("SELECT status, retired_at, harness_session, parent FROM users WHERE handle = ?", ADMIN);
+      const before = row();
+      f.clock.advance(30 * 24 * HOUR);
+      f.board.runDueTimers();
+      expect(row()).toEqual(before);
+      const r = fail(f.board.act(f.ctx(ADMIN, "cli"), "join", { harness_session: "h-1" }));
+      expect(r.error.code).toBe("unauthorized");
+      expect(row()).toEqual(before);
+      expect(f.sql.one("SELECT COUNT(*) AS n FROM users WHERE parent IS NOT NULL")).toEqual({ n: 0 });
+    });
   });
 
   it("a rotated credential for the same handle is revoked, not just forgotten", () => {
