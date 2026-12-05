@@ -578,7 +578,10 @@ try {
     };
     await p.goto(localUrl + "/");
     await p.waitForSelector("#sign-in:not([hidden])");
-    check(await p.isVisible("#passkey-signin-button"), "passkeys: the sign-in button shows when the browser has PublicKeyCredential");
+    // The sign-in card is in the page's HTML from the start; its script shows the passkey
+    // button once it has checked for a session, so wait for that instead of reading at once.
+    const passkeyButtonShown = await p.waitForSelector("#passkey-signin-button", { state: "visible", timeout: 15_000 }).then(() => true, () => false);
+    check(passkeyButtonShown, "passkeys: the sign-in button shows when the browser has PublicKeyCredential");
     check((await p.$$("#sign-in input, #sign-in form")).length === 0, "passkeys: still no token field or form in the sign-in panel");
     await pairIn(human, p);
     await p.goto(localUrl + "/admin/#passkeys");
