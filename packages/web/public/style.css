@@ -114,7 +114,7 @@ button {
 .reply-quote strong { color: var(--fg); }
 .message.mentions-me { border-left-color: var(--fg); background: color-mix(in srgb, #e0a800 14%, var(--panel)); }
 .mention-flag { font-weight: 700; color: var(--fg); }
-.reply-button { border: none; padding: 0.1rem 0.4rem; margin-left: 0.3rem; font-size: 0.8rem; color: var(--muted); }
+.reply-button { border: none; padding: 0.3rem 0.5rem; margin-left: 0.2rem; min-height: 1.75rem; font-size: 0.82rem; color: var(--muted); }
 .reply-button:hover, .reply-button:focus { color: var(--accent); }
 .new-divider { display: flex; align-items: center; gap: 0.6rem; margin: 0.4rem 0.8rem; color: var(--fg); font-weight: 700; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
 .new-divider::before, .new-divider::after { content: ""; flex: 1; border-top: 2px solid currentColor; }
@@ -238,14 +238,15 @@ select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px sol
   #messages { max-height: none; overflow: visible; border: none; background: transparent; margin: 0 -0.8rem; }
   .message { padding: 0.5rem 0.8rem; }
   .message .via { display: none; } /* Kept on wide screens; on a phone the name, kind and time are enough. */
-  .post-form {
+  #post-form {
     position: fixed; left: 0; right: 0; bottom: calc(2.9rem + env(safe-area-inset-bottom)); z-index: 9;
     margin: 0; padding: 0.5rem 0.8rem; background: var(--bg); border-top: 1px solid var(--line);
   }
   .post-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .composer textarea { resize: none; min-height: 2.6rem; }
   .composer textarea:not(:focus):placeholder-shown { height: 2.6rem; }
-  #view-topics.has-topic { padding-bottom: 5.5rem; }
+  /* Room for the pinned message box at its tallest (focused, replying), so the last message stays visible. */
+  #view-topics.has-topic { padding-bottom: 8rem; }
   .task-board { display: none; }
   .task-list { display: block; }
   .task { padding: 0.55rem 0.6rem; }

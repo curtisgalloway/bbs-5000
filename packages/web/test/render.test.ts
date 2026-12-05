@@ -473,6 +473,7 @@ describe("chat-style topic list and messages", () => {
     expect(mentions("hi @patrick", "pat")).toBe(false);
     expect(mentions("mail pat@example.com", "pat")).toBe(false);
     expect(mentions("hi @pat-2", "pat")).toBe(false);
+    expect(mentions("x-@pat", "pat")).toBe(true);
     expect(mentions("anything", undefined)).toBe(false);
   });
 

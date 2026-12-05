@@ -225,7 +225,8 @@ export function mentions(body, me) {
   for (let i = lower.indexOf(needle); i !== -1; i = lower.indexOf(needle, i + 1)) {
     const before = i === 0 ? "" : (lower[i - 1] ?? "");
     const after = lower[i + needle.length] ?? "";
-    if (!/[a-z0-9_-]/.test(before) && !/[a-z0-9_-]/.test(after)) return true;
+    // As the board's own mention rule: no handle character just before the @, none just after the handle.
+    if (!/[a-z0-9_]/.test(before) && !/[a-z0-9_-]/.test(after)) return true;
   }
   return false;
 }

@@ -59,6 +59,8 @@ let divider = null;
 let replyingTo = null;
 /** The last topic list read, so typing in the filter redraws without a new read. @type {import("./render.js").Topic[]} */
 let lastTopics = [];
+/** Topic-list groups the person closed; kept here, not read back from the page, so a redraw cannot reopen them. */
+const closedGroups = new Set();
 /** Per topic, the newest seq this page has marked read (review M1). @type {Map<string, number>} */
 const marked = new Map();
 /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -332,7 +334,10 @@ async function showTopics() {
     topic.unread = 0;
     drawTopicList();
   }
-  if (atBottom || first) scrollToNewest();
+  // Entering a topic with unread messages starts at the divider, as chat apps do; otherwise at the newest.
+  const newDivider = first ? box.querySelector(".new-divider") : null;
+  if (newDivider) newDivider.scrollIntoView({ block: "start" });
+  else if (atBottom || first) scrollToNewest();
   el("post-topic").textContent = `#${currentTopic}`;
   /** @type {HTMLTextAreaElement} */ (el("post-body")).placeholder = `Message #${currentTopic}`;
   form.hidden = !canPost;
@@ -342,11 +347,10 @@ async function showTopics() {
 function drawTopicList() {
   const q = /** @type {HTMLInputElement} */ (el("topic-filter")).value.trim().toLowerCase();
   const list = el("topic-list");
-  const closed = [...list.querySelectorAll("details[data-group]:not([open])")].map((d) => d.getAttribute("data-group"));
   const shown = q ? lastTopics.filter((t) => t.name.toLowerCase().includes(q)) : lastTopics;
   replace(list, topicList(document, shown, currentTopic));
   for (const d of list.querySelectorAll("details[data-group]")) {
-    if (closed.includes(d.getAttribute("data-group"))) d.removeAttribute("open");
+    if (closedGroups.has(d.getAttribute("data-group") ?? "")) d.removeAttribute("open");
   }
 }
 
@@ -708,6 +712,18 @@ function wire() {
   });
   el("reply-cancel").addEventListener("click", () => setReplying(null));
   el("topic-filter").addEventListener("input", () => drawTopicList());
+  // `toggle` does not bubble, so listen in the capture phase on the list.
+  el("topic-list").addEventListener(
+    "toggle",
+    (ev) => {
+      const d = ev.target instanceof Element ? ev.target.closest("details[data-group]") : null;
+      const key = d?.getAttribute("data-group");
+      if (!d || !key) return;
+      if (d.hasAttribute("open")) closedGroups.delete(key);
+      else closedGroups.add(key);
+    },
+    true,
+  );
   el("task").addEventListener("click", (ev) => {
     const target = ev.target instanceof Element ? ev.target.closest("[data-task-action]") : null;
     if (!target) return;
