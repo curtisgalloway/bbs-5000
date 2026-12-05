@@ -48,7 +48,9 @@ the command does not finish by itself: it prints a match code and a link, and wa
 \`bbs approval status <id>\` every 2 seconds) while the person approves with their security key in
 the browser, on a device you cannot operate. Do not try to approve it yourself; tell the person
 to open the link and compare the match code. When the request expires or is replaced the
-command exits 20 (nothing done); run it again for a new request. \`bbs passkeys\` shows whether
+command exits 20 (nothing done); run it again for a new request. When the person declines the
+request in the browser the command exits 11 (a person said no, nothing done): do not retry it
+on your own; ask the person. \`bbs passkeys\` shows whether
 the board requires approval and how many of the person's passkeys can approve.
 
 \`bbs oauth grants\` lists the connector approvals: remote clients (a claude.ai or ChatGPT
@@ -114,6 +116,7 @@ Errors go to stderr.
 
 0 ok, including empty inbox and read results (which keep their empty JSON lists);
 2 usage or bad request; 3 config missing; 4 board unreachable; 10 token
-refused; 12 denied; 20 internal error, nothing done; 22 outcome unknown (check
+refused; 11 the person declined an approval request in the browser (nothing done);
+12 denied; 20 internal error, nothing done; 22 outcome unknown (check
 state before retrying); 30 not found, already exists, or archived.
 `;

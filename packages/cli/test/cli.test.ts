@@ -684,6 +684,24 @@ describe("waiting for a passkey's approval (issue #54)", () => {
     expect(t.out).toEqual([]);
   });
 
+  it("exits 11 at once, with its own message, when the person declines the request in the browser", async () => {
+    const sent = board("bbs_web_pairing_approve", [{ status: "pending" }, { status: "declined" }, { status: "pending" }]);
+    const t = io();
+    const k = clock();
+    expect(await run(["web-login", "ABCD-2345", "--yes"], env, t.io, undefined, k.c)).toBe(11);
+    expect(sent.filter((s) => s.tool === "bbs_approval_status")).toHaveLength(2);
+    expect(k.slept).toEqual([2_000, 2_000]);
+    expect(t.err.join("\n")).toContain("the approval request was declined in the browser; nothing done");
+    expect(t.out).toEqual([]);
+  });
+
+  it("passkey remove stops on a decline the same way", async () => {
+    board("bbs_passkey_remove", [{ status: "declined", action: "passkey_remove" }]);
+    const t = io();
+    expect(await run(["passkey", "remove", "pk_abc"], env, t.io, undefined, clock().c)).toBe(11);
+    expect(t.out).toEqual([]);
+  });
+
   it("exits 20 when the request was replaced or cleaned up (the status call finds nothing)", async () => {
     board("bbs_web_pairing_approve", [{ error: { code: "not_found", message: "no such approval request" } }]);
     const t = io();

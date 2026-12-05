@@ -97,7 +97,8 @@ import {
   whoami,
 } from "./actions/human-admin.ts";
 import { adminStatus } from "./actions/admin-status.ts";
-import { approvals, approvalStartOptions, approvalStatus, checkApproval, pollApprovalId } from "./actions/approval.ts";
+import { approvals, approvalStartOptions, approvalStatus, checkApproval, findApproval, isOpen, pollApprovalId } from "./actions/approval.ts";
+import { approvalDecline } from "./actions/approval-decline.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
 import { inbox, post, read } from "./actions/messages.ts";
 import { attachmentDownload, attachmentGet, attachmentUpload, attachmentUploadRaw } from "./actions/attachments.ts";
@@ -1073,6 +1074,47 @@ export class Board implements AuditExporter, ColdExporter {
       );
     }
     return { ...r, value: { status: "approved", ...(r.value as Record<string, unknown>) } };
+  }
+
+  /**
+   * A person declines an approval request (`POST /api/web/approval/decline`,
+   * issue #18). The secret approval id is the whole proof: no passkey signs a
+   * decline. One synchronous write (`approvalDecline`, audited as
+   * `approval_decline`, the request's own person, `via = web`) spends the
+   * request as a condition of the UPDATE, so a decline and a finish of one
+   * request make exactly one outcome. Every refusal (unknown, expired, already
+   * decided) goes through the failed sign-in guards, never a row per request.
+   */
+  approvalDecline(info: {
+    approval: string | undefined;
+    source?: string | undefined;
+    requestId?: string | undefined;
+  }): ActResult<Record<string, unknown>> {
+    const source = (info.source ?? "unknown").slice(0, MAX_SOURCE_LENGTH);
+    this.flushAuthWindows();
+    const deny = (reason: string, message?: string, code?: ErrorCode): ActResult<Record<string, unknown>> => {
+      const known = approvalRefusal(reason);
+      return refusal(
+        code ?? known.code,
+        message ?? known.message,
+        this.#denySignIn(source, { via: "web", requestId: info.requestId, endpoint: "/api/web/approval/decline" }, `approval_${reason}`, ANONYMOUS_ACTOR),
+      );
+    };
+    const now = this.#now();
+    const row = findApproval(this.#sql, this.#sha256, info.approval ?? "");
+    if (!row || !isOpen(row, now)) return deny("not_pending");
+    const ctx: CallContext = { handle: row.handle, via: "web", requestId: info.requestId };
+    const r = this.#run(ctx, "approval_decline", approvalDecline, { approval: row.id }, () => this.#loadActor(ctx), {
+      userCall: true,
+      // A refusal here is counted by the guards below, not given a row of its own.
+      countRefusal: (e) => e.result === "denied",
+    });
+    if (!r.ok) {
+      if (r.error.code === "internal") return deny("internal", "the approval could not be declined");
+      const own = /^approval_[a-z_]+$/.test(r.error.message);
+      return deny(own ? r.error.message.slice("approval_".length) : "change_refused", own ? undefined : r.error.message, own ? undefined : r.error.code);
+    }
+    return { ...r, value: { status: "declined", ...(r.value as Record<string, unknown>) } };
   }
 
   /**

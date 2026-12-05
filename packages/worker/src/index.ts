@@ -17,12 +17,13 @@
  *   POST /api/web/passkey/register/start, /api/web/passkey/register/finish
  *                          register a passkey (issue #54); web host only, signed in by the
  *                          session cookie, same-origin POST
- *   POST /api/web/approval/start, /api/web/approval/finish
+ *   POST /api/web/approval/start, /api/web/approval/finish, /api/web/approval/decline
  *                          a passkey approves a gated human-only action (issue #54); no session
  *                          cookie (the secret approval id and the passkey are the proof), web
  *                          host only, same-origin POST; the pages that call them are
  *                          /approve (a static page, no session) and the pairing, consent and
- *                          Passkeys panels
+ *                          Passkeys panels; /decline spends the request with the secret id alone,
+ *                          no passkey (issue #18)
  *   POST /mcp              MCP Streamable HTTP (stateless); agent tokens, and the OAuth
  *                          access tokens of connectors (issue #55); with no Authorization
  *                          header, a free 401 that points at the OAuth metadata
@@ -108,6 +109,7 @@ import {
   OAUTH_REVOKE_PATH,
   OAUTH_SERVER_METADATA_PATH,
   OAUTH_TOKEN_PATH,
+  APPROVAL_DECLINE_PATH,
   APPROVAL_FINISH_PATH,
   APPROVAL_START_PATH,
   APPROVE_PAGE_PATH,
@@ -726,6 +728,25 @@ async function handleApprovalFinish(request: Request, env: Env, url: URL): Promi
     });
   }
   return json({ ok: true, value: { status: "approved", action: v.action, result: v.result } });
+}
+
+/**
+ * `POST /api/web/approval/decline { approval }` (issue #18): the person says no.
+ * Same rules as `/start` and `/finish`: web host only, same-origin POST, no
+ * cookie, the secret approval id is the proof (no passkey signs a decline).
+ */
+async function handleApprovalDecline(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method !== "POST") return json({ ok: false, error: { code: "bad_request", message: "use POST" } }, 405, { allow: "POST" });
+  if (!sameOriginPost(request, url)) return crossSite();
+  const body = await passkeyBody(request);
+  if ("response" in body) return body.response;
+  const r = (await board(env).approvalDecline({
+    approval: typeof body.args.approval === "string" ? body.args.approval : undefined,
+    source: signInSource(request.headers.get("cf-connecting-ip")),
+    requestId: crypto.randomUUID(),
+  })) as unknown as ActResult;
+  if (!r.ok) return passkeyRefusal(r.error);
+  return json({ ok: true, value: r.value });
 }
 
 /** `/mcp`'s resource and issuer: the API origin. */
@@ -1378,9 +1399,10 @@ export default {
         if (url.pathname === PASSKEY_SIGNIN_FINISH_PATH) return await handlePasskeySigninFinish(request, env, url);
         return await handlePasskeyRegister(request, env, url, url.pathname === PASSKEY_REGISTER_START_PATH ? "start" : "finish");
       }
-      if (url.pathname === APPROVAL_START_PATH || url.pathname === APPROVAL_FINISH_PATH) {
+      if (url.pathname === APPROVAL_START_PATH || url.pathname === APPROVAL_FINISH_PATH || url.pathname === APPROVAL_DECLINE_PATH) {
         // The web host's alone: the relying party is the web view's exact hostname.
         if (isApiHost(url.hostname)) return notFound();
+        if (url.pathname === APPROVAL_DECLINE_PATH) return await handleApprovalDecline(request, env, url);
         return url.pathname === APPROVAL_START_PATH
           ? await handleApprovalStart(request, env, url)
           : await handleApprovalFinish(request, env, url);
