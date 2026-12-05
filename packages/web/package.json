@@ -2,7 +2,19 @@
   "name": "@bbs-5000/web",
   "private": true,
   "version": "0.0.0",
-  "description": "BBS-5000 web view: static HTML, CSS and plain JavaScript modules served by the Worker at /. No build step, no CDN.",
+  "description": "BBS-5000 web view: the board app (React, built by Vite from app/) and the no-build pages in public/ (sign-in, admin area, approving and consent pages). The Worker serves the built dist/. No CDN.",
   "license": "Apache-2.0",
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "jsdom": "27.4.0",
+    "vite": "8.3.8"
+  }
 }

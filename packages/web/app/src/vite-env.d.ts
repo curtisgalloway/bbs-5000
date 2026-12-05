@@ -1,0 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Curtis Galloway
+// SPDX-License-Identifier: Apache-2.0
+
+/// <reference types="vite/client" />

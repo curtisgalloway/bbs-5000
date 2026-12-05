@@ -119,6 +119,9 @@ class StepError extends Error {
 /** Ends every message of a stop during admin validation, which comes after the deploy step ran. */
 const DEPLOYED_ADMIN_UNCHANGED = "The Worker was already deployed; the admin credentials were not changed.";
 
+/** The `npm` arguments that build `packages/web/dist`, which `wrangler deploy` uploads as the Worker's static assets. */
+const WEB_BUILD_ARGS = ["run", "build:web"] as const;
+
 const wrangler = (...args: string[]): string[] => ["--no-install", "wrangler", ...args];
 
 export function sha256Hex(text: string): string {
@@ -236,13 +239,14 @@ function dryRun(opts: Options, deps: Deps): Outcome {
     [wrangler("whoami", "--json")],
     [wrangler("r2", "bucket", "list")],
     [wrangler("r2", "bucket", "create", BUCKET)],
+    [[...WEB_BUILD_ARGS]],
     [wrangler("deploy", "-c", DEPLOY_CONFIG)],
     [wrangler("secret", "list", "-c", DEPLOY_CONFIG, "--format", "json")],
     [wrangler("secret", "bulk", "-c", DEPLOY_CONFIG), "standard input: {BBS_HUMAN_HANDLE: [redacted], BBS_HUMAN_TOKEN_SHA256: [redacted]}"],
   ];
   if (opts.linkCli) cmds.push([[...LINK_ARGS]]);
   for (const [args, stdin] of cmds) {
-    log(`  ${args[0] === "link" ? "npm " : "npx "}${args.join(" ")}${stdin ? `   (${stdin})` : ""}`);
+    log(`  ${args[0] === "link" || args[0] === "run" ? "npm " : "npx "}${args.join(" ")}${stdin ? `   (${stdin})` : ""}`);
   }
   log("  (the bucket is created only if the list lacks it)");
   log("  Admin rules: a board with no BBS_HUMAN_TOKEN_SHA256 secret is a fresh install (token made, secrets set).");
@@ -358,7 +362,12 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
     );
   }
 
-  // d. Deploy.
+  // d. Build the web view, which the Worker serves as static assets, then deploy.
+  const built = await deps.run("npm", [...WEB_BUILD_ARGS], { cwd: opts.repoRoot });
+  if (built.code !== 0) {
+    throw new StepError(EXIT.failed, `the web view build failed (exit ${built.code}): ${firstLine(built.stderr || built.stdout)}. Nothing was deployed.`);
+  }
+  log("Built the web view.");
   const dep = await wr(deps, opts, wrangler("deploy", "-c", DEPLOY_CONFIG));
   if (dep.code !== 0) {
     throw new StepError(EXIT.failed, `wrangler deploy failed (exit ${dep.code}): ${firstLine(dep.stderr || dep.stdout)}`);

@@ -48,7 +48,7 @@ function prepare(): void {
     compatibility_flags: ["nodejs_compat"],
     workers_dev: true,
     preview_urls: false,
-    assets: { directory: resolve(root, "packages/web/public"), binding: "ASSETS", run_worker_first: true },
+    assets: { directory: resolve(root, "packages/web/dist"), binding: "ASSETS", run_worker_first: true },
     durable_objects: { bindings: [{ name: "BOARD", class_name: "BoardDO" }] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["BoardDO"] }],
     vars: { BBS_MCP_EVENTS_TEST: "1", BBS_MCP_EVENTS_CALLBACK_HOSTS: "" },

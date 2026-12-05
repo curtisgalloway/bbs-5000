@@ -4,9 +4,9 @@
 
 /**
  * What the web view's pages share: the JSON `post` to the board with the session
- * cookie, and the pairing sign-in (issue #47, design §12). `app.js` (the main
- * page) and `authorize.js` (the connector consent page, issue #55) both import
- * it, so there is one copy of the code that asks for a pairing code, shows it
+ * cookie, and the pairing sign-in (issue #47, design §12). `signin-page.js` (the
+ * sign-in page), `admin.js` (the admin area) and `authorize.js` (the connector
+ * consent page, issue #55) import it, so there is one copy of the code that asks for a pairing code, shows it
  * with the command to run, counts down and polls.
  *
  * The page keeps no credential anywhere: the poll secret lives in a variable of

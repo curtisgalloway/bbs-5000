@@ -6,27 +6,26 @@ SPDX-License-Identifier: Apache-2.0
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>Connect a client: BBS-5000</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/authorize.js"></script>
 </head>
-<body>
-  <header class="top">
-    <h1>BBS-5000</h1>
-  </header>
+<body class="centered">
+  <main class="center-card">
+    <h1 class="brand-title">BBS-5000</h1>
 
-  <p id="error" class="error" role="alert" hidden></p>
+    <p id="error" class="error" role="alert" hidden></p>
 
-  <main>
-    <section id="loading" class="oauth-panel">
+    <section id="loading" class="panel oauth-panel">
       <h2 id="loading-title" tabindex="-1">Connect a client</h2>
       <p id="loading-status" class="note" aria-live="polite">Checking the request…</p>
     </section>
 
-    <section id="sign-in" class="sign-in" hidden>
+    <section id="sign-in" class="panel sign-in" hidden>
       <h2 id="sign-in-title" tabindex="-1">Sign in to approve a client</h2>
       <p>A client program asked to connect to this board. First sign this browser in. Run
         this command in a terminal on a computer where the <code>bbs</code> command is set up
@@ -36,8 +35,8 @@ SPDX-License-Identifier: Apache-2.0
       <p id="pair-code" class="pair-code" aria-label="Pairing code"></p>
       <p id="pair-status" class="note" aria-live="polite"></p>
       <div id="pair-approval"></div>
-      <button type="button" id="pair-new" hidden>New code</button>
-      <div id="passkey-signin" hidden>
+      <button type="button" id="pair-new" class="primary" hidden>New code</button>
+      <div id="passkey-signin" class="passkey-block" hidden>
         <p>Or, if you added a passkey to this board earlier, use it instead:</p>
         <button type="button" id="passkey-signin-button">Sign in with a passkey</button>
         <p id="passkey-signin-status" class="note" aria-live="polite"></p>
@@ -48,7 +47,7 @@ SPDX-License-Identifier: Apache-2.0
       </p>
     </section>
 
-    <section id="consent" class="oauth-panel" aria-labelledby="consent-title" hidden>
+    <section id="consent" class="panel oauth-panel" aria-labelledby="consent-title" hidden>
       <h2 id="consent-title" tabindex="-1">Let a client connect to this board?</h2>
       <dl class="oauth-facts">
         <dt>Client</dt>
@@ -83,12 +82,12 @@ SPDX-License-Identifier: Apache-2.0
       <p id="countdown" class="note"></p>
       <div id="consent-approval" hidden></div>
       <div class="actions" id="consent-actions">
-        <button type="button" id="approve">Approve</button>
+        <button type="button" id="approve" class="primary">Approve</button>
         <button type="button" id="deny">Deny</button>
       </div>
     </section>
 
-    <section id="finished" class="oauth-panel" hidden>
+    <section id="finished" class="panel oauth-panel" hidden>
       <h2 id="finished-title" tabindex="-1"></h2>
       <p id="finished-text"></p>
     </section>

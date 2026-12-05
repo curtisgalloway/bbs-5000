@@ -16,22 +16,14 @@ import {
   exportSummary,
   flagBadge,
   h,
-  homeView,
+  kindBadge,
   needsYou,
   passkeyList,
-  span,
-  userCards,
-  messageItem,
-  messageList,
-  mentions,
+  resultBadge,
   sessionBadge,
+  span,
   statusBadge,
-  taskBoard,
-  taskDetail,
-  taskList,
-  TASK_COLUMNS,
-  topicList,
-  whoTable,
+  userCards,
 } from "../public/render.js";
 import { describeScope } from "../public/approval.js";
 
@@ -84,192 +76,34 @@ const tree = (n: unknown): FakeElement => n as FakeElement;
 const HOSTILE = `<img src=x onerror="alert(1)"><script>alert(2)</script>"'&`;
 
 describe("XSS: user text becomes text nodes only", () => {
-  it("a message body, author and via render as text, creating no elements from them", () => {
-    const li = tree(
-      messageItem(doc, {
-        author: HOSTILE,
-        kind: "agent",
-        via: HOSTILE,
-        topic: "t",
-        seq: 7,
-        created_at: T(0),
-        reply_to: null,
-        is_system: false,
-        body: HOSTILE,
-      }),
-    );
-    const tags = [...li.all()].map((e) => e.tagName);
-    expect(tags).not.toContain("IMG");
-    expect(tags).not.toContain("SCRIPT");
-    expect([...li.texts()]).toContain(HOSTILE);
-    for (const e of li.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
-  });
-
-  it("topic names go into an href only after encodeURIComponent, and descriptions into title as text", () => {
-    const ul = tree(
-      topicList(doc, [{ name: 'x"><script>', description: HOSTILE, state: "active", unread: 2, messages: 3, level: "wake" }], undefined),
-    );
-    const a = [...ul.all()].find((e) => e.tagName === "A");
-    expect(a?.attributes.get("href")).toBe(`#topic/${encodeURIComponent('x"><script>')}`);
-    expect(a?.attributes.get("href")?.startsWith("#")).toBe(true);
-    expect(a?.attributes.get("title")).toBe(HOSTILE);
-    expect([...ul.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
-    expect(ul.text).toContain("2 unread");
-  });
-
-  it("task titles, who rows and audit details render as text", () => {
-    const board = tree(
-      taskBoard(doc, [{ id: 1, topic: "t", title: HOSTILE, state: "in_progress", stale: true, assignee: HOSTILE, blocked_by: [] }]),
-    );
-    const who = tree(
-      whoTable(doc, [
-        { handle: HOSTILE, kind: "agent", role: HOSTILE, status: "active", session: "busy", coordinator: true, admin: false, last_seen: null, harness: null },
-      ]),
-    );
+  it("audit actors, targets and details render as text", () => {
     const audit = tree(
       auditTable(doc, [
         { seq: 1, ts: T(0), actor: HOSTILE, actor_kind: "agent", via: "api", action: "post", target_type: "message", target_id: "1", topic: "t", result: "denied", detail: { body: HOSTILE }, request_id: null },
       ]),
     );
-    for (const t of [board, who, audit]) {
-      const tags = [...t.all()].map((e) => e.tagName);
-      expect(tags).not.toContain("IMG");
-      expect(tags).not.toContain("SCRIPT");
-    }
-    expect([...board.texts()]).toContain(HOSTILE);
-    expect([...who.texts()]).toContain(HOSTILE);
+    expect([...audit.all()].map((e) => e.tagName)).not.toContain("IMG");
+    expect([...audit.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
+    expect([...audit.texts()]).toContain(HOSTILE);
     expect(audit.text).toContain(JSON.stringify({ body: HOSTILE }));
+    for (const e of audit.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
+  });
+
+  it("an audit row's cells carry data-label attributes, which the phone layout shows as text (CSS only)", () => {
+    const audit = tree(
+      auditTable(doc, [
+        { seq: 1, ts: T(0), actor: "a", actor_kind: "agent", via: "api", action: "post", target_type: null, target_id: null, topic: null, result: "ok", detail: {}, request_id: null },
+      ]),
+    );
+    const cells = [...audit.all()].filter((e) => e.tagName === "TD");
+    expect(cells.map((c) => c.attributes.get("data-label"))).toEqual(["Seq", "Time", "Actor", "Via", "Action", "Target", "Topic", "Result", "Detail"]);
+    expect(tree(auditTable(doc, [])).text).toBe("No audit rows match.");
   });
 
   it("h() turns strings into text nodes and sets attributes, nothing more", () => {
     const el = tree(h(doc, "div", { title: HOSTILE }, [HOSTILE, 3, null, false]));
     expect(el.children).toEqual([new FakeText(HOSTILE), new FakeText("3")]);
     expect(el.attributes.get("title")).toBe(HOSTILE);
-  });
-});
-
-describe("who is online (review m2)", () => {
-  it("shows people by when they were last seen, agents by session state", () => {
-    const t = tree(
-      whoTable(doc, [
-        { handle: "owner", kind: "human", role: "", status: "active", session: "offline", coordinator: false, admin: true, last_seen: T(0), harness: null },
-        { handle: "alice", kind: "agent", role: "", status: "active", session: "busy", coordinator: false, admin: false, last_seen: T(0), harness: null },
-      ]),
-    );
-    const rows = [...t.all()].filter((e) => e.tagName === "TR").slice(1).map((r) => r.text);
-    expect(rows[0]).toContain("last seen");
-    expect(rows[0]).not.toContain("offline");
-    expect(rows[1]).toContain("busy");
-  });
-});
-
-describe("who is online groups a session handle under its parent (issue #98)", () => {
-  const user = (handle: string, over: Record<string, unknown> = {}) => ({
-    handle,
-    kind: "agent",
-    role: "",
-    status: "active",
-    session: "idle",
-    coordinator: false,
-    admin: false,
-    last_seen: T(0),
-    harness: null,
-    ...over,
-  });
-
-  it("lists the handles after their parent, as text, and shows retired as text", () => {
-    const t = tree(
-      whoTable(doc, [
-        user("alice"),
-        user("alice-ab2c", { parent: "alice" }),
-        user("bob"),
-        user("alice-q7xz", { parent: "alice", status: "retired", session: "offline" }),
-      ]),
-    );
-    const rows = [...t.all()].filter((e) => e.tagName === "TR").slice(1).map((r) => r.text);
-    expect(rows).toHaveLength(4);
-    expect(rows[0]).toMatch(/^alice/);
-    expect(rows[1]).toContain("alice-ab2c, a session of alice");
-    expect(rows[2]).toContain("alice-q7xz, a session of alice");
-    expect(rows[2]).toContain("retired");
-    expect(rows[3]).toMatch(/^bob/);
-  });
-
-  it("shows a parent with no session of its own as the token its sessions run under, with no presence badge (issue #27)", () => {
-    const t = tree(
-      whoTable(doc, [
-        user("alice", { session: "offline", session_handles: 2 }),
-        user("alice-ab2c", { parent: "alice" }),
-        user("alice-q7xz", { parent: "alice", session: "busy" }),
-        user("bob", { session: "idle", session_handles: 1 }),
-        user("bob-zz2z", { parent: "bob" }),
-      ]),
-    );
-    const trs = [...t.all()].filter((e) => e.tagName === "TR").slice(1);
-    const rows = trs.map((r) => r.text);
-    expect(rows[0]).toContain("token for 2 sessions");
-    expect(rows[0]).not.toContain("offline");
-    expect(trs[0]?.attributes.get("class")).toBe("token-row");
-    expect(trs[1]?.attributes.get("class")).toBe("session-row");
-    // A parent that also has a live session of its own keeps its badge and says what it holds.
-    expect(rows[3]).toContain("idle");
-    expect(rows[3]).toContain("token for 1 session");
-    expect(rows[3]).not.toContain("1 sessions");
-    expect(trs[3]?.attributes.get("class")).toBeUndefined();
-  });
-
-  it("keeps a session handle whose parent is not listed", () => {
-    const t = tree(whoTable(doc, [user("alice-ab2c", { parent: "alice" }), user("bob")]));
-    const rows = [...t.all()].filter((e) => e.tagName === "TR").slice(1).map((r) => r.text);
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toContain("alice-ab2c, a session of alice");
-  });
-});
-
-describe("who is online shows each session's labels as text (session labels)", () => {
-  const user = (over: Record<string, unknown>) => ({
-    handle: "alice",
-    kind: "agent",
-    role: "",
-    status: "active",
-    session: "idle",
-    coordinator: false,
-    admin: false,
-    last_seen: T(0),
-    harness: null,
-    ...over,
-  });
-
-  it("puts harness and model in one cell and machine and OS in another", () => {
-    const t = tree(
-      whoTable(doc, [
-        user({ harness: "claude-code", model: "claude-opus-5-5", machine: "workstation-1", os: "macOS" }),
-        user({ handle: "claude-ai", harness: "Claude", model: null, machine: null, os: null }),
-        user({ handle: "old" }),
-      ]),
-    );
-    const heads = [...t.all()].filter((e) => e.tagName === "TH").map((e) => e.text);
-    expect(heads).toContain("Harness and model");
-    expect(heads).toContain("Machine and OS");
-    const rows = [...t.all()].filter((e) => e.tagName === "TR").slice(1);
-    const cells = (i: number) => [...rows[i]!.all()].filter((e) => e.tagName === "TD").map((e) => e.text);
-    expect(cells(0)).toContain("claude-code, claude-opus-5-5");
-    expect(cells(0)).toContain("workstation-1, macOS");
-    expect(cells(1)).toContain("Claude");
-    expect(cells(2).filter((c) => /claude|macOS|workstation/.test(c))).toEqual([]);
-  });
-
-  it("shows each session's wake as text: can be rung for an adapter, else cannot be rung", () => {
-    const t = tree(whoTable(doc, [user({ sessions: [{ wake: "adapter" }, { wake: "none" }] })]));
-    expect(t.text).toContain("can be rung, cannot be rung");
-    expect(tree(whoTable(doc, [user({ sessions: [] })])).text).not.toContain("be rung");
-  });
-
-  it("renders hostile labels as text nodes only", () => {
-    const t = tree(whoTable(doc, [user({ harness: HOSTILE, model: HOSTILE, machine: HOSTILE, os: HOSTILE })]));
-    expect([...t.all()].map((e) => e.tagName)).not.toContain("IMG");
-    expect([...t.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
-    expect(t.text).toContain(`${HOSTILE}, ${HOSTILE}`);
   });
 });
 
@@ -292,219 +126,24 @@ describe("status is text and shape, never color alone", () => {
     }
   });
 
-  it("every message carries its author's kind as a word and a shape (F review N07)", () => {
-    const badges = (kind: string): string[] => {
-      const li = tree(
-        messageItem(doc, { author: "a", kind, via: "web", topic: "t", seq: 1, created_at: T(0), reply_to: null, is_system: false, body: "b" }),
-      );
-      return [...li.all()]
-        .filter((e) => (e.attributes.get("class") ?? "").startsWith("badge kind-"))
-        .map((e) => `${e.attributes.get("class")}|${e.text}`);
+  it("every author kind carries a word and a shape (F review N07)", () => {
+    const badge = (kind: string): string => {
+      const b = tree(kindBadge(doc, kind));
+      return `${b.attributes.get("class")}|${b.text}`;
     };
-    expect(badges("human")).toEqual(["badge kind-human|■ human"]);
-    expect(badges("agent")).toEqual(["badge kind-agent|◆ agent"]);
-    expect(badges("system")).toEqual(["badge kind-system|○ system"]);
+    expect(badge("human")).toBe("badge kind-human|■ human");
+    expect(badge("agent")).toBe("badge kind-agent|◆ agent");
+    expect(badge("system")).toBe("badge kind-system|○ system");
   });
 
-  it("the task board has one labeled column per state with a count", () => {
-    const board = tree(taskBoard(doc, []));
-    const headings = [...board.all()].filter((e) => e.tagName === "H3").map((e) => e.text);
-    expect(headings).toHaveLength(TASK_COLUMNS.length);
-    for (const hd of headings) expect(hd).toMatch(/^\S \S.* \(0\)$/);
-  });
-
-  it("a blocked task names its blockers by id and state", () => {
-    const board = tree(
-      taskBoard(doc, [
-        { id: 2, topic: "t", title: "b", state: "blocked", stale: false, assignee: null, blocked_by: [{ id: 1, state: "in_progress" }] },
-      ]),
-    );
-    expect(board.text).toContain("blocked by #1 (in progress)");
-  });
-});
-
-describe("task list and task page (phone-ready web view)", () => {
-  const task = (id: number, state: string, title = `t${id}`) => ({
-    id, topic: "work", title, state, stale: false, assignee: "a1", blocked_by: [] as { id: number; state: string }[],
-  });
-
-  it("groups tasks by state, in-review and blocked first, finished ones folded away, empty states left out", () => {
-    const list = tree(
-      taskList(doc, [task(1, "open"), task(2, "in_review"), task(3, "done"), task(4, "blocked"), task(5, "cancelled")]),
-    );
-    const top = list.children.filter((c): c is FakeElement => c instanceof FakeElement);
-    const sections = top.filter((e) => e.tagName === "SECTION").map((e) => e.attributes.get("aria-label"));
-    expect(sections).toEqual(["in review", "blocked", "open"]);
-    const details = top.find((e) => e.tagName === "DETAILS");
-    expect(details?.attributes.has("open")).toBe(false);
-    expect(details?.text).toContain("Finished (2)");
-    expect(details?.text).toContain("#3 t3");
-    expect(details?.text).toContain("#5 t5");
-  });
-
-  it("links every task to its own page, in the list and on the board", () => {
-    for (const n of [taskList(doc, [task(9, "open")]), taskBoard(doc, [task(9, "open")])]) {
-      const a = [...tree(n).all()].find((e) => e.tagName === "A");
-      expect(a?.attributes.get("href")).toBe("#task/9");
-    }
-  });
-
-  it("says so when there are no tasks", () => {
-    expect(tree(taskList(doc, [])).text).toBe("No tasks yet.");
-  });
-
-  it("a task page shows its facts, blockers, the comment log with state changes, and review buttons in review", () => {
-    const page = tree(
-      taskDetail(doc, {
-        ...task(7, "in_review", "Ship it"),
-        blocked_by: [{ id: 3, state: "done" }],
-        description: "Do the thing",
-        created_by: "coord",
-        created_at: T(0),
-        updated_at: T(0),
-        blocks: [8],
-        review: { closers: ["coordinator", "human"], prompt: "Check it" },
-        comments: [
-          { id: 1, author: "a1", kind: "agent", state_change: "in_progress>in_review", created_at: T(0), body: "PR is up" },
-          { id: 2, author: "pat", kind: "human", state_change: null, created_at: T(0), body: "Looking" },
-        ],
-      }),
-    );
-    expect(page.text).toContain("#7 Ship it");
-    expect(page.text).toContain("◕ In review");
-    expect(page.text).toContain("Do the thing");
-    expect(page.text).toContain("Who may close it: the coordinator, a person.");
-    expect(page.text).toContain("in progress → in review");
-    expect(page.text).toContain("Comments (2)");
-    const hrefs = [...page.all()].filter((e) => e.tagName === "A").map((e) => e.attributes.get("href"));
-    expect(hrefs).toEqual(["#topic/work", "#task/3", "#task/8"]);
-    const buttons = [...page.all()].filter((e) => e.tagName === "BUTTON").map((e) => e.attributes.get("data-task-action"));
-    expect(buttons).toEqual(["done", "in_progress"]);
-  });
-
-  it("offers no review buttons on a task that is not in review", () => {
-    const page = tree(
-      taskDetail(doc, { ...task(7, "in_progress"), description: null, created_by: "c", created_at: T(0), updated_at: T(0), comments: [] }),
-    );
-    expect([...page.all()].some((e) => e.tagName === "BUTTON")).toBe(false);
-    expect(page.text).toContain("No comments yet.");
-  });
-
-  it("renders a hostile title, description, comment and author as text only", () => {
-    const page = tree(
-      taskDetail(doc, {
-        ...task(7, "open", HOSTILE),
-        description: HOSTILE,
-        created_by: HOSTILE,
-        created_at: T(0),
-        updated_at: T(0),
-        comments: [{ id: 1, author: HOSTILE, kind: "agent", state_change: null, created_at: T(0), body: HOSTILE }],
-      }),
-    );
-    const tags = [...page.all()].map((e) => e.tagName);
-    expect(tags).not.toContain("IMG");
-    expect(tags).not.toContain("SCRIPT");
-    for (const e of page.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
-  });
-});
-
-describe("Home: what needs you", () => {
-  const task = (id: number, state: string, assignee: string | null = null, stale = false) => ({
-    id, topic: "work", title: `t${id}`, state, stale, assignee, blocked_by: [] as { id: number; state: string }[],
-  });
-  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
-
-  it("lists review tasks, the person's own unfinished tasks, stale tasks and unread topics, each once", () => {
-    const home = tree(
-      homeView(doc, {
-        me: "pat",
-        tasks: [
-          task(1, "in_review", "a1"),
-          task(2, "in_progress", "pat"),
-          task(3, "done", "pat"),
-          task(4, "in_progress", "a2", true),
-          task(5, "in_review", "pat", true),
-          task(6, "open"),
-        ],
-        topics: [topic("plans", 2), topic("quiet", 0), topic("other", null)],
-      }),
-    );
-    const groups = [...home.all()].filter((e) => e.tagName === "SECTION").map((e) => e.attributes.get("aria-label"));
-    expect(groups).toEqual(["◕ Waiting for review", "◑ Your tasks", "⚠ Stale tasks", "● Unread topics"]);
-    const hrefs = [...home.all()].filter((e) => e.tagName === "A").map((e) => e.attributes.get("href"));
-    expect(hrefs).toEqual(["#task/1", "#task/5", "#task/2", "#task/4", "#topic/plans"]);
-    expect(home.text).toContain("2 unread");
-  });
-
-  it("says in words when nothing needs the person", () => {
-    const home = tree(homeView(doc, { me: "pat", tasks: [task(1, "done", "pat"), task(2, "open")], topics: [topic("t", 0)] }));
-    expect(home.text).toBe("✓ Nothing needs you right now.");
-  });
-
-  it("puts topic names into an href only after encodeURIComponent", () => {
-    const home = tree(homeView(doc, { me: "pat", tasks: [], topics: [topic('x"><script>', 1)] }));
-    const a = [...home.all()].find((e) => e.tagName === "A");
-    expect(a?.attributes.get("href")).toBe(`#topic/${encodeURIComponent('x"><script>')}`);
-    expect([...home.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
-  });
-});
-
-describe("chat-style topic list and messages", () => {
-  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
-  const msg = (seq: number, author: string, body: string, reply_to: number | null = null) => ({
-    author, kind: "agent", via: "api", topic: "t", seq, created_at: T(0), reply_to, is_system: false, body,
-  });
-
-  it("groups unread topics first, bold with a dot and the count in words, and marks the open one", () => {
-    const list = tree(topicList(doc, [topic("a", 0), topic("b", 3), topic("c", null)], "a"));
-    const summaries = [...list.all()].filter((e) => e.tagName === "SUMMARY").map((e) => e.text);
-    expect(summaries).toEqual(["Unread", "Other topics"]);
-    const rows = [...list.all()].filter((e) => e.tagName === "A");
-    expect(rows.map((a) => a.attributes.get("href"))).toEqual(["#topic/b", "#topic/a", "#topic/c"]);
-    expect(rows[0]?.text).toContain("3 unread");
-    expect(rows[1]?.attributes.get("aria-current")).toBe("page");
-    expect(tree(topicList(doc, [topic("a", 0)], undefined)).text).toBe("Topics#a");
-    expect(tree(topicList(doc, [], undefined)).text).toBe("No topics match.");
-  });
-
-  it("finds an @mention of the reader only as a whole handle", () => {
-    expect(mentions("hi @pat, look", "pat")).toBe(true);
-    expect(mentions("@Pat", "pat")).toBe(true);
-    expect(mentions("hi @patrick", "pat")).toBe(false);
-    expect(mentions("mail pat@example.com", "pat")).toBe(false);
-    expect(mentions("hi @pat-2", "pat")).toBe(false);
-    expect(mentions("x-@pat", "pat")).toBe(true);
-    expect(mentions("anything", undefined)).toBe(false);
-  });
-
-  it("quotes the message a reply answers, marks a mention in words, and offers Reply", () => {
-    const list = tree(messageList(doc, [msg(1, "alice", "first idea"), msg(2, "bob", "agree @pat", 1)], { me: "pat", canReply: true }));
-    const items = [...list.all()].filter((e) => e.tagName === "LI");
-    expect(items[1]?.attributes.get("class")).toContain("mentions-me");
-    expect(items[1]?.text).toContain("@alice first idea");
-    expect(items[1]?.text).toContain("@ mentions you");
-    expect(items[0]?.attributes.get("class")).not.toContain("mentions-me");
-    const replies = [...list.all()].filter((e) => e.tagName === "BUTTON").map((e) => e.attributes.get("data-reply-seq"));
-    expect(replies).toEqual(["1", "2"]);
-  });
-
-  it("says reply to #N when the answered message is not loaded, and offers no Reply where posting is closed", () => {
-    const list = tree(messageList(doc, [msg(5, "bob", "late", 2)], { me: "pat" }));
-    expect(list.text).toContain("reply to #2");
-    expect([...list.all()].some((e) => e.tagName === "BUTTON")).toBe(false);
-  });
-
-  it("puts the New messages divider before the first unread message, once", () => {
-    const list = tree(messageList(doc, [msg(1, "a", "x"), msg(2, "a", "y"), msg(3, "a", "z")], { firstUnread: 2 }));
-    const kids = list.children.filter((c): c is FakeElement => c instanceof FakeElement);
-    expect(kids.map((k) => k.attributes.get("class")?.split(" ")[0])).toEqual(["message", "new-divider", "message", "message"]);
-    expect(kids[1]?.text).toBe("New messages");
-  });
-
-  it("renders a hostile quoted body and author as text only", () => {
-    const list = tree(messageList(doc, [msg(1, HOSTILE, HOSTILE), msg(2, "bob", "re", 1)], { me: "pat", canReply: true }));
-    expect([...list.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
-    for (const e of list.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
+  it("every audit result has a word and a distinct shape", () => {
+    const shapes = ["ok", "denied", "error"].map((v) => {
+      const [shape, word] = [...tree(resultBadge(doc, v)).texts()];
+      expect(shape?.trim().length, v).toBe(1);
+      expect(word?.trim().length, v).toBeGreaterThan(1);
+      return shape;
+    });
+    expect(new Set(shapes).size).toBe(3);
   });
 });
 
@@ -537,7 +176,7 @@ describe("shipped files", () => {
     for (const f of files.filter((x) => x.name.endsWith(".js"))) {
       expect(code(f.text), f.name).not.toMatch(/sessionStorage|localStorage|indexedDB|document\.cookie|authorization|x-bbs-client/i);
     }
-    // Both pages post through the shared module, which sends the cookie.
+    // Every page posts through the shared module, which sends the cookie.
     expect(code(files.find((f) => f.name === "signin.js")?.text ?? "")).toContain('credentials: "same-origin"');
   });
 
@@ -577,7 +216,8 @@ describe("shipped files", () => {
   });
 
   it("keep a new token only in the panel's field, cleared on dismiss, never in the address or storage (G5)", () => {
-    const app = code(files.find((f) => f.name === "app.js")?.text ?? "");
+    const app = code(files.find((f) => f.name === "admin.js")?.text ?? "");
+    expect(app).toContain("function dismissToken()");
     // Nothing is stored at all (see above).
     expect(app).not.toMatch(/Storage\.setItem|storage\.setItem/);
     expect(app).not.toMatch(/location\.(hash|href|search)\s*=|history\.(push|replace)State/);
@@ -587,13 +227,55 @@ describe("shipped files", () => {
     expect(app).toMatch(/input\.select\(\)/);
   });
 
+  it("sign-in goes on only with location.assign to a literal from its fixed list, and never writes the address or history", () => {
+    const page = code(files.find((f) => f.name === "signin-page.js")?.text ?? "");
+    const targets = [...page.matchAll(/location\.assign\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(targets.length).toBeGreaterThan(0);
+    for (const t of targets) expect(["\"/\"", "\"/admin/\""], t).toContain(t);
+    // The query is read once, against one exact value; it is never passed on.
+    expect(page).toContain('query === "?to=admin"');
+    expect(page).not.toMatch(/location\.(hash|href|search)\s*=(?!=)|location\.hash|location\.replace|history\.|window\.open|\bopen\(/);
+    expect(page).not.toMatch(/<form|requestSubmit|\.submit\(/);
+    const html = files.find((f) => f.name === "signin.html")?.text ?? "";
+    expect(html).toContain('src="/signin-page.js"');
+    for (const id of ["pair-code", "pair-command", "pair-status", "pair-approval", "pair-new", "passkey-signin-button"]) expect(html).toContain(`id="${id}"`);
+  });
+
+  it("the admin area goes to sign in only with location.assign to its one literal, and never writes the address or history", () => {
+    const page = code(files.find((f) => f.name === "admin.js")?.text ?? "");
+    const targets = [...page.matchAll(/location\.assign\(([^)]*)\)/g)].map((m) => m[1]);
+    expect(targets).toEqual(['"/signin?to=admin"']);
+    expect(page).not.toMatch(/location\.(hash|href|search)\s*=(?!=)|location\.replace|history\.|window\.open|\bopen\(/);
+    expect(page).not.toMatch(/<form|requestSubmit|\.submit\(/);
+    const html = files.find((f) => f.name === "admin/index.html")?.text ?? "";
+    expect(html).toContain('src="/admin.js"');
+    expect(html).toContain('href="/"');
+  });
+
+  it("the board app owns the top-level index.html: public/ has none, and every page links tokens.css before style.css", () => {
+    expect(files.map((f) => f.name)).not.toContain("index.html");
+    expect(files.map((f) => f.name)).not.toContain("app.js");
+    for (const f of files.filter((x) => x.name.endsWith(".html"))) {
+      const tokens = f.text.indexOf('href="/tokens.css"');
+      expect(tokens, f.name).toBeGreaterThan(-1);
+      expect(tokens, f.name).toBeLessThan(f.text.indexOf('href="/style.css"'));
+    }
+  });
+
+  it("the manifest keeps the board app at /", () => {
+    const m = JSON.parse(files.find((f) => f.name === "manifest.webmanifest")?.text ?? "{}") as { start_url: string; scope: string };
+    expect(m.scope).toBe("/");
+    expect(m.start_url.startsWith("/")).toBe(true);
+    expect(m.start_url.split("#")[0]).toBe("/");
+  });
+
   it("make no sound", () => {
     for (const f of files) expect(code(f.text), f.name).not.toMatch(/<audio|new Audio|AudioContext|\.play\(|speechSynthesis/i);
   });
 
   it("have no inline script or style, so the Content-Security-Policy can forbid them", () => {
     const pages = files.filter((f) => f.name.endsWith(".html"));
-    expect(pages.map((f) => f.name).sort()).toEqual(["approve.html", "index.html", "oauth/authorize.html"]);
+    expect(pages.map((f) => f.name).sort()).toEqual(["admin/index.html", "approve.html", "oauth/authorize.html", "signin.html"]);
     for (const f of pages) {
       expect(f.text, f.name).not.toMatch(/<script(?![^>]*\bsrc=)/);
       expect(f.text, f.name).not.toMatch(/<style|style=|\bon[a-z]+=/i);

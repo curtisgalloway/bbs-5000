@@ -1,0 +1,82 @@
+/*
+SPDX-FileCopyrightText: 2026 Curtis Galloway
+SPDX-License-Identifier: Apache-2.0
+*/
+
+/* Shared by the board app (app/) and the no-build pages: colors, sizes, and the
+   look of buttons, fields, badges and avatars. System fonts only. Status is
+   carried by a word and a shape; the colors here only repeat it (design §12). */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f2f2f7;
+  --panel: #ffffff;
+  --text: #1c1c1e;
+  --muted: #6b6b70;
+  --line: #d8d8de;
+  --accent: #0a6fe0;
+  --accent-text: #ffffff;
+  --danger: #b3261e;
+  --mention: #fff4d6;
+  --pad: 16px;
+  --tap: 44px;
+  --radius: 12px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --panel: #1c1c1e;
+    --text: #f2f2f7;
+    --muted: #9a9aa2;
+    --line: #38383c;
+    --accent: #4da3ff;
+    --accent-text: #00101f;
+    --danger: #ff8a80;
+    --mention: #3a3000;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+[hidden] { display: none !important; }
+button, input, select, textarea { font: inherit; color: inherit; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+a { color: var(--accent); }
+
+button {
+  min-height: var(--tap); padding: 0 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+button.danger { color: var(--danger); border-color: var(--danger); font-weight: 600; }
+button.ghost { border: none; background: none; color: var(--muted); }
+button.ghost:hover:not(:disabled) { color: var(--accent); }
+
+input, select, textarea {
+  min-height: var(--tap); padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); max-width: 100%;
+}
+
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Badges: a shape and a word; the border style differs too, so nothing rests on hue. */
+.badge { display: inline-block; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; font-weight: 400; white-space: nowrap; }
+.badge.heavy { border: 2px solid var(--text); font-weight: 700; }
+.badge.dashed { border-style: dashed; border-color: var(--muted); }
+.badge.dotted { border-style: dotted; border-color: var(--muted); }
+
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 36px; height: 36px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 13px;
+}
+.avatar-c0 { background: #1f4e9a; } .avatar-c1 { background: #8a3b12; } .avatar-c2 { background: #2d6a4f; } .avatar-c3 { background: #6b3fa0; }
+.avatar-c4 { background: #9c2f55; } .avatar-c5 { background: #4a5568; } .avatar-c6 { background: #00676b; } .avatar-c7 { background: #7a5c00; }
