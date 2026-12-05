@@ -969,6 +969,20 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_approvals",
+    action: "approvals",
+    cli: ["approvals"],
+    // The web view's pending list (issue #19) reads it too; not offered on /mcp.
+    surfaces: ["api", "cli"],
+    description:
+      "People only: your own approval requests that are still waiting for a passkey, oldest " +
+      "first: the public id, the action, the scope the passkey would sign, the match code, when " +
+      "it was requested and when it expires, and a count. Never the secret id. Read-only; " +
+      "approving still takes the link the request gave you.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_passkeys",
     action: "passkeys",
     cli: ["passkeys"],

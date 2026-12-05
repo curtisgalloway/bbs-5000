@@ -253,6 +253,44 @@ export const approvalStatus: ActionDef = {
   },
 };
 
+/**
+ * `bbs_approvals`: the caller's own approval requests that are still open
+ * (pending and unexpired), oldest first. A read-only list for the person to see
+ * what waits for their passkey; approving still takes the secret id's link.
+ * Each entry carries the public id (the one the `approval_request` audit row
+ * has), the gated action, the board-built scope, the match code (random, kept
+ * apart from every secret, and shown to the person on the approving page) and
+ * the times. Never the secret id or its hash, the nonce or the challenge. A
+ * person, from the CLI or the web view; never on `/mcp`.
+ */
+export const approvals: ActionDef = {
+  name: "approvals",
+  kind: "read",
+  run(tx) {
+    requirePerson(tx, "list approval requests", ["cli", "web"]);
+    const rows = tx.sql.all<Pick<ApprovalRow, "id" | "action" | "scope" | "match_code" | "created_at" | "expires_at">>(
+      `SELECT id, action, scope, match_code, created_at, expires_at FROM approvals
+       WHERE handle = ? AND state = 'pending' AND expires_at > ? ORDER BY created_at, rowid`,
+      tx.actor.handle,
+      tx.now,
+    );
+    return {
+      value: {
+        count: rows.length,
+        approvals: rows.map((r) => ({
+          id: r.id,
+          action: r.action,
+          scope: JSON.parse(r.scope) as unknown,
+          match_code: r.match_code,
+          requested_at: Number(r.created_at),
+          expires_at: Number(r.expires_at),
+        })),
+      },
+      audit: { targetType: "user", targetId: tx.actor.handle },
+    };
+  },
+};
+
 // ---------------------------------------------------------------------------
 // The browser's two calls (no credential: the approval id and the passkey are the proof).
 

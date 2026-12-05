@@ -221,6 +221,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["web-revoke", "--all"], "bbs_web_session_revoke", { all: true }],
     [["web-revoke", "--id", "ws_x"], "bbs_web_session_revoke", { id: "ws_x" }],
     [["approval", "status", "abc"], "bbs_approval_status", { approval: "abc" }],
+    [["approvals"], "bbs_approvals", {}],
     [["passkeys"], "bbs_passkeys", {}],
     [["passkey", "remove", "--id", "pk_x"], "bbs_passkey_remove", { id: "pk_x" }],
     [["oauth", "grants"], "bbs_oauth_grants", {}],
