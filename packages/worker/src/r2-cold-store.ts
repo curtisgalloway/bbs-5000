@@ -18,6 +18,9 @@
  * object, and the object R2 returns must report the same SHA-256 and size
  * before the write counts as confirmed. Only then does `core` delete the
  * topic's rows. The body is passed as the string (no encoded copy).
+ *
+ * `deletePrefix` is the purge's object step (issue #6): it lists a topic's
+ * prefix page by page, following the cursor, and deletes each page's keys.
  */
 
 import { ColdConflictError, utf8Bytes, type ColdStore } from "@bbs-5000/core";
@@ -45,13 +48,26 @@ export interface ColdBucket {
     options: { sha256: string; httpMetadata: { contentType: string }; onlyIf: Headers },
   ): Promise<ColdObjectMeta | null>;
   get(key: string): Promise<{ text(): Promise<string> } | null>;
+  list(options: { prefix: string; limit: number; cursor?: string }): Promise<{
+    objects: { key: string }[];
+    truncated: boolean;
+    cursor?: string;
+  }>;
+  delete(keys: string[]): Promise<void>;
 }
+
+/** Keys per listing page and per delete call (R2 deletes up to 1000 keys at once). */
+export const R2_PAGE = 1000;
 
 export class R2ColdStore implements ColdStore {
   readonly #bucket: ColdBucket;
 
-  constructor(bucket: ColdBucket) {
+  readonly #page: number;
+
+  /** `page`: keys per listing page and delete call (tests make it small). */
+  constructor(bucket: ColdBucket, page = R2_PAGE) {
     this.#bucket = bucket;
+    this.#page = page;
   }
 
   async put(key: string, body: string, sha256: string): Promise<"created" | "exists"> {
@@ -84,5 +100,25 @@ export class R2ColdStore implements ColdStore {
   async get(key: string): Promise<string | null> {
     const obj = await this.#bucket.get(key);
     return obj ? await obj.text() : null;
+  }
+
+  /**
+   * Delete every object under `prefix`: list a page, delete its keys, follow
+   * the cursor. A failure rejects at once; what was deleted stays deleted, and
+   * a second call lists what is left.
+   */
+  async deletePrefix(prefix: string): Promise<number> {
+    let deleted = 0;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.#bucket.list({ prefix, limit: this.#page, ...(cursor === undefined ? {} : { cursor }) });
+      const keys = page.objects.map((o) => o.key);
+      if (keys.length > 0) {
+        await this.#bucket.delete(keys);
+        deleted += keys.length;
+      }
+      if (!page.truncated || page.cursor === undefined) return deleted;
+      cursor = page.cursor;
+    }
   }
 }

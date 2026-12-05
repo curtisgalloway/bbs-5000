@@ -3,11 +3,12 @@
 
 /**
  * Topic cold storage (design §14): the store interface, an in-memory store
- * for tests, the async export loop the Board DO's alarm runs, and the async
- * `bbs_topic_unarchive` path that restores a cold topic. Like the audit
+ * for tests, the async export loop the Board DO's alarm runs, the async
+ * `bbs_topic_unarchive` path that restores a cold topic, and the async
+ * `bbs_admin_topic_purge` path that deletes one for good. Like the audit
  * export (M6a), the store calls are async and run between synchronous,
  * audited board steps; nothing is deleted from SQLite until the store has
- * confirmed the object.
+ * confirmed the object (and a purge deletes the rows only after the objects).
  */
 
 import type { ColdCounts } from "./cold-object.ts";
@@ -30,6 +31,13 @@ export interface ColdStore {
   put(key: string, body: string, sha256: string): Promise<"created" | "exists">;
   /** The object's body, or null when there is none. */
   get(key: string): Promise<string | null>;
+  /**
+   * Delete every object whose key starts with `prefix` (a topic's
+   * `topics/<name>/`), listing page by page. Resolves the number deleted.
+   * Rejects on any failure; objects deleted before it stay deleted, and
+   * calling again deletes the rest.
+   */
+  deletePrefix(prefix: string): Promise<number>;
 }
 
 /** One topic's cold object, built by `Board.beginColdExport`. */
@@ -138,6 +146,20 @@ export async function callToolWithCold(
       return toToolResult(tool,board.restoreInboxTopic(ctx,args,target,body,error));
     }
   }
+  if (store && tool?.action === "admin_topic_purge" && tool.surfaces.includes(surface)) {
+    // The purge: the board checks and marks the topic, the store deletes its objects, the board
+    // deletes the rows. A failed delete leaves the mark and the rows, and the same call finishes it.
+    const begun = board.beginTopicPurge(ctx, args);
+    if (!begun.ok) return toToolResult(tool, begun);
+    const { topic, prefix } = begun.value;
+    let objects: number;
+    try {
+      objects = await store.deletePrefix(prefix);
+    } catch (err) {
+      return toToolResult(tool, board.failTopicPurge(ctx, topic, err instanceof Error ? err.message : String(err)));
+    }
+    return toToolResult(tool, board.finishTopicPurge(ctx, topic, objects));
+  }
   if (store && tool?.action === "topic_unarchive" && tool.surfaces.includes(surface)) {
     const target = board.coldRestoreTarget(ctx, args);
     if (target) {
@@ -160,6 +182,8 @@ export class MemoryColdStore implements ColdStore {
   readonly objects = new Map<string, { body: string; sha256: string }>();
   failPuts = 0;
   failGets = 0;
+  /** After this many more deletes, one `deletePrefix` rejects (once), leaving the rest; null: never. */
+  failDeletesAfter: number | null = null;
   readonly #sha256: (s: string) => string;
 
   constructor(sha256: (s: string) => string) {
@@ -187,5 +211,19 @@ export class MemoryColdStore implements ColdStore {
       throw new Error("store unavailable");
     }
     return this.objects.get(key)?.body ?? null;
+  }
+
+  async deletePrefix(prefix: string): Promise<number> {
+    let n = 0;
+    for (const key of [...this.objects.keys()].sort()) {
+      if (!key.startsWith(prefix)) continue;
+      if (this.failDeletesAfter !== null && n >= this.failDeletesAfter) {
+        this.failDeletesAfter = null;
+        throw new Error("store unavailable");
+      }
+      this.objects.delete(key);
+      n += 1;
+    }
+    return n;
   }
 }

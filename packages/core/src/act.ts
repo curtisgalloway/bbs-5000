@@ -43,6 +43,10 @@ import {
   type EventsSubscriptionStatus,
 } from "./actions/events.ts";
 import {
+  adminTopicPurge,
+  adminTopicPurgeBegin,
+  adminTopicPurgeDone,
+  adminTopicPurgeFailed,
   archiveScan,
   archiveScanSchedule,
   buildColdObject,
@@ -246,6 +250,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   admin_session_handle_retire: adminSessionHandleRetire,
   admin_coordinator_grant: adminCoordinatorGrant,
   admin_coordinator_remove: adminCoordinatorRemove,
+  admin_topic_purge: adminTopicPurgeBegin,
   topic_mark_read: topicMarkRead,
   topic_archive: topicArchive,
   topic_unarchive: topicUnarchive,
@@ -2223,6 +2228,44 @@ export class Board implements AuditExporter, ColdExporter {
       () => this.#loadActor(ctx),
       { userCall: true },
     );
+  }
+
+  /**
+   * Purging a cold topic (issue #6), the three board steps around the shell's
+   * deletes (`act("admin_topic_purge")` is the first step alone; the tool runs all three
+   * through `callToolWithCold`). All run as the calling human admin with the call's request id.
+   * First `beginTopicPurge` checks and marks the topic (audited as
+   * `admin_topic_purge`; a refusal is audited too) and names the prefix; the
+   * shell deletes every object under it; then `finishTopicPurge` deletes the
+   * rows (`admin_topic_purge_done`), or `failTopicPurge` records the failure
+   * (`admin_topic_purge_failed`) and the marked topic waits for a rerun.
+   */
+  beginTopicPurge(ctx: CallContext, args: unknown): ActResult<{ topic: string; prefix: string; resumed: boolean }> {
+    return this.#run(ctx, "admin_topic_purge", adminTopicPurgeBegin, args, () => this.#loadActor(ctx), {
+      userCall: true,
+    }) as ActResult<{ topic: string; prefix: string; resumed: boolean }>;
+  }
+
+  /**
+   * `bbs_admin_topic_purge` where no cold store can delete the objects (`callTool`): the same checks
+   * as the first step, audited under the same name when they refuse, then a refusal. Nothing is marked.
+   */
+  refuseTopicPurge(ctx: CallContext, args: unknown): ActResult {
+    return this.#run(ctx, "admin_topic_purge", adminTopicPurge, args, () => this.#loadActor(ctx), { userCall: true });
+  }
+
+  /** The store deleted `objects` objects: delete the topic's rows and its stub. */
+  finishTopicPurge(ctx: CallContext, topic: string, objects: number): ActResult {
+    return this.#run(ctx, "admin_topic_purge_done", adminTopicPurgeDone, { topic, objects }, () => this.#loadActor(ctx), {
+      userCall: true,
+    });
+  }
+
+  /** The store could not delete every object: record it (a refusal row) and answer the failure. */
+  failTopicPurge(ctx: CallContext, topic: string, error: string): ActResult {
+    return this.#run(ctx, "admin_topic_purge_failed", adminTopicPurgeFailed, { topic, error }, () => this.#loadActor(ctx), {
+      userCall: true,
+    });
   }
 
   /** The board id and recorded chain state (`meta`): see `chainState`. */

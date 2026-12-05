@@ -217,6 +217,7 @@ describe("cold export when the topic changes while the object is written (cold.t
         return inner.put(key, body, sha);
       },
       get: (key: string) => inner.get(key),
+      deletePrefix: (prefix: string) => inner.deletePrefix(prefix),
     };
     const running = exportColdTopics(f.board, store, 1);
     // The write is in flight; a coordinator unarchives meanwhile.

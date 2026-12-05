@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -973,6 +973,16 @@ export const V27_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 28 (issue #6, 2026-12-04): purging a cold topic. `topics.purge_at`
+ * is the time a human admin started the purge of a cold topic (NULL
+ * otherwise). The state stays `cold`: changing the `state` column's CHECK
+ * would mean rebuilding the `topics` table and every table that references
+ * it. A cold topic with `purge_at` set cannot be restored; its stub row is
+ * deleted by the purge's last step, after the objects are gone.
+ */
+export const V28_STATEMENTS: readonly string[] = [`ALTER TABLE topics ADD COLUMN purge_at INTEGER`];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1003,6 +1013,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   24: V25_STATEMENTS,
   25: V26_STATEMENTS,
   26: V27_STATEMENTS,
+  27: V28_STATEMENTS,
 };
 
 /**
@@ -1051,6 +1062,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V25_STATEMENTS,
   ...V26_STATEMENTS,
   ...V27_STATEMENTS,
+  ...V28_STATEMENTS,
 ];
 
 /**

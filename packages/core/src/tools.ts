@@ -712,6 +712,28 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_admin_topic_purge",
+    action: "admin_topic_purge",
+    cli: ["admin", "topic", "purge"],
+    surfaces: ["api", "cli"],
+    description:
+      "Human admin only: delete a topic in cold storage for good. Every object stored for it " +
+      "and everything the board still keeps about it is removed, and the name is free " +
+      "afterwards. It cannot be undone. Only a cold topic can be purged, and confirm must " +
+      "be the topic's name. If deleting the objects fails, the topic stays marked (it can " +
+      "no longer be restored) and the same call again finishes the job.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: topicProp,
+        confirm: { type: "string", description: "The topic's name, again: a purge cannot be undone." },
+      },
+      required: ["topic", "confirm"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_admin_status",
     action: "admin_status",
     cli: ["admin", "status"],
@@ -1132,5 +1154,7 @@ export function callTool(
       board.refuse(ctx, tool.action, `${tool.name} is not offered on ${surface}`, { surface }),
     );
   }
+  // The purge's first step only marks the topic: without a cold store to delete its objects it refuses.
+  if (tool.action === "admin_topic_purge") return toToolResult(tool, board.refuseTopicPurge(ctx, args));
   return toToolResult(tool, board.act(ctx, tool.action, args));
 }

@@ -165,6 +165,7 @@ e2e suite on Node 24.
   of a replaced token is a replay. The token-row cap never deletes an unreplaced row. The e2e harness may serve a client document
   over plain http from a local port (`BBS_TEST_OAUTH_LOOPBACK_CLIENTS`), honored only for a
   request that arrived on a loopback hostname.
+- A purge of a cold topic (`admin_topic_purge`, human admin, design §14) marks the stub (`topics.purge_at`) first, deletes the rows and the stub only after the store has deleted every object under `topics/<name>/`, and a rerun finishes it; any new path that restores or lists a cold topic must refuse one with `purge_at` set.
 - Times in tool results are ISO 8601 UTC text (`new Date(ms).toISOString()`), converted at one
   point, `toToolResult` in `packages/core/src/tools.ts`, through `isoTimes` in `iso-times.ts`;
   nothing else converts one. Storage, audit rows and `detail`, the hash chain, archives, timers

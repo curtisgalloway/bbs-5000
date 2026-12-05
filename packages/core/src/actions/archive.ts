@@ -24,11 +24,18 @@
  *   `topic_cold_failed` records the failure and nothing is deleted.
  * - `topic_restore` re-imports a cold object the Board DO read for a
  *   permitted caller's `bbs_topic_unarchive`.
+ * - `admin_topic_purge` (a human admin only) deletes a cold topic for good, in
+ *   three audited steps around the store's deletes: the start marks the stub
+ *   (`purge_at`; it can no longer be restored), the Board DO deletes every
+ *   object under the topic's prefix, and `admin_topic_purge_done` deletes the
+ *   rows (the stub last). A failed delete is `admin_topic_purge_failed`; the
+ *   same command run again finishes the job.
  */
 
 import {
   coldBody,
   coldKey,
+  coldPrefix,
   parseColdBody,
   readColdContent,
   utf8Bytes,
@@ -98,6 +105,10 @@ function setArchived(tx: Tx, topic: string, by: string, reason: string): void {
     reason,
     topic,
   );
+}
+
+function purgingRefusal(name: string): BbsError {
+  return new BbsError("conflict", `#${name} is being purged and cannot be restored; a human admin can finish the purge`);
 }
 
 /** Back to `active`, with the clock reset so it is not archived again at once. */
@@ -192,6 +203,7 @@ export const topicUnarchive: ActionDef = {
     const topic = getTopic(tx, name);
     if (topic.state === "active") throw new BbsError("conflict", `#${topic.name} is not archived`);
     if (topic.state === "cold") {
+      if (topic.purge_at !== null) throw purgingRefusal(topic.name);
       throw new BbsError(
         "conflict",
         `#${topic.name} is in cold storage and this board has no cold store to restore it from`,
@@ -728,6 +740,7 @@ export const topicRestore: ActionDef = {
     requireTopicManager(tx, "restore a topic");
     const topic = getTopic(tx, name);
     if (topic.state !== "cold") throw new BbsError("conflict", `#${name} is ${topic.state}, not cold`);
+    if (topic.purge_at !== null) throw purgingRefusal(name);
     const key = String(p.key ?? "");
     if (key !== topic.cold_key) throw new BbsError("conflict", `#${name}'s cold object changed while it was read; try again`);
     if (typeof p.error === "string") {
@@ -827,8 +840,11 @@ export function coldRestoreKey(
   } catch {
     return undefined;
   }
-  const t = sql.one<{ state: string; cold_key: string | null }>("SELECT state, cold_key FROM topics WHERE name = ?", name);
-  if (!t || t.state !== "cold" || !t.cold_key) return undefined;
+  const t = sql.one<{ state: string; cold_key: string | null; purge_at: number | null }>(
+    "SELECT state, cold_key, purge_at FROM topics WHERE name = ?",
+    name,
+  );
+  if (!t || t.state !== "cold" || !t.cold_key || t.purge_at !== null) return undefined;
   const u = sql.one<{ kind: string; is_admin: number; is_coordinator: number; status: string }>(
     "SELECT kind, is_admin, is_coordinator, status FROM users WHERE handle = ?",
     handle,
@@ -837,3 +853,155 @@ export function coldRestoreKey(
   const may = Number(u.is_coordinator) === 1 || (u.kind === "human" && Number(u.is_admin) === 1);
   return may ? { topic: name, key: t.cold_key } : undefined;
 }
+
+// ---------------------------------------------------------------------------
+// Purging a cold topic (design §14, issue #6).
+
+/**
+ * The checks every step of a purge starts with, in this order: a human admin
+ * (every agent, a coordinator included, and every person without the flag is
+ * refused before anything else is read), well-formed arguments, a topic that
+ * is `cold`, and `confirm` equal to the topic's name. A topic already marked
+ * for purging passes, so running the command again finishes the job.
+ */
+function purgeTarget(tx: Tx, input: unknown): TopicRow {
+  if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+  const p = asParams(input);
+  const name = reqTopic(p);
+  const confirm = reqString(p, "confirm", 65);
+  const topic = getTopic(tx, name);
+  if (topic.state !== "cold") {
+    throw new BbsError("conflict", `#${name} is ${topic.state}, not cold; only a topic in cold storage can be purged`);
+  }
+  if (confirm !== topic.name) {
+    throw new BbsError(
+      "bad_request",
+      `confirm must be the topic's name (${topic.name}); a purge cannot be undone`,
+    );
+  }
+  return topic;
+}
+
+/**
+ * `bbs_admin_topic_purge` on a board with no cold store to delete from
+ * (`Board.refuseTopicPurge`): the checks run (and are audited when they
+ * refuse), then it refuses, since the objects cannot be deleted. With a store
+ * the Board DO runs the three steps below through `callToolWithCold`.
+ */
+export const adminTopicPurge: ActionDef = {
+  name: "admin_topic_purge",
+  kind: "change",
+  run(tx, input) {
+    const topic = purgeTarget(tx, input);
+    throw new BbsError("conflict", `this board has no cold store to purge #${topic.name}'s objects from`);
+  },
+};
+
+/**
+ * Step 1 (audited as `admin_topic_purge`): mark the cold topic as being purged
+ * (`purge_at`), which makes it unrestorable from here on, and name the prefix
+ * the Board DO is to empty. Running it again for a marked topic keeps the
+ * first mark and answers `resumed`.
+ */
+export const adminTopicPurgeBegin: ActionDef = {
+  name: "admin_topic_purge",
+  kind: "change",
+  run(tx, input) {
+    const topic = purgeTarget(tx, input);
+    const resumed = topic.purge_at !== null;
+    if (!resumed) {
+      const done = tx.sql.all(
+        "UPDATE topics SET purge_at = ? WHERE name = ? AND state = 'cold' AND purge_at IS NULL RETURNING name",
+        tx.now,
+        topic.name,
+      );
+      if (done.length === 0) throw new BbsError("conflict", `#${topic.name} changed while the purge was being started; look again`);
+    }
+    const prefix = coldPrefix(topic.name);
+    return {
+      value: { topic: topic.name, prefix, resumed },
+      audit: {
+        targetType: "topic",
+        targetId: topic.name,
+        topic: topic.name,
+        detail: { phase: resumed ? "resumed" : "started", prefix, cold_key: topic.cold_key, cold_bytes: topic.cold_bytes },
+      },
+    };
+  },
+};
+
+/**
+ * Step 3 (audited as `admin_topic_purge_done`), after the store deleted every
+ * object under the prefix: delete what in SQLite still names the topic, and
+ * the stub last. Gone with the stub: subscriptions (and with them the read
+ * marks), the task ids in `cold_tasks` and any `cold_blocks` row touching
+ * them (a restore of the other topic would otherwise wait for a task that
+ * never comes back), the circuit breaker's rows (`admin_events`) and the
+ * Discord and Zulip cursors and the Discord forum post. Kept: the audit rows
+ * (history), stored notices and doorbell counts (text about what happened,
+ * nothing refers to them by name). The topic's name is free afterwards.
+ * `objects` is the store's count, recorded; no message body is.
+ */
+export const adminTopicPurgeDone: ActionDef = {
+  name: "admin_topic_purge_done",
+  kind: "change",
+  run(tx, input) {
+    if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+    const p = asParams(input);
+    const name = reqTopic(p);
+    const objects = Number(p.objects);
+    if (!Number.isInteger(objects) || objects < 0) throw new BbsError("bad_request", "objects must be a count");
+    const topic = getTopic(tx, name);
+    if (topic.state !== "cold" || topic.purge_at === null) {
+      throw new BbsError("conflict", `#${name} is not marked for purging`);
+    }
+    const ids = "SELECT id FROM cold_tasks WHERE topic = ?";
+    const rows = {
+      subscriptions: tx.sql.all("DELETE FROM subscriptions WHERE topic = ? RETURNING handle", name).length,
+      cold_blocks: tx.sql.all(
+        `DELETE FROM cold_blocks WHERE task IN (${ids}) OR blocked_by IN (${ids}) RETURNING task`,
+        name,
+        name,
+      ).length,
+      cold_tasks: tx.sql.all("DELETE FROM cold_tasks WHERE topic = ? RETURNING id", name).length,
+      admin_events: tx.sql.all("DELETE FROM admin_events WHERE topic = ? RETURNING id", name).length,
+      discord_cursors: tx.sql.all("DELETE FROM discord_cursors WHERE topic = ? RETURNING topic", name).length,
+      discord_threads: tx.sql.all("DELETE FROM discord_threads WHERE topic = ? RETURNING topic", name).length,
+      zulip_cursors: tx.sql.all("DELETE FROM zulip_cursors WHERE topic = ? RETURNING topic", name).length,
+    };
+    const gone = tx.sql.all(
+      "DELETE FROM topics WHERE name = ? AND state = 'cold' AND purge_at IS NOT NULL RETURNING name",
+      name,
+    );
+    if (gone.length === 0) throw new BbsError("conflict", `#${name} changed while it was being purged; look again`);
+    return {
+      value: { topic: name, purged: true, objects_deleted: objects, deleted: rows },
+      audit: {
+        targetType: "topic",
+        targetId: name,
+        topic: name,
+        detail: { outcome: "purged", objects_deleted: objects, deleted: rows, cold_key: topic.cold_key },
+      },
+    };
+  },
+};
+
+/**
+ * Step 2 failed (audited as `admin_topic_purge_failed`, result `error`): the
+ * store could not delete every object. Nothing else changes; the stub stays
+ * marked, and running the purge again lists what is left and finishes.
+ */
+export const adminTopicPurgeFailed: ActionDef = {
+  name: "admin_topic_purge_failed",
+  kind: "change",
+  run(tx, input) {
+    if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+    const p = asParams(input);
+    const name = reqTopic(p);
+    const error = optString(p, "error", 300) ?? "unknown error";
+    throw new BbsError(
+      "internal",
+      `could not delete #${name}'s cold objects: ${error}. The topic stays marked for purging; run the purge again to finish it.`,
+    );
+  },
+};
