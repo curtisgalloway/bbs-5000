@@ -16,11 +16,14 @@ import {
   exportSummary,
   flagBadge,
   h,
+  homeView,
   needsYou,
   passkeyList,
   span,
   userCards,
   messageItem,
+  messageList,
+  mentions,
   sessionBadge,
   statusBadge,
   taskBoard,
@@ -402,6 +405,106 @@ describe("task list and task page (phone-ready web view)", () => {
     expect(tags).not.toContain("IMG");
     expect(tags).not.toContain("SCRIPT");
     for (const e of page.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
+  });
+});
+
+describe("Home: what needs you", () => {
+  const task = (id: number, state: string, assignee: string | null = null, stale = false) => ({
+    id, topic: "work", title: `t${id}`, state, stale, assignee, blocked_by: [] as { id: number; state: string }[],
+  });
+  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
+
+  it("lists review tasks, the person's own unfinished tasks, stale tasks and unread topics, each once", () => {
+    const home = tree(
+      homeView(doc, {
+        me: "pat",
+        tasks: [
+          task(1, "in_review", "a1"),
+          task(2, "in_progress", "pat"),
+          task(3, "done", "pat"),
+          task(4, "in_progress", "a2", true),
+          task(5, "in_review", "pat", true),
+          task(6, "open"),
+        ],
+        topics: [topic("plans", 2), topic("quiet", 0), topic("other", null)],
+      }),
+    );
+    const groups = [...home.all()].filter((e) => e.tagName === "SECTION").map((e) => e.attributes.get("aria-label"));
+    expect(groups).toEqual(["◕ Waiting for review", "◑ Your tasks", "⚠ Stale tasks", "● Unread topics"]);
+    const hrefs = [...home.all()].filter((e) => e.tagName === "A").map((e) => e.attributes.get("href"));
+    expect(hrefs).toEqual(["#task/1", "#task/5", "#task/2", "#task/4", "#topic/plans"]);
+    expect(home.text).toContain("2 unread");
+  });
+
+  it("says in words when nothing needs the person", () => {
+    const home = tree(homeView(doc, { me: "pat", tasks: [task(1, "done", "pat"), task(2, "open")], topics: [topic("t", 0)] }));
+    expect(home.text).toBe("✓ Nothing needs you right now.");
+  });
+
+  it("puts topic names into an href only after encodeURIComponent", () => {
+    const home = tree(homeView(doc, { me: "pat", tasks: [], topics: [topic('x"><script>', 1)] }));
+    const a = [...home.all()].find((e) => e.tagName === "A");
+    expect(a?.attributes.get("href")).toBe(`#topic/${encodeURIComponent('x"><script>')}`);
+    expect([...home.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
+  });
+});
+
+describe("chat-style topic list and messages", () => {
+  const topic = (name: string, unread: number | null) => ({ name, description: "", state: "active", unread, messages: 3, level: "digest" });
+  const msg = (seq: number, author: string, body: string, reply_to: number | null = null) => ({
+    author, kind: "agent", via: "api", topic: "t", seq, created_at: T(0), reply_to, is_system: false, body,
+  });
+
+  it("groups unread topics first, bold with a dot and the count in words, and marks the open one", () => {
+    const list = tree(topicList(doc, [topic("a", 0), topic("b", 3), topic("c", null)], "a"));
+    const summaries = [...list.all()].filter((e) => e.tagName === "SUMMARY").map((e) => e.text);
+    expect(summaries).toEqual(["Unread", "Other topics"]);
+    const rows = [...list.all()].filter((e) => e.tagName === "A");
+    expect(rows.map((a) => a.attributes.get("href"))).toEqual(["#topic/b", "#topic/a", "#topic/c"]);
+    expect(rows[0]?.text).toContain("3 unread");
+    expect(rows[1]?.attributes.get("aria-current")).toBe("page");
+    expect(tree(topicList(doc, [topic("a", 0)], undefined)).text).toBe("Topics#a");
+    expect(tree(topicList(doc, [], undefined)).text).toBe("No topics match.");
+  });
+
+  it("finds an @mention of the reader only as a whole handle", () => {
+    expect(mentions("hi @pat, look", "pat")).toBe(true);
+    expect(mentions("@Pat", "pat")).toBe(true);
+    expect(mentions("hi @patrick", "pat")).toBe(false);
+    expect(mentions("mail pat@example.com", "pat")).toBe(false);
+    expect(mentions("hi @pat-2", "pat")).toBe(false);
+    expect(mentions("x-@pat", "pat")).toBe(true);
+    expect(mentions("anything", undefined)).toBe(false);
+  });
+
+  it("quotes the message a reply answers, marks a mention in words, and offers Reply", () => {
+    const list = tree(messageList(doc, [msg(1, "alice", "first idea"), msg(2, "bob", "agree @pat", 1)], { me: "pat", canReply: true }));
+    const items = [...list.all()].filter((e) => e.tagName === "LI");
+    expect(items[1]?.attributes.get("class")).toContain("mentions-me");
+    expect(items[1]?.text).toContain("@alice first idea");
+    expect(items[1]?.text).toContain("@ mentions you");
+    expect(items[0]?.attributes.get("class")).not.toContain("mentions-me");
+    const replies = [...list.all()].filter((e) => e.tagName === "BUTTON").map((e) => e.attributes.get("data-reply-seq"));
+    expect(replies).toEqual(["1", "2"]);
+  });
+
+  it("says reply to #N when the answered message is not loaded, and offers no Reply where posting is closed", () => {
+    const list = tree(messageList(doc, [msg(5, "bob", "late", 2)], { me: "pat" }));
+    expect(list.text).toContain("reply to #2");
+    expect([...list.all()].some((e) => e.tagName === "BUTTON")).toBe(false);
+  });
+
+  it("puts the New messages divider before the first unread message, once", () => {
+    const list = tree(messageList(doc, [msg(1, "a", "x"), msg(2, "a", "y"), msg(3, "a", "z")], { firstUnread: 2 }));
+    const kids = list.children.filter((c): c is FakeElement => c instanceof FakeElement);
+    expect(kids.map((k) => k.attributes.get("class")?.split(" ")[0])).toEqual(["message", "new-divider", "message", "message"]);
+    expect(kids[1]?.text).toBe("New messages");
+  });
+
+  it("renders a hostile quoted body and author as text only", () => {
+    const list = tree(messageList(doc, [msg(1, HOSTILE, HOSTILE), msg(2, "bob", "re", 1)], { me: "pat", canReply: true }));
+    expect([...list.all()].map((e) => e.tagName)).not.toContain("SCRIPT");
+    for (const e of list.all()) for (const v of e.attributes.values()) expect(v).not.toContain("<");
   });
 });
 

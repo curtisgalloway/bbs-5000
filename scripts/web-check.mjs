@@ -178,7 +178,11 @@ try {
   check(cookies.length === 1 && cookies[0].httpOnly && cookies[0].sameSite === "Strict" && cookies[0].path === "/", "cookie is HttpOnly, SameSite=Strict, Path=/");
   check(cookies[0].expires - Date.now() / 1000 > 29 * 86400, "cookie lasts about 30 days");
 
+  // The page opens on Home ("Needs you"), which lists #plans as unread.
+  await page.waitForSelector("#view-home:not([hidden]) .home");
+  check((await page.textContent(".home")).includes("#plans") && (await page.textContent(".home")).includes("2 unread"), "Home lists the unread topic");
   // The topic list shows #plans unread; opening it clears the count (review M1).
+  await page.goto(server.url + "/#topics");
   await page.waitForSelector(".topic-list a");
   check((await page.textContent(".topic-list")).includes("2 unread"), "unread count shown before opening");
   // The topic, with the hostile message shown as text.
@@ -242,6 +246,34 @@ try {
   check(!(await page.isVisible(".task-review")), "approving from the task page closes the review");
   const closed = (await call(alice, "bbs_task_list", { task: t4 })).tasks[0];
   check(closed.state === "done" && closed.comments.some((c) => c.kind === "human" && c.body === "Looks good from my phone."), "the board recorded the person's comment and the close");
+  // Phone: the views are a tab bar along the bottom; Home shows the review queue; an open topic takes the screen.
+  await page.goto(server.url + "/#home");
+  await page.waitForSelector("#view-home:not([hidden])");
+  const navBox = await page.locator("#nav").boundingBox();
+  check(navBox !== null && Math.abs(navBox.y + navBox.height - 844) < 2, "on a phone the views are a tab bar along the bottom");
+  await page.screenshot({ path: join(outDir, "phone-home.png") });
+  // New messages while away: one @mentions the person. Opening the topic shows a divider and marks the mention.
+  const ask = (await call(bob, "bbs_post", { topic: "plans", body: "@owner can you check the notes before Friday?" })).seq;
+  await call(alice, "bbs_post", { topic: "plans", body: "Notes are final on my side." });
+  await page.goto(server.url + "/#topic/plans");
+  await page.waitForSelector("#messages .message");
+  check(!(await page.isVisible(".topic-list")) && (await page.isVisible('.topic-main a[href="#topics"]')), "on a phone an open topic hides the topic list and offers a way back");
+  check(await page.isVisible(".new-divider"), "a New messages divider marks where unread messages start");
+  const mention = await page.textContent(`#messages li[data-seq="${ask}"]`);
+  check(mention.includes("@ mentions you") && (await page.getAttribute(`#messages li[data-seq="${ask}"]`, "class")).includes("mentions-me"), "a message that @mentions the person is marked in words");
+  await page.screenshot({ path: join(outDir, "phone-topic.png") });
+  // Reply to that message from the phone.
+  await page.click(`#messages li[data-seq="${ask}"] .reply-button`);
+  check((await page.textContent("#replying-text")).startsWith("Replying to @bob:"), "Reply shows which message the post answers");
+  await page.fill("#post-body", "Checked, they look good.");
+  await page.click("#post-form button[type=submit]");
+  await page.waitForFunction(() => [...document.querySelectorAll("#messages .reply-quote")].some((e) => e.textContent?.includes("@bob")));
+  const answered = (await call(alice, "bbs_read", { topic: "plans", tail: true, limit: 1 })).messages.at(-1);
+  check(answered.reply_to === ask && answered.kind === "human" && (await page.isHidden("#replying")), "the post is stored as a reply to that message and shows its quote");
+  await page.screenshot({ path: join(outDir, "phone-reply.png") });
+  await page.click('.topic-main a[href="#topics"]');
+  await page.waitForSelector(".topic-list a");
+  check(!(await page.isVisible(".topic-main")), "on a phone the topic list stands alone");
   await page.setViewportSize({ width: 1280, height: 860 });
 
   // Who is online.
@@ -671,9 +703,10 @@ try {
 
   check(oauthErrors.every((e) => /Failed to load resource/.test(e)) , `consent: no console errors besides refused calls (${oauthErrors.join(" | ")})`);
 
-  // Refreshes (and the person's own post, which is never unread) moved the mark no further.
+  // Refreshes (and the person's own post, which is never unread) moved the mark no further: one mark for
+  // the first visit and one for the phone step's visit, which found two new messages.
   const marksAfter = await call(human, "bbs_audit", { action: "topic_mark_read", limit: 10 }, asCli);
-  check(marksAfter.events.length === 1, `no further read-mark calls (${marksAfter.events.length})`);
+  check(marksAfter.events.length === 2, `no further read-mark calls (${marksAfter.events.length})`);
   check(dialogs.length === 0, `no dialog opened (${dialogs.length})`);
   check(consoleErrors.length === 0, `no console errors (${consoleErrors.join(" | ")})`);
 

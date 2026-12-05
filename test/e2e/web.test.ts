@@ -50,6 +50,7 @@ function expectSecurityHeaders(h: Headers, path: string): void {
     "style-src 'self'",
     "connect-src 'self'",
     "img-src 'self'",
+    "manifest-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",

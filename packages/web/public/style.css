@@ -68,20 +68,61 @@ button {
 }
 
 .topics-layout { display: grid; grid-template-columns: minmax(12rem, 18rem) 1fr; gap: 1.5rem; }
-.topic-list { list-style: none; padding: 0; margin: 0; }
-.topic-list li { padding: 0.2rem 0; }
-.topic-list a { color: var(--accent); text-decoration: none; }
-.topic-list a[aria-current="page"] { font-weight: 700; text-decoration: underline; }
+/* Topic list, laid out like a chat app's channel list. */
+.board-name { font-size: 1.5rem; margin: 0.2rem 0 0.6rem; }
+.topic-filter { width: 100%; border-radius: 8px; padding: 0.5rem 0.7rem; margin-bottom: 0.6rem; }
+.topic-list ul { list-style: none; padding: 0; margin: 0; }
+.topic-group summary { color: var(--muted); font-weight: 600; font-size: 0.9rem; padding: 0.6rem 0 0.2rem; cursor: pointer; }
+.topic-row {
+  display: flex; align-items: baseline; gap: 0.5rem; padding: 0.45rem 0.6rem; border-radius: 8px;
+  color: var(--muted); text-decoration: none; font-size: 1.05rem;
+}
+.topic-row .hash { font-weight: 400; }
+.topic-row .name { overflow-wrap: anywhere; }
+.has-unread .topic-row { color: var(--fg); font-weight: 700; }
+.topic-row .unread { margin-left: auto; font-size: 0.8rem; font-weight: 600; white-space: nowrap; }
+.topic-row .dot { font-size: 0.6rem; vertical-align: middle; }
+.topic-row[aria-current="page"] { background: var(--line); color: var(--fg); font-weight: 700; }
 .unread { font-weight: 600; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* An open topic: header, messages with avatars, replies, mentions, the new-messages divider. */
+.topic-head { display: flex; align-items: flex-start; gap: 0.6rem; }
+.topic-head h2 { margin: 0.2rem 0 0; }
+.topic-head .description { margin: 0.1rem 0 0.4rem; }
+.topic-head .back { font-size: 1.5rem; text-decoration: none; color: var(--fg); padding: 0 0.3rem; }
 #messages { max-height: 60vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
 .messages { list-style: none; margin: 0; padding: 0; }
-.message { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--line); }
-.message.system { color: var(--muted); }
-.message .meta { font-size: 0.85rem; color: var(--muted); }
-.message .author { color: var(--fg); }
-.message .body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.2rem; }
+.message {
+  display: grid; grid-template-columns: 2.4rem 1fr; column-gap: 0.6rem;
+  padding: 0.55rem 0.8rem; border-left: 4px solid transparent;
+}
+.message > * { grid-column: 2; }
+.message .avatar { grid-column: 1; grid-row: 1 / span 3; }
+.message .reply-quote + .avatar { grid-row: 2 / span 3; }
+.avatar {
+  width: 2.4rem; height: 2.4rem; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-size: 0.85rem; font-weight: 700; color: #fff; margin-top: 0.15rem;
+}
+.avatar-c0 { background: #1f4e9a; } .avatar-c1 { background: #8a3b12; } .avatar-c2 { background: #2d6a4f; } .avatar-c3 { background: #6b3fa0; }
+.avatar-c4 { background: #9c2f55; } .avatar-c5 { background: #4a5568; } .avatar-c6 { background: #00676b; } .avatar-c7 { background: #7a5c00; }
+.message.system { color: var(--muted); font-size: 0.9rem; }
+.message .meta { font-size: 0.8rem; color: var(--muted); }
+.message .author { color: var(--fg); font-size: 1rem; margin-right: 0.2rem; }
+.message .body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.1rem; font-size: 1.02rem; }
+.reply-quote { font-size: 0.85rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 0.15rem; }
+.reply-quote strong { color: var(--fg); }
+.message.mentions-me { border-left-color: var(--fg); background: color-mix(in srgb, #e0a800 14%, var(--panel)); }
+.mention-flag { font-weight: 700; color: var(--fg); }
+.reply-button { border: none; padding: 0.3rem 0.5rem; margin-left: 0.2rem; min-height: 1.75rem; font-size: 0.82rem; color: var(--muted); }
+.reply-button:hover, .reply-button:focus { color: var(--accent); }
+.new-divider { display: flex; align-items: center; gap: 0.6rem; margin: 0.4rem 0.8rem; color: var(--fg); font-weight: 700; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.new-divider::before, .new-divider::after { content: ""; flex: 1; border-top: 2px solid currentColor; }
 .post-form { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.8rem; }
+.composer { display: flex; gap: 0.5rem; align-items: flex-end; }
+.composer textarea { flex: 1; border-radius: 12px; padding: 0.55rem 0.8rem; resize: vertical; }
+.replying { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+.replying button { border: none; padding: 0 0.4rem; color: var(--muted); }
 
 /* Badges: shape + word; the border style differs too, so nothing rests on hue. */
 .badge { display: inline-block; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 3px; font-size: 0.82rem; white-space: nowrap; }
@@ -153,8 +194,59 @@ select { font: inherit; color: inherit; padding: 0.35rem 0.4rem; border: 1px sol
 .task-comments .state-change { font-style: italic; }
 #view-task .post-form { max-width: 48rem; }
 
+/* Wide screens: like a desktop chat app, the topic list and the open topic fill the window side by
+   side; the list and the messages scroll on their own, and the message box stays at the bottom. */
+@media (min-width: 801px) {
+  #view-topics .topics-layout { height: calc(100dvh - 6.5rem); min-height: 24rem; }
+  .board-name { display: none; }
+  #view-topics aside { overflow-y: auto; border-right: 1px solid var(--line); padding-right: 1rem; }
+  #view-topics .topic-main { display: flex; flex-direction: column; min-height: 0; }
+  #view-topics .topic-main #messages { flex: 1; max-height: none; min-height: 8rem; }
+}
+
+/* Home ("Needs you"). */
+.home h3 { font-size: 0.95rem; margin: 0.8rem 0 0.3rem; }
+.home ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; max-width: 48rem; }
+.all-clear { font-size: 1rem; }
+.phone-only { display: none; }
+
 @media (max-width: 800px) {
+  /* Phone: a compact header, and the views as a tab bar along the bottom (thumb reach). */
+  .top { gap: 0.5rem; padding: 0.4rem 0.8rem; padding-top: max(0.4rem, env(safe-area-inset-top)); }
+  .top h1 { font-size: 1rem; }
+  .me { font-size: 0.85rem; gap: 0.5rem; }
+  nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    gap: 0; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav a {
+    flex: 1 0 auto; min-width: 3.4rem; text-align: center; padding: 0.7rem 0.3rem; font-size: 0.92rem;
+    border-bottom: none; border-top: 3px solid transparent;
+  }
+  nav a[aria-current="page"] { border-top-color: currentColor; }
+  main { padding: 0.8rem 0.8rem calc(4.5rem + env(safe-area-inset-bottom)); }
+  .phone-only { display: block; }
   .topics-layout { grid-template-columns: 1fr; }
+  #view-topics.has-topic aside { display: none; }
+  #view-topics:not(.has-topic) .topic-main { display: none; }
+  .post-form textarea, .topic-filter { font-size: 16px; } /* 16px or more: iOS does not zoom into the field. */
+  /* An open topic on a phone: the header sticks to the top, the page scrolls, the message box sits above the tabs. */
+  .topic-head { position: sticky; top: 0; z-index: 5; background: var(--bg); margin: -0.8rem -0.8rem 0; padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--line); }
+  .topic-head h2 { font-size: 1.2rem; }
+  .topic-head .description { font-size: 0.85rem; margin: 0; }
+  #messages { max-height: none; overflow: visible; border: none; background: transparent; margin: 0 -0.8rem; }
+  .message { padding: 0.5rem 0.8rem; }
+  .message .via { display: none; } /* Kept on wide screens; on a phone the name, kind and time are enough. */
+  #post-form {
+    position: fixed; left: 0; right: 0; bottom: calc(2.9rem + env(safe-area-inset-bottom)); z-index: 9;
+    margin: 0; padding: 0.5rem 0.8rem; background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .post-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .composer textarea { resize: none; min-height: 2.6rem; }
+  .composer textarea:not(:focus):placeholder-shown { height: 2.6rem; }
+  /* Room for the pinned message box at its tallest (focused, replying), so the last message stays visible. */
+  #view-topics.has-topic { padding-bottom: 8rem; }
   .task-board { display: none; }
   .task-list { display: block; }
   .task { padding: 0.55rem 0.6rem; }
