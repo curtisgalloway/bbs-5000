@@ -130,6 +130,10 @@ h2[tabindex="-1"]:focus { outline: none; }
 .approval-state { margin: 8px 0; }
 .approval .note { margin: 4px 0; }
 .approval button { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; padding: 0 22px; margin-top: 8px; }
+.approval button + button { margin-left: 8px; }
+/* Decline is outlined and lighter, with its own shape and word: secondary to Approve without color. */
+.approval button.approval-decline { background: transparent; color: var(--text); border: 2px solid var(--text); font-weight: 400; }
+.approval-ask { margin: 8px 0 0; font-weight: 600; }
 
 /* Phone: the header wraps, forms stack, and the audit table reads as stacked cards. */
 @media (max-width: 700px) {

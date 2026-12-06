@@ -965,8 +965,25 @@ try {
     await bad.goto(link.split("#")[0] + "#%");
     await bad.waitForFunction(() => document.getElementById("approve-result")?.textContent?.includes("does not exist"));
     check(!bad.url().includes("#") && badErrors.length === 0, `approval page: a malformed fragment (#%) is removed from the address and shows the unknown state (${badErrors.join(" | ")})`);
-    check((await bad.$$(".approval button")).length === 0, "approval page: a malformed fragment offers no button");
+    check((await bad.$$eval(".approval button", (bs) => bs.filter((b) => b.offsetParent !== null).length)) === 0, "approval page: a malformed fragment offers no button");
     await bad.close();
+
+    // Declining (issue #18): the panel asks once in the page, Keep it restores the buttons, and Yes, decline spends the request.
+    const askedDecline = await api(base, human, "bbs_passkey_remove", { id: byLabel(listA, "Second key").id }, asCli);
+    const declineId = askedDecline.body.value.approval;
+    await p.goto("about:blank");
+    await p.goto(`${local}/approve#${declineId}`);
+    await p.waitForSelector(".approval-code");
+    await p.click(".approval button.approval-decline");
+    check((await approvalText(p, ".approval-confirm")).includes("Decline this request? It will be canceled and has to be asked again."), "approval decline: the panel asks once, in the page");
+    await p.click('.approval-confirm button:has-text("Keep it")');
+    check((await p.isVisible(".approval button.approval-decline")) && (await p.isHidden(".approval-confirm")), "approval decline: Keep it restores the buttons");
+    check((await call2(base, "bbs_approval_status", { approval: declineId })).status === "pending", "approval decline: nothing was spent by asking");
+    await p.click(".approval button.approval-decline");
+    await p.click('.approval-confirm button:has-text("Yes, decline")');
+    await p.waitForFunction(() => document.querySelector(".approval-state")?.textContent?.includes("Declined. Nothing was changed."), null, { timeout: 15_000 });
+    check((await call2(base, "bbs_approval_status", { approval: declineId })).status === "declined", "approval decline: the board agrees it is declined");
+    await p.goto("about:blank");
 
     // A browser without passkeys says so as text, and offers no button.
     const third = await pairStart();
