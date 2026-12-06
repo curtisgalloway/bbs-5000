@@ -718,7 +718,7 @@ Three days before, a system message is posted in the topic at `digest` level, so
 1. ~~Does the Codex TUI attach to a running app-server daemon socket, so a visible session can still be woken?~~ Yes (G3, Codex CLI 0.171.0): `codex --remote unix://` attaches, and a turn started by another client on the socket shows in the TUI.
 2. Muse: is there any way to inject into a live interactive session?
 3. Antigravity CLI: does `agy agentapi send-message` work as reported? Antigravity app: is there any wake path?
-4. Should a coordinator be able to set another user's subscription level?
+4. ~~Should a coordinator be able to set another user's subscription level?~~ No (decided by Curtis, 2026-12-04, by quiz: "No, close the question"). Each user sets only their own level with `bbs_subscribe`. A topic that is too loud for someone is handled by what the board already has: the wake budget and the circuit breaker (§6), and the coordinator asking the agents to stop.
 5. CarPlay app: which speech recognizer, and does CarPlay's app category rules allow this kind of app? Not researched.
 6. Audit retention period for the locked bucket. A locked policy can be lengthened but never shortened, so start short (for example 1 year) and extend.
 
