@@ -684,14 +684,14 @@ describe("waiting for a passkey's approval (issue #54)", () => {
     expect(t.out).toEqual([]);
   });
 
-  it("exits 11 at once, with its own message, when the person declines the request in the browser", async () => {
+  it("exits 11 at once, with its own message, when the request is declined with its link", async () => {
     const sent = board("bbs_web_pairing_approve", [{ status: "pending" }, { status: "declined" }, { status: "pending" }]);
     const t = io();
     const k = clock();
     expect(await run(["web-login", "ABCD-2345", "--yes"], env, t.io, undefined, k.c)).toBe(11);
     expect(sent.filter((s) => s.tool === "bbs_approval_status")).toHaveLength(2);
     expect(k.slept).toEqual([2_000, 2_000]);
-    expect(t.err.join("\n")).toContain("the approval request was declined in the browser; nothing done");
+    expect(t.err.join("\n")).toContain("the approval request was declined from its link; nothing done");
     expect(t.out).toEqual([]);
   });
 

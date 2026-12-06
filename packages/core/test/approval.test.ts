@@ -900,8 +900,10 @@ describe("declining a request (issue #18)", () => {
     expect(rows).toHaveLength(3);
     expect(rows[0]).toMatchObject({ actor: ADMIN, via: "web", result: "ok", target_type: "approval" });
     expect(rows[0]?.target_id).toMatch(/^ap_/);
-    const detail = JSON.parse(String(rows[0]?.detail)) as { action: string; scope: Record<string, unknown> };
+    const detail = JSON.parse(String(rows[0]?.detail)) as { action: string; scope: Record<string, unknown>; source: string; opened_by: string };
     expect(detail.action).toBe("web_pairing_approve");
+    expect(detail.source).toBe(SOURCE);
+    expect(detail.opened_by).toBe("link");
     expect(detail.scope).toMatchObject({ action: "web_pairing_approve", handle: ADMIN });
     expect(w.f.sql.one("SELECT decided_at FROM approvals WHERE state = 'declined' LIMIT 1")).toEqual({ decided_at: w.f.clock.now() });
   });
@@ -974,12 +976,16 @@ describe("declining a request (issue #18)", () => {
     expect(rowsOf(w.f, "approval_decline")).toHaveLength(d1.ok ? 1 : 0);
   });
 
-  it("is refused if the person is no longer an active human, and spends nothing", async () => {
+  it("answers like an unknown request if the person is no longer active, and spends nothing", async () => {
     const w = await world();
     const req = required(pairing(w).ask);
+    const unknown = decline(w.b, "unknown");
     w.f.sql.exec("UPDATE users SET status = 'kicked' WHERE handle = ?", ADMIN);
-    expect(decline(w.b, req.approval).ok).toBe(false);
+    const r = decline(w.b, req.approval);
+    expect(r).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(r.ok === false && unknown.ok === false && r.error).toEqual(unknown.ok === false && unknown.error);
     expect(w.f.sql.one("SELECT state FROM approvals")).toEqual({ state: "pending" });
+    expect(rowsOf(w.f, "approval_decline")).toHaveLength(0);
   });
 
   it("refusals go through the failed sign-in guards, not a row per request", async () => {
@@ -999,6 +1005,7 @@ describe("declining a request (issue #18)", () => {
     required(ask);
     const polled = w.b.webPairClaim({ pollSecret: poll, source: SOURCE }) as unknown as { value: { approval: string } };
     expect(decline(w.b, polled.value.approval).ok).toBe(true);
+    expect(JSON.parse(String(rowsOf(w.f, "approval_decline")[0]?.detail))).toMatchObject({ source: SOURCE, opened_by: "pairing_browser" });
     expect(pairingState(w.f, code)).toEqual({ state: "pending" });
     const again = w.b.webPairClaim({ pollSecret: poll, source: SOURCE }) as unknown as { value: Record<string, unknown> };
     expect(again.value.approval).toBeUndefined();
@@ -1013,6 +1020,20 @@ describe("declining a request (issue #18)", () => {
     expect(second.approval).not.toBe(first.approval);
     expect(decline(w.b, first.approval).ok).toBe(false);
     expect((await finish(w.b, w.auth, second.approval)).ok).toBe(true);
+  });
+
+  it("on one pairing, a decline of the first request leaves the second findable by the pairing browser's id, and it can be approved", async () => {
+    const w = await world();
+    const { poll, code } = pairing(w);
+    const first = required(w.b.act(cli(), "web_pairing_approve", { code }));
+    expect(decline(w.b, first.approval).ok).toBe(true);
+    required(w.b.act(cli(), "web_pairing_approve", { code }));
+    const polled = w.b.webPairClaim({ pollSecret: poll, source: SOURCE }) as unknown as { value: { approval: string } };
+    expect(polled.value.approval).toBeDefined();
+    expect(polled.value.approval).not.toBe(first.approval);
+    expect((await finish(w.b, w.auth, polled.value.approval)).ok).toBe(true);
+    expect(w.f.sql.all("SELECT state FROM approvals ORDER BY created_at, rowid")).toEqual([{ state: "declined" }, { state: "approved" }]);
+    expect(approvedRows(w.f, "web_pairing_approve")).toHaveLength(1);
   });
 
   it("the prune timer deletes a declined request once it has expired, like an approved one", async () => {

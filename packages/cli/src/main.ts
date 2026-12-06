@@ -173,8 +173,8 @@ const HELP = () =>
     "3 config missing; 4 board unreachable;",
     "10 token refused; 12 denied; 20 internal error, nothing done; 22 outcome unknown;",
     "30 not found, already exists, or archived (change the request). A passkey approval that",
-    "expired or was replaced exits 20: nothing was done; one the person declined in the",
-    "browser exits 11: nothing was done, ask the person before trying again.",
+    "expired or was replaced exits 20: nothing was done; one declined with the request's",
+    "link exits 11: nothing was done, ask the person before trying again.",
   ].join("\n");
 
 async function call(
@@ -490,7 +490,7 @@ function approvedResult(tool: string, args: Record<string, unknown>, action: str
  * `APPROVAL_POLL_MS` until the approval is in or has ended. `where` finishes the
  * sentence "approve with your security key ...". Returns the approved action, or
  * the exit code: 20 (nothing done) when the request expired or was replaced, and
- * 11 (`EXIT.declined`, a person said no) when it was declined in the browser.
+ * 11 (`EXIT.declined`, a person said no) when it was declined with the request's link.
  */
 async function waitForApproval(
   config: Config,
@@ -522,7 +522,7 @@ async function waitForApproval(
     if (v.status === "approved") return { ok: true, action: v.action ?? "" };
     if (v.status === "expired") return fail("the approval request expired");
     if (v.status === "declined") {
-      io.err("bbs: the approval request was declined in the browser; nothing done");
+      io.err("bbs: the approval request was declined from its link; nothing done");
       return { ok: false, code: EXIT.declined };
     }
   }

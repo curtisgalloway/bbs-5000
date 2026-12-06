@@ -1104,7 +1104,13 @@ export class Board implements AuditExporter, ColdExporter {
     const row = findApproval(this.#sql, this.#sha256, info.approval ?? "");
     if (!row || !isOpen(row, now)) return deny("not_pending");
     const ctx: CallContext = { handle: row.handle, via: "web", requestId: info.requestId };
-    const r = this.#run(ctx, "approval_decline", approvalDecline, { approval: row.id }, () => this.#loadActor(ctx), {
+    // A person who is no longer active answers like an unknown request, so a secret holder learns nothing extra.
+    const person = this.#loadActor(ctx);
+    if (person.kind !== "human" || person.status !== "active") return deny("not_pending");
+    // Which secret opened it: the request's own id, or the pairing browser's derived one.
+    const ownLink = this.#sql.one("SELECT 1 AS ok FROM approvals WHERE id = ? AND id_hash = ?", row.id, this.#sha256(info.approval ?? ""));
+    const openedBy = ownLink ? "link" : "pairing_browser";
+    const r = this.#run(ctx, "approval_decline", approvalDecline, { approval: row.id, source, opened_by: openedBy }, () => this.#loadActor(ctx), {
       userCall: true,
       // A refusal here is counted by the guards below, not given a row of its own.
       countRefusal: (e) => e.result === "denied",

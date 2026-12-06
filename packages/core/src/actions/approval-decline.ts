@@ -11,7 +11,10 @@
  * changes, so a decline racing a finish yields exactly one winner, and a
  * decline of an unknown, expired, approved or already declined request changes
  * nothing. A decline does nothing else: no cooldown, and the gated change is
- * not run.
+ * not run. The audit row says where the decline came from: the request
+ * source (as the refused declines record it) and whether the request's own
+ * link or the pairing browser's derived id opened it. A decline proves only
+ * that someone holding the link declined, not that the person did.
  */
 
 import { asParams, reqString } from "../params.ts";
@@ -32,6 +35,9 @@ export const approvalDecline: ActionDef = {
     const p = asParams(input);
     if (tx.actor.kind !== "human" || tx.actor.status !== "active") throw denied("approval_account_not_active");
     const id = reqString(p, "approval", 64);
+    const source = reqString(p, "source", 200);
+    const openedBy = reqString(p, "opened_by", 20);
+    if (openedBy !== "link" && openedBy !== "pairing_browser") throw denied("approval_not_pending", "not_found");
     const spent = tx.sql.all<{ action: string; scope: string }>(
       `UPDATE approvals SET state = 'declined', decided_at = ?
        WHERE id = ? AND handle = ? AND state = 'pending' AND expires_at > ?
@@ -47,7 +53,7 @@ export const approvalDecline: ActionDef = {
       audit: {
         targetType: "approval",
         targetId: id,
-        detail: { action: spent.action, scope: JSON.parse(spent.scope) as unknown },
+        detail: { action: spent.action, scope: JSON.parse(spent.scope) as unknown, source, opened_by: openedBy },
       },
     };
   },

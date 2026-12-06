@@ -493,7 +493,7 @@ passkey that can approve. (The `admin_*` commands are not gated.) The design is 
   then waits. Open the link (or look at the page that shows the sign-in code) in a browser on
   the device with the passkey, compare the match code, and use the security key. The command
   finishes when the approval arrives; if it expires (5 minutes) it exits 20 and nothing was
-  done, and if the person declines it in the browser it exits 11 and nothing was done. A connector's consent page asks for the security key right after "Approve".
+  done, and if it is declined with the request's link it exits 11 and nothing was done. A connector's consent page asks for the security key right after "Approve".
 - **Recovery:** if the approving passkey is lost, deploy again **without** `--require-approval`
   (setup writes the config fresh every run, so the var is gone); the gated actions work as
   before, and you can register a new passkey and turn approval on again.
