@@ -41,7 +41,7 @@ import {
   utf8Bytes,
   type ColdCounts,
 } from "../cold-object.ts";
-import { asParams, optBool, optString, reqString, reqTopic } from "../params.ts";
+import { asParams, optBool, optString, reqString, reqTopic, UNSAFE_LABEL_RE } from "../params.ts";
 import { ADMIN_LOG } from "../schema.ts";
 import { BbsError, denied, type ActionDef, type AdminNotification, type Tx } from "../types.ts";
 import { adminLog } from "./admin.ts";
@@ -292,8 +292,13 @@ export const topicDescribe: ActionDef = {
   },
 };
 
-/** Control characters but tab and newline, line and paragraph separators, and bidirectional marks. */
-const UNSAFE_STANDING_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+/**
+ * The label rule (`UNSAFE_LABEL_RE`, params.ts) with tab and newline allowed, since a
+ * standing may run to two lines. A test pins that the two differ by exactly those.
+ */
+export const UNSAFE_STANDING_RE = new RegExp(
+  UNSAFE_LABEL_RE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"),
+);
 
 /**
  * `bbs_topic_standing(topic, standing)`: set an active topic's standing, one or
@@ -308,9 +313,13 @@ export const topicStanding: ActionDef = {
   run(tx, input) {
     const p = asParams(input);
     const name = reqTopic(p);
-    // Cap what is read before trimming, so a huge string is refused cheaply.
-    const raw = optString(p, "standing", tx.config.maxStandingLength * 4);
+    // Cap what is read before trimming, so a huge string is refused cheaply; the
+    // refusal names the real limit, not the looser read cap.
+    const raw = optString(p, "standing", Number.POSITIVE_INFINITY);
     if (raw === undefined) throw new BbsError("bad_request", "standing is required");
+    if (raw.length > tx.config.maxStandingLength * 4) {
+      throw new BbsError("bad_request", `standing is longer than ${tx.config.maxStandingLength} characters`);
+    }
     const standing = raw.trim();
     if (standing.length > tx.config.maxStandingLength) {
       throw new BbsError("bad_request", `standing is longer than ${tx.config.maxStandingLength} characters`);
@@ -551,7 +560,7 @@ export function coldSizeEstimate(sql: Tx["sql"], topic: string): number {
           FROM task_comments c JOIN tasks t2 ON t2.id = c.task WHERE t2.topic = ?)
      + (SELECT COUNT(*) * 128 FROM task_blocks
           WHERE task IN (SELECT id FROM tasks WHERE topic = ?) OR blocked_by IN (SELECT id FROM tasks WHERE topic = ?))
-     + (SELECT ${b("description")} + ${b("archive_reason")} + 1024 FROM topics WHERE name = ?) AS n`,
+     + (SELECT ${b("description")} + ${b("archive_reason")} + ${b("standing")} + ${b("standing_by")} + 1024 FROM topics WHERE name = ?) AS n`,
     topic, topic, topic, topic, topic, topic,
   );
   return Number(row?.n ?? 0);

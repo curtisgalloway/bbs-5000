@@ -9,6 +9,8 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { UNSAFE_STANDING_RE } from "../src/actions/archive.ts";
+import { UNSAFE_LABEL_RE } from "../src/params.ts";
 import { callToolWithCold, exportColdTopics, MemoryColdStore } from "../src/cold.ts";
 import { PEER_CONTENT_NOTICE } from "../src/peer.ts";
 import { callTool } from "../src/tools.ts";
@@ -200,5 +202,63 @@ describe("topic standing (issue #22)", () => {
     const r = await callToolWithCold(f.board, store, f.ctx("coord"), "bbs_topic_unarchive", { topic: "t" }, "mcp");
     expect(r.isError).toBe(false);
     expect(topicRow(f)).toMatchObject({ state: "active", standing: null, standing_by: null, standing_at: null });
+  });
+
+  it("accepts tab and newline, and refuses U+0085, U+2028, U+2029 and U+202E", () => {
+    const f = world();
+    ok(f.board.act(f.ctx("bob"), "topic_standing", { topic: "t", standing: "line one\n\tline two" }));
+    expect(topicRow(f).standing).toBe("line one\n\tline two");
+    for (const c of ["\u0085", "\u2028", "\u2029", "\u202e"]) {
+      expect(err(f.board.act(f.ctx("bob"), "topic_standing", { topic: "t", standing: `a${c}b` })).code).toBe("bad_request");
+    }
+    expect(topicRow(f).standing).toBe("line one\n\tline two");
+  });
+
+  it("refuses a too-long input with the real limit in the message", () => {
+    const f = world();
+    const long = err(f.board.act(f.ctx("bob"), "topic_standing", { topic: "t", standing: "x".repeat(3000) }));
+    expect(long.message).toContain("500");
+    expect(long.message).not.toContain("2000");
+  });
+
+  it("the standing rule refuses every code point the label rule refuses, except tab and newline", () => {
+    for (let code = 0; code <= 0xffff; code += 1) {
+      const c = String.fromCharCode(code);
+      const expected = UNSAFE_LABEL_RE.test(c) && c !== "\t" && c !== "\n";
+      expect(UNSAFE_STANDING_RE.test(c), `U+${code.toString(16).padStart(4, "0")}`).toBe(expected);
+    }
+  });
+
+  it("is refused for a retired session handle", () => {
+    const f = world();
+    const joined = ok(
+      f.board.act<{ handle: string; session: string }>(f.ctx("alice", "api"), "join", { harness: "claude-code", harness_session: "hs-r" }),
+    ).value;
+    const as: CallContext = { handle: "alice", via: "api", session: joined.session };
+    ok(f.board.act(as, "subscribe", { topic: "t", level: "wake" }));
+    f.sql.exec("UPDATE users SET retired_at = 1 WHERE handle = ?", joined.handle);
+    expect(err(f.board.act(as, "topic_standing", { topic: "t", standing: "x" }))).toMatchObject({
+      code: "unauthorized",
+      message: expect.stringMatching(/was retired/),
+    });
+    expect(topicRow(f).standing).toBeNull();
+  });
+
+  it("a connector session in the topic may set it, and the audit row carries the grant id", () => {
+    const f = world();
+    f.addUser("conn");
+    f.sql.exec(
+      "INSERT INTO oauth_grants(id,client_id,client_name,client_host,handle,approved_by,created_at,renewed_at,expires_at) VALUES ('og_test','https://app.example/id','App','app.example','conn',?,?,?,?)",
+      ADMIN, f.clock.t, f.clock.t, f.clock.t + 30 * DAY,
+    );
+    const grant: CallContext = { handle: "conn", via: "mcp", oauthGrant: "og_test" };
+    const joined = ok(f.board.act<{ handle: string; session: string }>(grant, "join", { harness_session: "chat-1" })).value;
+    const as: CallContext = { ...grant, sessionArg: joined.session };
+    ok(f.board.act(as, "subscribe", { topic: "t", level: "digest" }));
+    ok(f.board.act(as, "topic_standing", { topic: "t", standing: "from a chat" }));
+    expect(topicRow(f)).toMatchObject({ standing: "from a chat", standing_by: joined.handle });
+    const row = standingRows(f).at(-1)!;
+    expect(row).toMatchObject({ actor: joined.handle, result: "ok" });
+    expect(JSON.parse(row.detail)).toMatchObject({ standing: "from a chat", grant: "og_test" });
   });
 });

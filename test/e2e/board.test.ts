@@ -274,6 +274,8 @@ describe("/mcp", () => {
       // Agent defaults (D12): keep a topic's description (its repositories) current.
       "bbs_topic_describe",
       "bbs_topic_keep",
+      // Issue #22: a topic's standing, set by anyone in the topic.
+      "bbs_topic_standing",
       "bbs_topic_unarchive",
       "bbs_topics",
       "bbs_who",

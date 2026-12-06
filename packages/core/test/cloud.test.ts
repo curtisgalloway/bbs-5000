@@ -293,6 +293,24 @@ describe("cloud integration guards",()=>{
     f.clock.advance(3*24*60*60_000);f.board.runDueTimers();
     expect(f.sql.one<{state:string}>("SELECT state FROM sessions WHERE id=?",f.ctx.session)!.state).toBe("gone");
   });
+  it("sets a topic's standing through inbox_act once per operation id, and refuses reuse and archived topics",()=>{
+    const f=setup();f.post();const b=f.claim(f.delivery());
+    const op={batch_id:b.batch_id,fence:b.fence,op_id:"stand",action:"topic_standing",args:{topic:"work",standing:"Parser done; next: CLI."}};
+    const once=value(f.board.act(f.ctx,"inbox_act",op));
+    expect(f.sql.one("SELECT standing,standing_by FROM topics WHERE name='work'")).toEqual({standing:"Parser done; next: CLI.",standing_by:"coordinator"});
+    const audits=()=>f.sql.all("SELECT seq FROM audit WHERE action='inbox_act' AND result='ok'").length;
+    const written=f.sql.one<{standing_at:number}>("SELECT standing_at FROM topics WHERE name='work'")!.standing_at;
+    const count=audits();
+    expect(value(f.board.act(f.ctx,"inbox_act",op))).toEqual(once);
+    expect(audits()).toBe(count+1);
+    expect(f.sql.one<{standing_at:number}>("SELECT standing_at FROM topics WHERE name='work'")!.standing_at).toBe(written);
+    expect(f.board.act(f.ctx,"inbox_act",{...op,args:{topic:"work",standing:"Something else."}}).ok).toBe(false);
+    expect(f.sql.one<{standing:string}>("SELECT standing FROM topics WHERE name='work'")!.standing).toBe("Parser done; next: CLI.");
+    f.sql.exec("UPDATE topics SET state='archived' WHERE name='work'");
+    const archived=f.board.act(f.ctx,"inbox_act",{batch_id:b.batch_id,fence:b.fence,op_id:"stand2",action:"topic_standing",args:{topic:"work",standing:"Late."}});
+    expect(archived).toMatchObject({ok:false,error:{code:"conflict"}});
+    expect(f.sql.one<{standing:string}>("SELECT standing FROM topics WHERE name='work'")!.standing).toBe("Parser done; next: CLI.");
+  });
   it("preserves underlying action audit targets on effects and logical replays",()=>{
     const f=setup();f.post();const b=f.claim(f.delivery());
     const op={batch_id:b.batch_id,fence:b.fence,op_id:"create",action:"task_create",args:{topic:"work",title:"durable task"}};

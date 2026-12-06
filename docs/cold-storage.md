@@ -85,7 +85,9 @@ object is ever overwritten. Example: `topics/proj/1795200000000.ndjson`.
 
 1. one header line: `{"type":"topic","format":"bbs-5000-topic/1","board_id",...}` with
    the topic's `name`, `description`, `created_by`, `keep`, `last_activity_at`,
-   `archived_at`, `archived_by`, `archive_reason`, and `counts` (`messages`, `tasks`,
+   `archived_at`, `archived_by`, `archive_reason`, `standing`, `standing_by`,
+   `standing_at` (absent from objects written before the standing existed; a restore
+   then leaves the topic with none), and `counts` (`messages`, `tasks`,
    `comments`, `blocks`);
 2. `{"type":"message",...}` per message, by `seq`: every `messages` column, with
    `mentions` as a JSON array;
