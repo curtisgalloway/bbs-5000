@@ -53,7 +53,16 @@ import {
 import { armPrune, randomCode, requirePerson } from "./web-common.ts";
 
 /** The actions an approval can gate. */
-export type GatedAction = "web_pairing_approve" | "oauth_decide" | "passkey_remove";
+export type GatedAction =
+  | "web_pairing_approve"
+  | "oauth_decide"
+  | "passkey_remove"
+  | "admin_user_add"
+  | "admin_reinstate"
+  | "admin_coordinator_grant"
+  | "admin_coordinator_remove"
+  | "admin_session_handle_retire"
+  | "admin_topic_purge";
 
 /** Length of the match code shown beside a request and on the approving page. */
 export const MATCH_CODE_LENGTH = 6;
@@ -229,6 +238,55 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
     audit: { targetType: "approval", targetId: id, detail: { action: spec.action, scope: spec.scope, expires_at: expiresAt } },
     auditAction: "approval_request",
   };
+}
+
+/** Longest secret approval id a redeeming call may carry (`approval` argument). */
+export const APPROVAL_ARG_LENGTH = MAX_SECRET_LENGTH;
+
+export interface Redeemed {
+  /** The request's public id and the passkey that signed it, for the change's audit detail. */
+  approval: string;
+  passkey: string | null;
+}
+
+/**
+ * Redeem an approved request: the second call of a token-returning admin
+ * action (`admin_user_add`, `admin_reinstate`), repeated by the admin's own CLI
+ * with the secret approval id after the passkey signed. The approval stands for
+ * the change, and the change is made, and its token answered, by this call
+ * alone, so no token is ever stored. The request must be this person's, of
+ * this exact action, target and board-built scope (rebuilt from the repeated
+ * arguments and compared as text), approved, unexpired and not yet redeemed.
+ * Spending it is a condition of the write, judged by the rows changed, so two
+ * calls make one change; the caller's change runs after it in the same
+ * transaction, so a change that can no longer run (a handle taken in between)
+ * throws and spends nothing. Every failure is the same message: whether the id
+ * is unknown, early, late, used, or for something else is not told.
+ */
+export function redeemApproval(
+  tx: Tx,
+  secret: string,
+  spec: { action: GatedAction; ref: string; scope: Record<string, unknown> },
+): Redeemed {
+  const refused = denied(
+    "no approved, unexpired, unused approval for exactly this change: ask again without the approval argument and approve the new request",
+  );
+  if (secret === "" || secret.length > MAX_SECRET_LENGTH) throw refused;
+  const row = tx.sql.all<{ id: string; passkey: string | null }>(
+    `UPDATE approvals SET redeemed_at = ?
+     WHERE id_hash = ? AND handle = ? AND action = ? AND target = ? AND scope = ?
+       AND state = 'approved' AND redeemed_at IS NULL AND expires_at > ?
+     RETURNING id, passkey`,
+    tx.now,
+    tx.sha256(secret),
+    tx.actor.handle,
+    spec.action,
+    `${spec.action}:${spec.ref}`,
+    JSON.stringify(spec.scope),
+    tx.now,
+  )[0];
+  if (!row) throw refused;
+  return { approval: row.id, passkey: row.passkey };
 }
 
 /**

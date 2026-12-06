@@ -21,8 +21,11 @@
 
 import { asParams, reqString } from "../params.ts";
 import { BbsError, denied, type ActionDef, type ActionOutcome, type Tx, type Via } from "../types.ts";
+import { approvePurge } from "./archive.ts";
+import { changeCoordinator, requireHumanAdmin } from "./human-admin.ts";
 import { oauthApprove } from "./oauth.ts";
 import { moveSignCount, removePasskey } from "./passkey.ts";
+import { retireSessionHandle } from "./session-handles.ts";
 import { approvePairing } from "./web-session.ts";
 
 interface SpentRow {
@@ -32,9 +35,24 @@ interface SpentRow {
   requested_via: string;
 }
 
+/**
+ * What an approval of a token-returning action stands for: nothing yet. The
+ * approval only authorizes the change; the admin's own CLI (or the web page)
+ * repeats the call with the secret approval id, and that call makes the change
+ * and answers the new token (`redeemApproval`), so no token is stored here.
+ */
+function authorizeOnly(row: SpentRow): ActionOutcome {
+  return {
+    value: { authorized: true, redeem: true },
+    audit: { targetType: "user", targetId: row.ref, detail: { phase: "authorized" } },
+  };
+}
+
 /** The gated change an approval of `row` stands for. */
 function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
   const scope = JSON.parse(row.scope) as Record<string, unknown>;
+  // An admin action still needs a human admin when the passkey signs, not only when it was asked for.
+  if (row.action.startsWith("admin_")) requireHumanAdmin(tx, "approve this");
   switch (row.action) {
     case "web_pairing_approve":
       return approvePairing(tx, Number(row.ref));
@@ -42,6 +60,17 @@ function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
       return oauthApprove(tx, row.ref, String(scope.agent), String(scope.client_name));
     case "passkey_remove":
       return removePasskey(tx, row.ref, row.requested_via as Via);
+    case "admin_user_add":
+    case "admin_reinstate":
+      return authorizeOnly(row);
+    case "admin_coordinator_grant":
+      return changeCoordinator(tx, row.ref, true);
+    case "admin_coordinator_remove":
+      return changeCoordinator(tx, row.ref, false);
+    case "admin_session_handle_retire":
+      return retireSessionHandle(tx, row.ref);
+    case "admin_topic_purge":
+      return approvePurge(tx, row.ref);
     default:
       throw new BbsError("internal", `unknown gated action ${row.action}`);
   }

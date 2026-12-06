@@ -2291,10 +2291,13 @@ export class Board implements AuditExporter, ColdExporter {
    * rows (`admin_topic_purge_done`), or `failTopicPurge` records the failure
    * (`admin_topic_purge_failed`) and the marked topic waits for a rerun.
    */
-  beginTopicPurge(ctx: CallContext, args: unknown): ActResult<{ topic: string; prefix: string; resumed: boolean }> {
+  beginTopicPurge(
+    ctx: CallContext,
+    args: unknown,
+  ): ActResult<{ topic: string; prefix: string; resumed: boolean } | { status: "approval_required" }> {
     return this.#run(ctx, "admin_topic_purge", adminTopicPurgeBegin, args, () => this.#loadActor(ctx), {
       userCall: true,
-    }) as ActResult<{ topic: string; prefix: string; resumed: boolean }>;
+    }) as ActResult<{ topic: string; prefix: string; resumed: boolean } | { status: "approval_required" }>;
   }
 
   /**

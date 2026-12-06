@@ -20,8 +20,9 @@
  */
 
 import { asParams, HANDLE_RE, reqHandle } from "../params.ts";
-import { BbsError, denied, type ActionDef, type NotificationWork, type Tx } from "../types.ts";
+import { BbsError, denied, type ActionDef, type ActionOutcome, type NotificationWork, type Tx } from "../types.ts";
 import { adminLog, formatSpan, staleHeldTasks } from "./admin.ts";
+import { requestApproval } from "./approval.ts";
 import { resolveHandle } from "./common.ts";
 
 /** Lowercase base32 without padding: 32 symbols, so a random byte's low five bits pick one evenly. */
@@ -275,6 +276,55 @@ export const sessionHandleRetire: ActionDef = {
   },
 };
 
+/** The refusals of a retirement that come before any approval is asked for. */
+function retireChecks(tx: Tx, handle: string): { parent: string } {
+  const row = tx.sql.one<{ parent: string | null; status: string; retired_at: number | null }>(
+    "SELECT parent, status, retired_at FROM users WHERE handle = ?",
+    handle,
+  );
+  if (!row) throw new BbsError("not_found", `no user named ${handle}`);
+  if (row.parent === null) throw new BbsError("conflict", `${handle} is not a session handle`);
+  if (row.status === "kicked") throw new BbsError("conflict", `${handle} is kicked, not retired`);
+  if (row.retired_at !== null) throw new BbsError("conflict", `${handle} is already retired`);
+  return { parent: row.parent };
+}
+
+/**
+ * Retire a session handle now: the change both the ungated tool and an
+ * approved finish run, re-checking its own refusals.
+ */
+export function retireSessionHandle(tx: Tx, handle: string): ActionOutcome {
+  const row = retireChecks(tx, handle);
+  // The retirement is a condition of its own write.
+  const done = tx.sql.all(
+    "UPDATE users SET retired_at = ? WHERE handle = ? AND parent IS NOT NULL AND retired_at IS NULL AND status <> 'kicked' RETURNING handle",
+    tx.now,
+    handle,
+  );
+  if (done.length === 0) throw new BbsError("conflict", `${handle} changed while it was being retired; look again`);
+  const sessions = tx.sql
+    .all<{ id: string }>(
+      "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
+      tx.now,
+      handle,
+    )
+    .map((r) => r.id);
+  tx.sql.exec("DELETE FROM doorbells WHERE handle = ?", handle);
+  const stale = staleHeldTasks(tx, handle, "assignee_retired");
+  const log = adminLog(tx, `retire: ${handle} (a session handle of ${row.parent}) retired by ${tx.actor.handle}`);
+  return {
+    value: { handle, parent: row.parent, sessions_ended: sessions.length, stale_tasks: stale.staleTasks },
+    audit: {
+      targetType: "user",
+      targetId: handle,
+      detail: { parent: row.parent, sessions_ended: sessions, stale_tasks: stale.staleTasks, log_seq: log.seq },
+    },
+    // An adapter socket attached to one of the ended sessions closes now (issue #26), as after a
+    // replacing join; an idle adapter would otherwise not learn until its model next called the board.
+    notifications: [log.notification, ...stale.notifications, { type: "disconnect", handle, reason: "session_ended" }],
+  };
+}
+
 /**
  * `bbs admin session-handle retire <handle>` (human admin, `via` cli or api,
  * never `/mcp`): retire a session handle now, so a token at its cap can free a
@@ -283,6 +333,10 @@ export const sessionHandleRetire: ActionDef = {
  * coordinator told), whether or not an adapter socket is open: that socket is
  * closed with 4001 (session ended, issue #26), and the adapter's next call
  * joins again, which brings the handle back if the cap has room.
+ *
+ * On a board that requires approval (design §12 item 14) the call asks for a
+ * passkey's approval first and retires nothing; the approved finish runs
+ * `retireSessionHandle`.
  */
 export const adminSessionHandleRetire: ActionDef = {
   name: "admin_session_handle_retire",
@@ -291,41 +345,14 @@ export const adminSessionHandleRetire: ActionDef = {
     if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can retire a session handle");
     const p = asParams(input);
     const handle = resolveHandle(tx.sql, reqHandle(p, "handle"));
-    const row = tx.sql.one<{ parent: string | null; status: string; retired_at: number | null }>(
-      "SELECT parent, status, retired_at FROM users WHERE handle = ?",
-      handle,
-    );
-    if (!row) throw new BbsError("not_found", `no user named ${handle}`);
-    if (row.parent === null) throw new BbsError("conflict", `${handle} is not a session handle`);
-    if (row.status === "kicked") throw new BbsError("conflict", `${handle} is kicked, not retired`);
-    if (row.retired_at !== null) throw new BbsError("conflict", `${handle} is already retired`);
-    // The retirement is a condition of its own write.
-    const done = tx.sql.all(
-      "UPDATE users SET retired_at = ? WHERE handle = ? AND parent IS NOT NULL AND retired_at IS NULL AND status <> 'kicked' RETURNING handle",
-      tx.now,
-      handle,
-    );
-    if (done.length === 0) throw new BbsError("conflict", `${handle} changed while it was being retired; look again`);
-    const sessions = tx.sql
-      .all<{ id: string }>(
-        "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
-        tx.now,
-        handle,
-      )
-      .map((r) => r.id);
-    tx.sql.exec("DELETE FROM doorbells WHERE handle = ?", handle);
-    const stale = staleHeldTasks(tx, handle, "assignee_retired");
-    const log = adminLog(tx, `retire: ${handle} (a session handle of ${row.parent}) retired by ${tx.actor.handle}`);
-    return {
-      value: { handle, parent: row.parent, sessions_ended: sessions.length, stale_tasks: stale.staleTasks },
-      audit: {
-        targetType: "user",
-        targetId: handle,
-        detail: { parent: row.parent, sessions_ended: sessions, stale_tasks: stale.staleTasks, log_seq: log.seq },
-      },
-      // An adapter socket attached to one of the ended sessions closes now (issue #26), as after a
-      // replacing join; an idle adapter would otherwise not learn until its model next called the board.
-      notifications: [log.notification, ...stale.notifications, { type: "disconnect", handle, reason: "session_ended" }],
-    };
+    if (tx.approval.required) {
+      retireChecks(tx, handle);
+      return requestApproval(tx, {
+        action: "admin_session_handle_retire",
+        ref: handle,
+        scope: { action: "admin_session_handle_retire", handle: tx.actor.handle, user: handle },
+      });
+    }
+    return retireSessionHandle(tx, handle);
   },
 };

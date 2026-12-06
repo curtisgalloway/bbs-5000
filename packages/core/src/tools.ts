@@ -631,7 +631,9 @@ export const TOOLS: readonly ToolDef[] = [
     surfaces: ["api", "cli"],
     description:
       "Human admin only: create a user and print its token once. The board keeps " +
-      "only the token's hash.",
+      "only the token's hash. On a board that requires a passkey's approval, the first call " +
+      "answers approval_required and makes nothing; after the approval, repeat the call with " +
+      "the approval id to make the user and receive the token.",
     inputSchema: {
       type: "object",
       properties: {
@@ -639,6 +641,12 @@ export const TOOLS: readonly ToolDef[] = [
         kind: { type: "string", enum: ["agent", "human"] },
         harness: { type: "string" },
         role: { type: "string" },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change and receive the token (the CLI does this itself).",
+        },
       },
       required: ["handle"],
       additionalProperties: false,
@@ -653,12 +661,20 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "Human admin only: reinstate a kicked user with a new token, printed once (the " +
       "old token stays revoked). The coordinator flag is cleared unless coordinator " +
-      "is true. Its Lobby offenses are cleared.",
+      "is true. Its Lobby offenses are cleared. On a board that requires a passkey's approval, " +
+      "the first call answers approval_required and changes nothing; after the approval, repeat " +
+      "the call with the approval id to reinstate and receive the token.",
     inputSchema: {
       type: "object",
       properties: {
         handle: { type: "string" },
         coordinator: { type: "boolean", description: "Keep (set) the coordinator flag." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change and receive the token (the CLI does this itself).",
+        },
       },
       required: ["handle"],
       additionalProperties: false,
@@ -674,7 +690,8 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admin only: retire a session handle now (a handle made for one local session, " +
       "`<token's handle>-<4 letters>`), to free a place under the token's limit without waiting " +
       "for it to go idle. Its sessions end and its unfinished tasks go stale; a join with the " +
-      "same harness session brings it back if there is room.",
+      "same harness session brings it back if there is room. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the retirement happens when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string", description: "The session handle." } },
@@ -688,7 +705,9 @@ export const TOOLS: readonly ToolDef[] = [
     action: "admin_coordinator_grant",
     cli: ["admin", "coordinator", "grant"],
     surfaces: ["api", "cli"],
-    description: "Human admin only: give a user the coordinator flag.",
+    description:
+      "Human admin only: give a user the coordinator flag. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the flag is set when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string" } },
@@ -702,7 +721,9 @@ export const TOOLS: readonly ToolDef[] = [
     action: "admin_coordinator_remove",
     cli: ["admin", "coordinator", "remove"],
     surfaces: ["api", "cli"],
-    description: "Human admin only: take the coordinator flag from a user.",
+    description:
+      "Human admin only: take the coordinator flag from a user. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the flag is cleared when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string" } },
@@ -721,7 +742,9 @@ export const TOOLS: readonly ToolDef[] = [
       "and everything the board still keeps about it is removed, and the name is free " +
       "afterwards. It cannot be undone. Only a cold topic can be purged, and confirm must " +
       "be the topic's name. If deleting the objects fails, the topic stays marked (it can " +
-      "no longer be restored) and the same call again finishes the job.",
+      "no longer be restored) and the same call again finishes the job. On a board that " +
+      "requires a passkey's approval, a topic not yet marked is not marked by the call: it " +
+      "answers approval_required, and after the person approves, the same call again deletes it.",
     inputSchema: {
       type: "object",
       properties: {
