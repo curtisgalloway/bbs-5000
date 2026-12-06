@@ -900,7 +900,7 @@ export const V24_STATEMENTS: readonly string[] = [
  * and in no answer or audit row) and the topic it posts to; `github_setup`
  * the one-time setup links a human admin made; `github_deliveries` the
  * delivery ids handled in the last 7 days; `github_ci` the last CI result and
- * run number per workflow.
+ * run number (and, from version 26, run attempt) per workflow.
  */
 export const V25_STATEMENTS: readonly string[] = [
   `CREATE TABLE github_relay (

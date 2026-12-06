@@ -258,7 +258,7 @@ export const githubRelayDeliver: ActionDef = {
       audit: {
         targetType: "github_relay",
         topic: plan.topic,
-        detail: { delivery: p.delivery, event: p.event, ...(seq !== undefined ? { seq } : {}), ...(plan.d.ci ? { ci: [plan.d.ci.key, plan.d.ci.state, plan.d.ci.run] } : {}) },
+        detail: { delivery: p.delivery, event: p.event, ...(seq !== undefined ? { seq } : {}), ...(plan.d.ci ? { ci: [plan.d.ci.key, plan.d.ci.state, plan.d.ci.run, plan.d.ci.attempt] } : {}) },
       },
       notifications,
     };
