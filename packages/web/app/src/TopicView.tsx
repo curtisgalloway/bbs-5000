@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Avatar, KindBadge } from "./badges.tsx";
 import { useEnv, useReport } from "./env.tsx";
-import { clockTime, fileSize, firstUnreadSeq, mentions, snippet } from "./logic.ts";
+import { ago, clockTime, fileSize, firstUnreadSeq, mentions, snippet } from "./logic.ts";
 import { MainHead, Notice } from "./Pane.tsx";
 import { useToast } from "./toast.tsx";
 import { usePoll, useTabVisible } from "./usePoll.ts";
@@ -208,6 +208,12 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
     <section className="pane">
       <MainHead title={`#${name}`}>
         {description ? <p className="muted small">{description}</p> : null}
+        {topic?.standing ? (
+          <p className="muted small">
+            <strong>Standing</strong>: {topic.standing}
+            {topic.standing_by ? ` (${topic.standing_by}, ${ago(Date.now(), topic.standing_at)})` : null}
+          </p>
+        ) : null}
       </MainHead>
       <div
         className="scroll"

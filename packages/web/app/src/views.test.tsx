@@ -488,6 +488,28 @@ describe("a hostile topic description", () => {
   });
 });
 
+describe("a topic's standing", () => {
+  it("shows under the description with who set it, only when set, as text", async () => {
+    const set = topic("work", 0, {
+      description: "Desc.",
+      standing: HOSTILE,
+      standing_by: "alice",
+      standing_at: new Date(Date.now() - 12 * 60_000).toISOString(),
+    });
+    const { container, unmount } = await open("#topic/work", { topics: [set] });
+    await screen.findByText(HOSTILE, { exact: false });
+    const head = container.querySelector(".main-head")!;
+    expect(head.textContent).toContain("Standing");
+    expect(head.textContent).toContain("(alice, 12 min ago)");
+    expect(head.textContent!.indexOf("Desc.")).toBeLessThan(head.textContent!.indexOf("Standing"));
+    expect(container.querySelectorAll("img, script")).toHaveLength(0);
+    unmount();
+    const bare = await open("#topic/work", { topics: [topic("work", 0, { description: "Desc." })] });
+    await screen.findByText("Desc.");
+    expect(bare.container.querySelector(".main-head")?.textContent).not.toContain("Standing");
+  });
+});
+
 describe("the task sheet's links", () => {
   it("are, in order, the topic link and then the blockers and what the task blocks", async () => {
     const t = task(7, "in_review", { title: "Ship it", blocked_by: [{ id: 3, state: "done" }] });

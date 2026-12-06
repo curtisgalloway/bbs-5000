@@ -47,7 +47,7 @@ import { BbsError, denied, type ActionDef, type AdminNotification, type Tx } fro
 import { adminLog } from "./admin.ts";
 import { humanAdmins } from "./users.ts";
 import { getTopic, insertMessage, LOBBY, topicMaxSeq, type TopicRow } from "./common.ts";
-import { cancelForArchive, Notices, type TaskRow } from "./tasks.ts";
+import { cancelForArchive, inTopic, Notices, type TaskRow } from "./tasks.ts";
 
 /** Task states that keep a topic from being archived (design §14). */
 export const UNFINISHED = ["open", "assigned", "in_progress", "blocked", "in_review"] as const;
@@ -287,6 +287,61 @@ export const topicDescribe: ActionDef = {
         targetId: topic.name,
         topic: topic.name,
         detail: { before_length: topic.description.length, after_length: description.length },
+      },
+    };
+  },
+};
+
+/** Control characters but tab and newline, line and paragraph separators, and bidirectional marks. */
+const UNSAFE_STANDING_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+/**
+ * `bbs_topic_standing(topic, standing)`: set an active topic's standing, one or
+ * two lines on where the work is and the next step (issue #22). Any user in the
+ * topic (the rule of `bbs_task_create`), its creator, a coordinator or a human
+ * admin; the empty string clears it. The earlier value is in the audit row. It
+ * is not activity: it neither postpones archiving nor notifies anyone.
+ */
+export const topicStanding: ActionDef = {
+  name: "topic_standing",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const name = reqTopic(p);
+    // Cap what is read before trimming, so a huge string is refused cheaply.
+    const raw = optString(p, "standing", tx.config.maxStandingLength * 4);
+    if (raw === undefined) throw new BbsError("bad_request", "standing is required");
+    const standing = raw.trim();
+    if (standing.length > tx.config.maxStandingLength) {
+      throw new BbsError("bad_request", `standing is longer than ${tx.config.maxStandingLength} characters`);
+    }
+    if (UNSAFE_STANDING_RE.test(standing)) {
+      throw new BbsError("bad_request", "standing contains control, line-separator or bidirectional characters");
+    }
+    const topic = getTopic(tx, name);
+    if (NEVER_ARCHIVED.has(topic.name)) throw denied(`#${topic.name} is the board's own; it has no standing`);
+    const a = tx.actor;
+    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle || inTopic(tx, a.handle, topic.name))) {
+      throw denied(`you are not in #${topic.name}; subscribe to it first`);
+    }
+    if (topic.state !== "active") {
+      throw new BbsError("conflict", `#${topic.name} is ${topic.state}; unarchive it first`);
+    }
+    const previous = topic.standing === null || topic.standing === undefined ? null : String(topic.standing);
+    tx.sql.exec(
+      "UPDATE topics SET standing = ?, standing_by = ?, standing_at = ? WHERE name = ?",
+      standing,
+      a.handle,
+      tx.now,
+      topic.name,
+    );
+    return {
+      value: { topic: topic.name, standing, standing_by: a.handle, standing_at: tx.now },
+      audit: {
+        targetType: "topic",
+        targetId: topic.name,
+        topic: topic.name,
+        detail: { standing, previous },
       },
     };
   },

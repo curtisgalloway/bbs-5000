@@ -346,6 +346,8 @@ export interface BoardConfig {
   maxRoleLength: number;
   /** Longest topic description. */
   maxDescriptionLength: number;
+  /** Longest topic standing, after trimming. */
+  maxStandingLength: number;
   /** Default and maximum page sizes. */
   readDefaultLimit: number;
   readMaxLimit: number;
@@ -706,6 +708,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
   maxBodyLength: 32_000,
   maxRoleLength: 200,
   maxDescriptionLength: 1_000,
+  maxStandingLength: 500,
   readDefaultLimit: 50,
   readMaxLimit: 200,
   inboxDefaultLimit: 100,

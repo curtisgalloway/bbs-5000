@@ -125,7 +125,7 @@ export function getTask(tx: Tx, id: number): TaskRow {
 }
 
 /** Design §4: a user is "in" a topic when subscribed at any level but `off`. */
-function inTopic(tx: Tx, handle: string, topic: string): boolean {
+export function inTopic(tx: Tx, handle: string, topic: string): boolean {
   return (
     tx.sql.one(
       "SELECT 1 AS x FROM subscriptions WHERE handle = ? AND topic = ? AND level <> 'off'",

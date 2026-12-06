@@ -13,6 +13,9 @@ export interface Me {
 export interface Topic {
   name: string;
   description: string;
+  standing?: string | null;
+  standing_by?: string | null;
+  standing_at?: string | null;
   state: string;
   unread: number | null;
   messages: number;

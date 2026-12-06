@@ -36,6 +36,8 @@ describe("tool definitions (P4)", () => {
         "bbs_topic_archive", "bbs_topic_unarchive", "bbs_topic_keep",
         // Agent defaults: keep a topic's description (its repositories) current.
         "bbs_topic_describe",
+        // Issue #22: a topic's standing, set by anyone in it.
+        "bbs_topic_standing",
         // Offered on /mcp so a connector chat can ask who it is signed in as.
         "bbs_whoami",
         // Issue #61: attachments (small files inline; the CLI moves any size).

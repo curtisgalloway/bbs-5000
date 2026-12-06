@@ -29,8 +29,15 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 30 (a topic's standing) on a fresh database. */
+function downToV29(sql: NodeSqliteSql): void {
+  for (const column of ["standing", "standing_by", "standing_at"]) sql.exec(`ALTER TABLE topics DROP COLUMN ${column}`);
+  sql.exec("UPDATE meta SET value = '29' WHERE key = 'schema_version'");
+}
+
 /** Undo version 29 (the declined approval state) on a fresh database: the table back with its version 16 CHECK. */
 function downToV28(sql: NodeSqliteSql): void {
+  downToV29(sql);
   sql.exec("DROP TABLE approvals");
   for (const statement of V16_STATEMENTS.slice(0, 3)) sql.exec(statement);
   sql.exec("UPDATE meta SET value = '28' WHERE key = 'schema_version'");
@@ -330,6 +337,8 @@ const V4_ADDED: Record<string, string[]> = {
     "closers", "review_prompt",
     // Schema version 28 (issue #6): the time a purge of the cold topic was started.
     "purge_at",
+    // Schema version 30 (issue #22): a topic's standing, who set it and when.
+    "standing", "standing_by", "standing_at",
   ],
 };
 
@@ -368,7 +377,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(29);
+    expect(SCHEMA_VERSION).toBe(30);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -627,7 +636,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(29);
+    expect(SCHEMA_VERSION).toBe(30);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -670,7 +679,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(29);
+    expect(SCHEMA_VERSION).toBe(30);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1204,5 +1213,34 @@ describe("schema version 29 (issue #18, a declined approval request)", () => {
     migrate(fresh, 0);
     expect(indexes(sql)).toEqual(indexes(fresh));
     expect(indexes(sql)).toHaveLength(2);
+  });
+});
+
+describe("schema version 30 (a topic's standing, issue #22)", () => {
+  it("upgrades a version 29 database: the three columns are added, empty, and the topic row is kept", () => {
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV29(sql);
+    sql.exec("INSERT INTO topics (name, description, created_by, last_activity_at) VALUES ('t', 'd', 'alice', 7)");
+    migrate(sql, 1234);
+    expect(SCHEMA_VERSION).toBe(30);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "30" });
+    expect(sql.one("SELECT description, standing, standing_by, standing_at FROM topics WHERE name = 't'")).toEqual({
+      description: "d",
+      standing: null,
+      standing_by: null,
+      standing_at: null,
+    });
+  });
+
+  it("a fresh database and an upgraded one have the same topics table", () => {
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const upgraded = new NodeSqliteSql();
+    migrate(upgraded, 0);
+    downToV29(upgraded);
+    migrate(upgraded, 0);
+    const pick = "SELECT name FROM pragma_table_info('topics') ORDER BY name";
+    expect(upgraded.all(pick)).toEqual(fresh.all(pick));
   });
 });

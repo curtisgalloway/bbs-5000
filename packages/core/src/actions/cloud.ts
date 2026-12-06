@@ -82,7 +82,7 @@ interface Handle {
     human_cursor: number;
 }
 type Snapshot = ReturnType<typeof readInbox>["value"];
-const MUTATIONS = new Set(["post", "task_create", "task_assign", "task_claim", "task_update", "task_comment", "task_block", "task_unblock", "topic_create", "topic_describe", "topic_archive", "topic_unarchive", "topic_keep", "role_set", "subscribe"]);
+const MUTATIONS = new Set(["post", "task_create", "task_assign", "task_claim", "task_update", "task_comment", "task_block", "task_unblock", "topic_create", "topic_describe", "topic_standing", "topic_archive", "topic_unarchive", "topic_keep", "role_set", "subscribe"]);
 const SAFE = new Set(["join", "attachment_upload", "inbox_claim", "inbox_renew", "inbox_ack", "inbox_act", "cloud_status", "cloud_subscribe", "cloud_unsubscribe", "socket_open", "socket_hello", "session_state", "ring_result", "socket_close"]);
 const active = "state IN ('pending','claimed')";
 function id(tx: Tx, prefix: string): string { return prefix + [...tx.randomBytes(24)].map(b => b.toString(16).padStart(2, "0")).join(""); }
