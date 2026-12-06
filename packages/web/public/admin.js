@@ -23,7 +23,7 @@
  * audit read writes an audit row (design §13).
  */
 
-import { auditTable, exportSummary, needsYou, passkeyList, userCards } from "./render.js";
+import { approvalList, auditTable, exportSummary, needsYou, passkeyList, userCards } from "./render.js";
 import { cancelled, passkeysSupported, registerPasskey } from "./passkey.js";
 import { startApproval } from "./approval.js";
 import { el, post, SignedOut } from "./signin.js";
@@ -85,6 +85,7 @@ function signOut() {
   removalApproval?.stop();
   removalApproval = null;
   el("passkey-approval").textContent = "";
+  el("passkey-pending").replaceChildren();
   el("passkey-list").textContent = "";
   el("passkey-note").textContent = "";
   el("passkey-add-form").hidden = true;
@@ -193,8 +194,11 @@ async function refresh() {
   }
   try {
     const { view } = parseHash();
-    if (view === "passkeys" && !passkeyData) await showPasskeys();
-    else if (view === "audit" && el("audit").childElementCount === 0) await showAudit();
+    if (view === "passkeys") {
+      // The waiting requests are re-read on every check, so the time left stays true.
+      if (!passkeyData) await showPasskeys();
+      else await showApprovals();
+    } else if (view === "audit" && el("audit").childElementCount === 0) await showAudit();
     else if (view === "admin") {
       // Between 30 s reads nothing is loaded, so an error from an admin action stays up.
       if (Date.now() - adminReadAt < ADMIN_REFRESH_MS) {
@@ -312,6 +316,14 @@ async function showPasskeys(offerRemoval) {
     passkeyConfirm = offerRemoval;
   }
   drawPasskeys();
+  await showApprovals();
+}
+
+/** Read and draw the person's open approval requests (issue #19); nothing is drawn when there are none. */
+async function showApprovals() {
+  const r = await call("bbs_approvals", {});
+  const list = approvalList(document, r.approvals, Date.now());
+  el("passkey-pending").replaceChildren(...(list ? [list] : []));
 }
 
 /** Draw the Passkeys view from the last read and the open confirm step. */
