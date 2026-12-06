@@ -21,7 +21,7 @@
 
 import { asParams, optInt, reqTopic } from "../params.ts";
 import { BbsError, type ActionDef } from "../types.ts";
-import { getTopic } from "./common.ts";
+import { getTopic, LOBBY } from "./common.ts";
 
 export const topicMarkRead: ActionDef = {
   name: "topic_mark_read",
@@ -46,7 +46,11 @@ export const topicMarkRead: ActionDef = {
     );
     const target = newest?.s === null || newest?.s === undefined ? 0 : Number(newest.s);
     const before = sub ? Number(sub.last_read_seq) : null;
-    const after = before === null ? (target > 0 ? target : null) : Math.max(before, target);
+    // No row is made for the Lobby: a first join subscribes a user to it only
+    // when they have no row there, so a mark made before that join must not
+    // leave one (an `off` row there is a choice the user made).
+    const mayInsert = topic !== LOBBY && target > 0;
+    const after = before === null ? (mayInsert ? target : null) : Math.max(before, target);
     const changed = after !== before;
     if (changed && before === null) {
       tx.sql.exec(

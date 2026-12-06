@@ -157,6 +157,14 @@ describe("topic_mark_read in a topic the person is not in", () => {
     expect(w.list().count).toBe(0);
   });
 
+  it("makes no row for the Lobby, so a later first join still subscribes the person to it", () => {
+    const w = world();
+    const seq = w.post("@owner hello", "Lobby");
+    expect(w.sub("Lobby")).toBeUndefined();
+    expect(w.mark(seq, "Lobby")).toMatchObject({ last_read_seq: null, changed: false });
+    expect(w.sub("Lobby")).toBeUndefined();
+  });
+
   it("moves an off row's mark forward only, and never back", () => {
     const w = world();
     const a = w.post("@owner 1");
