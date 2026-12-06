@@ -185,6 +185,29 @@ describe("topic standing (issue #22)", () => {
     expect(topicRow(f)).toMatchObject({ state: "active", standing: "Where: here.", standing_by: "bob", standing_at: at });
   });
 
+  it("a topic marked for purging is cold already: its standing cannot be set, and the purge takes the standing with the stub", async () => {
+    const f = world();
+    const store = new MemoryColdStore(sha256);
+    ok(f.board.act(f.ctx("bob"), "topic_standing", { topic: "t", standing: "Where: here." }));
+    ok(f.board.act(f.ctx("coord"), "topic_archive", { topic: "t", reason: "done" }));
+    f.clock.advance(90 * DAY);
+    expect((await exportColdTopics(f.board, store)).done).toEqual(["t"]);
+    store.failDeletesAfter = 0;
+    const failed = await callToolWithCold(f.board, store, f.ctx(ADMIN, "cli"), "bbs_admin_topic_purge", { topic: "t", confirm: "t" }, "cli");
+    expect(failed.isError).toBe(true);
+    expect(topicRow(f)).toMatchObject({ state: "cold", standing: "Where: here." });
+    expect(topicRow(f).purge_at).not.toBeNull();
+    expect(err(f.board.act(f.ctx("bob"), "topic_standing", { topic: "t", standing: "x" }))).toMatchObject({
+      code: "conflict",
+      message: expect.stringMatching(/is cold/),
+    });
+    expect(topicRow(f).standing).toBe("Where: here.");
+    store.failDeletesAfter = null;
+    const done = await callToolWithCold(f.board, store, f.ctx(ADMIN, "cli"), "bbs_admin_topic_purge", { topic: "t", confirm: "t" }, "cli");
+    expect(done.isError).toBe(false);
+    expect(f.sql.one("SELECT name FROM topics WHERE name = 't'")).toBeUndefined();
+  });
+
   it("an object written before the standing existed restores with none", async () => {
     const f = world();
     const store = new MemoryColdStore(sha256);
