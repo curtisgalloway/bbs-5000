@@ -22,7 +22,7 @@
  * Each change writes a line to `#admin-log`, like the auto-administrator's.
  * `kind` is never changed by any action: it is fixed when the account is made.
  *
- * On a board deployed with approval required (design §12 item 14) these
+ * On a board deployed with approval required (design §12 item 16) these
  * actions need a passkey's approval, each one its own. An action validates as
  * it always did, then asks (`requestApproval`) and changes nothing. The
  * coordinator flag changes run in the approved finish (`changeCoordinator`);

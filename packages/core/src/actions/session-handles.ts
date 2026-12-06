@@ -334,7 +334,7 @@ export function retireSessionHandle(tx: Tx, handle: string): ActionOutcome {
  * closed with 4001 (session ended, issue #26), and the adapter's next call
  * joins again, which brings the handle back if the cap has room.
  *
- * On a board that requires approval (design §12 item 14) the call asks for a
+ * On a board that requires approval (design §12 item 16) the call asks for a
  * passkey's approval first and retires nothing; the approved finish runs
  * `retireSessionHandle`.
  */

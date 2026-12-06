@@ -1027,7 +1027,7 @@ export function approvePurge(tx: Tx, name: string): ActionOutcome {
  * not yet marked is not marked by this call: it asks for a passkey's approval
  * (the approved finish marks it, `approvePurge`) and answers
  * `approval_required`; a marked topic resumes without a new approval, since the
- * mark was the decision (design §12 item 14).
+ * mark was the decision (design §12 item 16).
  */
 export const adminTopicPurgeBegin: ActionDef = {
   name: "admin_topic_purge",

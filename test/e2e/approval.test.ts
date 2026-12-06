@@ -68,6 +68,22 @@ function post(path: string, body: unknown, headers: Record<string, string> = { o
   return fetch(`${server.url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 }
 
+/** The browser's two calls: read the request, sign its challenge, finish. */
+async function approve(secret: string): Promise<Response> {
+  const begin = (await (await post("/api/web/approval/start", { approval: secret })).json()) as { value: { publicKey: { challenge: string } } };
+  const credential = await (auth.current as SoftwareAuthenticator).assert({ challenge: begin.value.publicKey.challenge, rpId, origin });
+  return post("/api/web/approval/finish", { approval: secret, credential });
+}
+
+/** Add an account on the board that requires approval: ask, sign, then repeat the call with the approval id. */
+async function addUser(args: Record<string, unknown>): Promise<string> {
+  const asked = await api(server.url, run.humanToken, "bbs_admin_user_add", args, asCli);
+  const secret = (asked.body.value as { approval: string }).approval;
+  expect((await approve(secret)).status).toBe(200);
+  const made = await api(server.url, run.humanToken, "bbs_admin_user_add", { ...args, approval: secret }, asCli);
+  return (made.body.value as { token: string }).token;
+}
+
 describe("a pairing approved by a passkey, over HTTP", () => {
   it("the CLI's approve asks for an approval with a link; the browser's poll and two web calls approve it", async () => {
     const started = (await (await post("/api/web/pair/start", {})).json()) as { value: { code: string; poll_secret: string } };
@@ -141,6 +157,35 @@ describe("a pairing approved by a passkey, over HTTP", () => {
   });
 });
 
+describe("an access-changing admin action approved by a passkey, over HTTP (issue #17)", () => {
+  it("user add asks, makes nothing until signed, and the repeated call with the approval id makes the account once and answers the token", async () => {
+    const asked = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie" }, asCli);
+    expect(asked.status).toBe(200);
+    const v = asked.body.value as { status: string; approval: string; url: string };
+    expect(v.status).toBe("approval_required");
+    expect(v.url).toBe(`${origin}/approve#${v.approval}`);
+    // Nothing made, and the repeated call before the signature is refused.
+    const early = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(early.status).toBe(403);
+    const begin = (await (await post("/api/web/approval/start", { approval: v.approval })).json()) as { value: { action: string; scope: Record<string, unknown> } };
+    expect(begin.value).toMatchObject({ action: "admin_user_add", scope: { user: "e2e-newbie", kind: "agent", harness: null, role: "" } });
+
+    const finished = await approve(v.approval);
+    expect(finished.status).toBe(200);
+    expect(JSON.stringify(await finished.json())).not.toContain("bbs_");
+    expect((await api(server.url, run.humanToken, "bbs_approval_status", { approval: v.approval }, asCli)).body.value.status).toBe("approved");
+
+    const made = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(made.status).toBe(200);
+    expect(made.body.value).toMatchObject({ handle: "e2e-newbie", kind: "agent", token: expect.stringMatching(/^bbs_/) });
+    const again = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(again.body.ok).toBe(false);
+
+    const audit = await api(server.url, run.humanToken, "bbs_audit", { limit: 500 }, asCli);
+    expect(JSON.stringify(audit.body.value)).not.toContain((made.body.value as { token: string }).token);
+  });
+});
+
 describe("the routes and the tool", () => {
   it("answer on the web host (a refusal about the approval) and 404 as no route on the API host", async () => {
     expect((await post("/api/web/approval/start", { approval: "nope" })).status).toBe(404);
@@ -165,8 +210,7 @@ describe("the routes and the tool", () => {
   });
 
   it("bbs_approval_status is for a person: an agent token is refused and /mcp does not list it", async () => {
-    const agent = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "alice", kind: "agent", harness: "claude-code" }, asCli);
-    const token = agent.body.value.token as string;
+    const token = await addUser({ handle: "alice", kind: "agent", harness: "claude-code" });
     expect((await api(server.url, token, "bbs_approval_status", { approval: "x" })).status).toBe(403);
     const mcp = await fetch(`${server.url}/mcp`, {
       method: "POST",

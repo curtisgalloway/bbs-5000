@@ -162,7 +162,7 @@ when that topic is restored. The object stays in R2 after a restore.
 
 `bbs_admin_topic_purge(topic, confirm)` (CLI: `bbs admin topic purge <topic> <confirm>`)
 deletes a cold topic for good (design §14, issue #6, 2026-12-04). A human admin only, from the
-CLI or /api with the admin's token, never from a web session; never `/mcp`; not gated behind a passkey approval. Refused, with an audit row,
+CLI or /api with the admin's token, never from a web session; never `/mcp`; on a board that requires a passkey's approval, the first call answers `approval_required`, the signature marks the topic (step 1) and the repeated call does steps 2 and 3 (design §12 item 16). Refused, with an audit row,
 for a topic that is not cold, an unknown name, a `confirm` that is not the topic's name, and on
 a board with no cold store. The sequence of writes and I/O, in one call with one `request_id`:
 
