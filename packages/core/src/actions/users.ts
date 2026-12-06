@@ -834,6 +834,7 @@ export const bootstrapHuman: ActionDef = {
     // registered a passkey. Both go with it, so nothing made under the old credential outlives it.
     const endedWebSessions = rotated ? revokeWebSessions(tx, handle) : 0;
     const removedPasskeys = rotated ? revokePasskeys(tx, handle) : [];
+    const unretired = tx.sql.one<{ retired_at: number | null }>("SELECT retired_at FROM users WHERE handle = ?", handle)?.retired_at != null;
     tx.sql.exec(
       "UPDATE users SET is_admin = 1, token_hash = ?, retired_at = NULL WHERE handle = ?",
       tokenHash,
@@ -849,6 +850,7 @@ export const bootstrapHuman: ActionDef = {
           credential_rotated: existing.token_hash !== tokenHash,
           ...(rotated ? { ended_web_sessions: endedWebSessions, own_removed_passkeys: removedPasskeys } : {}),
           admin_granted: Number(existing.is_admin) !== 1,
+          ...(unretired ? { unretired: true } : {}),
           retired,
           ...retiredDetail,
         },

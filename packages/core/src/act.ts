@@ -2568,6 +2568,13 @@ export class Board implements AuditExporter, ColdExporter {
     if (actor.status === "kicked") {
       throw new BbsError("unauthorized", "this user has been removed", "denied");
     }
+    if (actor.status === "retired" && actor.kind === "human") {
+      throw new BbsError(
+        "unauthorized",
+        `${actor.handle} is a retired admin account: it was retired when the admin handle changed and has no credential`,
+        "denied",
+      );
+    }
     if (actor.status === "retired") {
       throw new BbsError(
         "unauthorized",

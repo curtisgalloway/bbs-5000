@@ -10,6 +10,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PUBLIC_ACTIONS } from "../src/act.ts";
+import { SESSION_ENDED_MARKER } from "../src/types.ts";
 import { callTool, TOOLS } from "../src/tools.ts";
 import type { ActResult } from "../src/types.ts";
 import { ADMIN, ADMIN_TOKEN, makeBoard, sha256, type Fixture } from "./helpers.ts";
@@ -121,6 +122,36 @@ describe("bootstrap rotation (B17)", () => {
       expect(users.find((u) => u.handle === ADMIN)?.status).toBe("active");
       expect(users.find((u) => u.handle === "owner2")?.status).toBe("retired");
       expect(ok(f.board.act<Who>(f.ctx(ADMIN, "cli"), "who", {})).value.users.map((u) => u.handle)).not.toContain("owner2");
+      // Only the update that cleared a set retired_at says so.
+      const detail = JSON.parse(String(f.auditRows().at(-1)?.detail));
+      expect(detail).toMatchObject({ unretired: true, retired: ["owner2"] });
+      f.clock.advance(MIN);
+      ok(f.board.bootstrapHuman(ADMIN, sha256("third credential")));
+      expect(JSON.parse(String(f.auditRows().at(-1)?.detail))).not.toHaveProperty("unretired");
+    });
+
+    it("tells a retired person apart from a retired session: no session-ended marker, no assignment, no coordinator flag", () => {
+      const f = makeBoard();
+      ok(f.board.act(f.ctx(ADMIN, "cli"), "topic_create", { name: "work" }));
+      ok(f.board.act(f.ctx(ADMIN, "cli"), "subscribe", { topic: "work", level: "wake" }));
+      const task = ok<{ task: { id: number } }>(
+        f.board.act(f.ctx(ADMIN, "cli"), "task_create", { topic: "work", title: "one" }) as ActResult<{ task: { id: number } }>,
+      ).value.task.id;
+      ok(f.board.bootstrapHuman("owner2", sha256("second credential")));
+      const r = fail(f.board.act(f.ctx(ADMIN, "cli"), "who", {}));
+      expect(r.error.code).toBe("unauthorized");
+      expect(r.error.message).toContain("retired admin account");
+      expect(r.error.message).not.toContain(SESSION_ENDED_MARKER);
+      expect(r.error.message).not.toContain("harness_session");
+
+      const assign = fail(f.board.act(f.ctx("owner2", "cli"), "task_assign", { task, assignee: ADMIN }));
+      expect(assign.error.code).toBe("conflict");
+      expect(assign.error.message).toContain("retired admin account");
+      expect(assign.error.message).not.toContain("no session");
+
+      const grant = fail(f.board.act(f.ctx("owner2", "cli"), "admin_coordinator_grant", { handle: ADMIN }));
+      expect(grant.error.code).toBe("conflict");
+      expect(f.sql.one("SELECT is_coordinator FROM users WHERE handle = ?", ADMIN)).toEqual({ is_coordinator: 0 });
     });
 
     it("the session-handle timer and a join neither revive nor touch a retired person", () => {
