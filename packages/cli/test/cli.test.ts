@@ -735,6 +735,146 @@ describe("waiting for a passkey's approval (issue #54)", () => {
   });
 });
 
+describe("the gated admin commands wait for a passkey's approval (issue #17)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const env = { BBS_URL: "http://board.test", BBS_TOKEN: "t" };
+  const START = Date.UTC(2026, 11, 4, 12, 0, 0);
+  const required = {
+    status: "approval_required",
+    approval: "secret-approval-id",
+    match_code: "K7M2QX",
+    url: "https://app.example/approve#secret-approval-id",
+    expires_at: new Date(START + 5 * 60_000).toISOString(),
+  };
+
+  function clock() {
+    let t = START;
+    return { now: () => t, sleep: async (ms: number) => void (t += ms) };
+  }
+
+  function io() {
+    const out: string[] = [];
+    const err: string[] = [];
+    return { io: { out: (t: string) => void out.push(t), err: (t: string) => void err.push(t) }, out, err };
+  }
+
+  /**
+   * A board that answers `tool` with approval_required the first time and with `second` after it, and the
+   * statuses in order.
+   */
+  function board(tool: string, statuses: string[], second: Record<string, unknown> = { ok: true, value: { handle: "newbie", token: "bbs_secret" } }) {
+    const sent: { tool: string; args: Record<string, unknown> }[] = [];
+    let polls = 0;
+    let calls = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const name = url.split("/").at(-1) as string;
+      sent.push({ tool: name, args: JSON.parse(String(init.body)) as Record<string, unknown> });
+      if (name === tool) return new Response(JSON.stringify(calls++ === 0 ? { ok: true, value: required } : second), { status: 200 });
+      if (name === "bbs_approval_status") {
+        const status = statuses[Math.min(polls++, statuses.length - 1)];
+        return new Response(JSON.stringify({ ok: true, value: { status, action: "admin_user_add", match_code: "K7M2QX" } }), { status: 200 });
+      }
+      throw new Error(`unexpected call ${name}`);
+    });
+    return sent;
+  }
+
+  it("admin user add prints the match code and link, waits, then repeats the call with the approval id and prints the token once", async () => {
+    const sent = board("bbs_admin_user_add", ["pending", "approved"]);
+    const t = io();
+    expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(0);
+    expect(sent.map((s) => s.tool)).toEqual(["bbs_admin_user_add", "bbs_approval_status", "bbs_approval_status", "bbs_admin_user_add"]);
+    expect(sent[0]?.args).toEqual({ handle: "newbie" });
+    expect(sent[3]?.args).toEqual({ handle: "newbie", approval: "secret-approval-id" });
+    const said = t.err.join("\n");
+    expect(said).toContain("Match code: K7M2QX");
+    expect(said).toContain("at the link: https://app.example/approve#secret-approval-id");
+    expect(said).toContain("the token below is shown once");
+    expect(JSON.parse(t.out[0] ?? "")).toEqual({ handle: "newbie", token: "bbs_secret" });
+    expect(t.out).toHaveLength(1);
+    // The secret approval id and the token stay out of what is said on stderr.
+    expect(said).not.toContain("bbs_secret");
+  });
+
+  it("admin reinstate redeems the same way, with its flag kept in the repeated call", async () => {
+    const sent = board("bbs_admin_reinstate", ["approved"], { ok: true, value: { handle: "carl", token: "bbs_new", coordinator: true, offenses_cleared: 0 } });
+    const t = io();
+    expect(await run(["admin", "reinstate", "carl", "--coordinator"], env, t.io, undefined, clock())).toBe(0);
+    expect(sent[0]?.args).toEqual({ handle: "carl", coordinator: true });
+    expect(sent.at(-1)).toEqual({ tool: "bbs_admin_reinstate", args: { handle: "carl", coordinator: true, approval: "secret-approval-id" } });
+    expect(JSON.parse(t.out[0] ?? "")).toMatchObject({ handle: "carl", token: "bbs_new" });
+  });
+
+  it("a decline exits 11 and an expiry exits 20, and neither repeats the call", async () => {
+    for (const [status, code] of [["declined", 11], ["expired", 20]] as const) {
+      const sent = board("bbs_admin_user_add", ["pending", status]);
+      const t = io();
+      expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(code);
+      expect(sent.filter((s) => s.tool === "bbs_admin_user_add")).toHaveLength(1);
+      expect(t.out).toEqual([]);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a refused redeem exits with the board's code and prints no token", async () => {
+    board("bbs_admin_user_add", ["approved"], { ok: false, error: { code: "forbidden", message: "no approved, unexpired, unused approval for exactly this change" } });
+    const t = io();
+    expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(12);
+    expect(t.out).toEqual([]);
+    expect(t.err.join("\n")).toContain("forbidden");
+  });
+
+  it.each([
+    ["admin coordinator grant alice", ["admin", "coordinator", "grant", "alice"], "bbs_admin_coordinator_grant"],
+    ["admin coordinator remove alice", ["admin", "coordinator", "remove", "alice"], "bbs_admin_coordinator_remove"],
+    ["admin session-handle retire alice-abcd", ["admin", "session-handle", "retire", "alice-abcd"], "bbs_admin_session_handle_retire"],
+  ])("%s waits and reports the approved change without a second call", async (_name, argv, tool) => {
+    const sent = board(tool, ["approved"]);
+    const t = io();
+    expect(await run(argv, env, t.io, undefined, clock())).toBe(0);
+    expect(sent.map((s) => s.tool)).toEqual([tool, "bbs_approval_status"]);
+    expect(JSON.parse(t.out[0] ?? "")).toMatchObject({ approved: true, handle: argv[argv.length - 1] });
+  });
+
+  it("admin topic purge waits, then repeats the same call to delete", async () => {
+    const sent = board("bbs_admin_topic_purge", ["approved"], { ok: true, value: { topic: "t", purged: true, objects_deleted: 2 } });
+    const t = io();
+    expect(await run(["admin", "topic", "purge", "t", "--confirm", "t"], env, t.io, undefined, clock())).toBe(0);
+    expect(sent.map((s) => s.tool)).toEqual(["bbs_admin_topic_purge", "bbs_approval_status", "bbs_admin_topic_purge"]);
+    expect(sent[2]?.args).toEqual(sent[0]?.args);
+    expect(JSON.parse(t.out[0] ?? "")).toMatchObject({ topic: "t", purged: true });
+  });
+
+  it("on a board that does not ask, the command prints the result at once (no waiting)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ ok: true, value: { handle: "newbie", token: "bbs_x" } }), { status: 200 }));
+    const t = io();
+    expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(0);
+    expect(JSON.parse(t.out[0] ?? "")).toEqual({ handle: "newbie", token: "bbs_x" });
+  });
+
+  it("dry runs stay offline and show the wait and the repeated call", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const t = io();
+    expect(await run(["admin", "user", "add", "newbie", "--dry-run"], {}, t.io)).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(t.out[0] ?? "")).toEqual({
+      dry_run: true,
+      actions: [
+        { tool: "bbs_admin_user_add", args: { handle: "newbie" } },
+        { tool: "bbs_approval_status", args: { approval: "[from board response]" }, when: expect.stringContaining("board requires passkey approval") },
+        { tool: "bbs_admin_user_add", args: { handle: "newbie", approval: "[from board response]" }, when: expect.stringContaining("token once") },
+      ],
+    });
+    const g = io();
+    expect(await run(["admin", "coordinator", "grant", "alice", "--dry-run"], {}, g.io)).toBe(0);
+    expect(JSON.parse(g.out[0] ?? "").actions.map((a: { tool: string }) => a.tool)).toEqual(["bbs_admin_coordinator_grant", "bbs_approval_status"]);
+  });
+});
+
 describe("bbs join reports this machine and its operating system", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
