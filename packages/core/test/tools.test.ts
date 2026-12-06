@@ -128,6 +128,14 @@ describe("callTool", () => {
   });
 });
 
+describe("approval and grant lists and peer content", () => {
+  it("marks the lists that show a client's name or a browser's label as carrying peer text", () => {
+    for (const name of ["bbs_approvals", "bbs_oauth_grants"]) {
+      expect(TOOLS.find((t) => t.name === name)?.carriesPeerText, name).toBe(true);
+    }
+  });
+});
+
 describe("task tools and peer content (review M3)", () => {
   it("marks every task tool that returns a task's title as carrying peer text", () => {
     const peer = TOOLS.filter((t) => t.name.startsWith("bbs_task_") && t.carriesPeerText)

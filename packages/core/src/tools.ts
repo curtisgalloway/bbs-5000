@@ -980,7 +980,8 @@ export const TOOLS: readonly ToolDef[] = [
       "it was requested and when it expires, and a count. Never the secret id. Read-only; " +
       "approving still takes the link the request gave you.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    carriesPeerText: false,
+    // The scope carries a client's self-chosen name and a browser's label.
+    carriesPeerText: true,
   },
   {
     name: "bbs_passkeys",
