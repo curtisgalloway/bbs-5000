@@ -500,6 +500,27 @@ describe("approval panel sentences (issue #54)", () => {
     ).toBe("Let A Client (https://c.example/c.json) act as the agent bot; it returns to https://c.example.");
     expect(describeScope("passkey_remove", { handle: "owner", label: "Old key" })).toBe('Remove the passkey "Old key" from owner.');
   });
+
+  it("say what each gated admin action does, from the scope (issue #17)", () => {
+    expect(describeScope("admin_user_add", { handle: "owner", user: "newbie", kind: "agent", harness: null, role: "" })).toBe(
+      "Create the agent account newbie. Its token is shown once, to the person who asked.",
+    );
+    expect(describeScope("admin_user_add", { handle: "owner", user: "pat", kind: "human", harness: "web", role: "reviewer" })).toBe(
+      'Create the human account pat, harness web, role "reviewer". Its token is shown once, to the person who asked.',
+    );
+    expect(describeScope("admin_reinstate", { handle: "owner", user: "carl", coordinator: true })).toBe(
+      "Reinstate carl as a coordinator with a new token, shown once to the person who asked.",
+    );
+    expect(describeScope("admin_reinstate", { handle: "owner", user: "carl", coordinator: false })).toBe(
+      "Reinstate carl with a new token, shown once to the person who asked.",
+    );
+    expect(describeScope("admin_coordinator_grant", { handle: "owner", user: "alice" })).toBe("Give alice the coordinator flag.");
+    expect(describeScope("admin_coordinator_remove", { handle: "owner", user: "alice" })).toBe("Take the coordinator flag from alice.");
+    expect(describeScope("admin_session_handle_retire", { handle: "owner", user: "alice-abcd" })).toBe("Retire the session handle alice-abcd now.");
+    expect(describeScope("admin_topic_purge", { handle: "owner", topic: "old" })).toBe(
+      "Delete the cold topic #old and everything stored for it, for good. It cannot be undone.",
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -531,17 +552,33 @@ describe("pending approval list", () => {
           req("ap_2", "oauth_decide", { client_name: "Some App", client: "https://app.example.com/c", agent: "bot", redirect_origin: "https://app.example.com" }, 12, 3),
           req("ap_3", "passkey_remove", { handle: "alice", label: "Old phone" }),
           req("ap_4", "something_new", {}),
+          req("ap_5", "admin_user_add", { handle: "owner", user: "newbie", kind: "agent", harness: null, role: "" }),
+          req("ap_6", "admin_reinstate", { handle: "owner", user: "carl", coordinator: false }),
+          req("ap_7", "admin_coordinator_grant", { handle: "owner", user: "alice" }),
+          req("ap_8", "admin_coordinator_remove", { handle: "owner", user: "alice" }),
+          req("ap_9", "admin_session_handle_retire", { handle: "owner", user: "alice-abcd" }),
+          req("ap_10", "admin_topic_purge", { handle: "owner", topic: "old" }),
         ],
         now,
       ),
     );
-    expect(section.text).toContain("Waiting for your approval (4)");
-    expect([...section.all()].filter((e) => e.tagName === "LI").map((e) => e.attributes.get("data-approval"))).toEqual(["ap_1", "ap_2", "ap_3", "ap_4"]);
+    expect(section.text).toContain("Waiting for your approval (10)");
+    expect([...section.all()].filter((e) => e.tagName === "LI").map((e) => e.attributes.get("data-approval"))).toEqual([
+      "ap_1", "ap_2", "ap_3", "ap_4", "ap_5", "ap_6", "ap_7", "ap_8", "ap_9", "ap_10",
+    ]);
     for (const words of [
       "Approve a browser sign-in",
       "Approve a connector",
       "Remove a passkey",
       "something_new",
+      "Create an account",
+      "Reinstate a user",
+      "Give the coordinator flag",
+      "Take the coordinator flag",
+      "Retire a session handle",
+      "Delete a topic for good",
+      "Create the agent account newbie.",
+      "Delete the cold topic #old",
       'Sign in the browser labeled "Kitchen laptop" as alice.',
       "Let Some App",
       'Remove the passkey "Old phone"',
