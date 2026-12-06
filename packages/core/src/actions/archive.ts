@@ -793,6 +793,7 @@ export const topicRestore: ActionDef = {
     // A blocker row whose other task is in a topic that is cold itself waits
     // in `cold_blocks`; rows waiting for this topic's tasks go back now.
     let pending = 0;
+    let dropped = 0;
     for (const b of content.blocks) {
       const r = tx.sql.all(
         `INSERT OR IGNORE INTO task_blocks (task, blocked_by, created_by, created_at)
@@ -801,6 +802,17 @@ export const topicRestore: ActionDef = {
         b.task, b.blocked_by, b.created_by, b.created_at, b.task, b.blocked_by,
       );
       if (r.length === 0 && !tx.sql.one("SELECT 1 AS x FROM task_blocks WHERE task = ? AND blocked_by = ?", b.task, b.blocked_by)) {
+        // A task that is in neither `tasks` nor `cold_tasks` belongs to a topic that was purged:
+        // it never comes back, so the row is dropped, not parked.
+        const gone = [b.task, b.blocked_by].some(
+          (id) =>
+            !tx.sql.one("SELECT 1 AS x FROM tasks WHERE id = ?", id) &&
+            !tx.sql.one("SELECT 1 AS x FROM cold_tasks WHERE id = ?", id),
+        );
+        if (gone) {
+          dropped += 1;
+          continue;
+        }
         tx.sql.exec(
           "INSERT OR IGNORE INTO cold_blocks (task, blocked_by, created_by, created_at) VALUES (?, ?, ?, ?)",
           b.task, b.blocked_by, b.created_by, b.created_at,
@@ -817,12 +829,12 @@ export const topicRestore: ActionDef = {
     setActive(tx, name);
     const counts = content.header.counts;
     return {
-      value: { topic: name, state: "active", restored: counts, blocks_pending: pending, blocks_resumed: resumed },
+      value: { topic: name, state: "active", restored: counts, blocks_pending: pending, blocks_resumed: resumed, blocks_dropped: dropped },
       audit: {
         targetType: "topic",
         targetId: name,
         topic: name,
-        detail: { before: "cold", after: "active", key, sha256: topic.cold_sha256, counts, blocks_pending: pending, blocks_resumed: resumed },
+        detail: { before: "cold", after: "active", key, sha256: topic.cold_sha256, counts, blocks_pending: pending, blocks_resumed: resumed, blocks_dropped: dropped },
       },
     };
   },
@@ -858,6 +870,16 @@ export function coldRestoreKey(
 // Purging a cold topic (design §14, issue #6).
 
 /**
+ * Who may purge: a human admin through the CLI or `/api` with the admin's
+ * token, never a web session (like the Discord, Zulip and GitHub setup).
+ */
+function requirePurgeAdmin(tx: Tx): void {
+  if (tx.actor.kind !== "human" || !tx.actor.isAdmin || (tx.ctx.via !== "cli" && tx.ctx.via !== "api")) {
+    throw denied("only a human admin can purge a topic, from the CLI or /api");
+  }
+}
+
+/**
  * The checks every step of a purge starts with, in this order: a human admin
  * (every agent, a coordinator included, and every person without the flag is
  * refused before anything else is read), well-formed arguments, a topic that
@@ -865,7 +887,7 @@ export function coldRestoreKey(
  * for purging passes, so running the command again finishes the job.
  */
 function purgeTarget(tx: Tx, input: unknown): TopicRow {
-  if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+  requirePurgeAdmin(tx);
   const p = asParams(input);
   const name = reqTopic(p);
   const confirm = reqString(p, "confirm", 65);
@@ -938,15 +960,15 @@ export const adminTopicPurgeBegin: ActionDef = {
  * them (a restore of the other topic would otherwise wait for a task that
  * never comes back), the circuit breaker's rows (`admin_events`) and the
  * Discord and Zulip cursors and the Discord forum post. Kept: the audit rows
- * (history), stored notices and doorbell counts (text about what happened,
- * nothing refers to them by name). The topic's name is free afterwards.
+ * (history), stored notices and doorbell summaries (counts per topic name,
+ * counts only). The topic's name is free afterwards.
  * `objects` is the store's count, recorded; no message body is.
  */
 export const adminTopicPurgeDone: ActionDef = {
   name: "admin_topic_purge_done",
   kind: "change",
   run(tx, input) {
-    if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+    requirePurgeAdmin(tx);
     const p = asParams(input);
     const name = reqTopic(p);
     const objects = Number(p.objects);
@@ -995,7 +1017,7 @@ export const adminTopicPurgeFailed: ActionDef = {
   name: "admin_topic_purge_failed",
   kind: "change",
   run(tx, input) {
-    if (tx.actor.kind !== "human" || !tx.actor.isAdmin) throw denied("only a human admin can purge a topic");
+    requirePurgeAdmin(tx);
     const p = asParams(input);
     const name = reqTopic(p);
     const error = optString(p, "error", 300) ?? "unknown error";

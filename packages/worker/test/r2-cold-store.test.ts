@@ -152,6 +152,15 @@ describe("R2ColdStore (M6b)", () => {
     expect(b.objects.size).toBe(0);
   });
 
+  it("deletePrefix throws on a truncated page with no cursor, so the purge reports a failure", async () => {
+    const b = fakeBucket();
+    b.objects.set("topics/t/1.ndjson", new Uint8Array());
+    const bucket = Object.assign(Object.create(b.bucket) as ColdBucket, {
+      list: async () => ({ objects: [{ key: "topics/t/1.ndjson" }], truncated: true }),
+    });
+    await expect(new R2ColdStore(bucket, 2).deletePrefix("topics/t/")).rejects.toThrow(/truncated but gave no cursor/);
+  });
+
   it("hex", () => {
     expect(hex(new Uint8Array([0, 15, 255]).buffer)).toBe("000fff");
   });

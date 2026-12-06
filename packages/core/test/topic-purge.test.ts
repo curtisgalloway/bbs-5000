@@ -76,7 +76,7 @@ describe("admin_topic_purge: who and when", () => {
     for (const who of ["alice", "coord", "pat"]) {
       const r = await purge(f, store, who, { topic: "t", confirm: "t" }, who === "pat" ? "cli" : "api");
       expect(r.isError, who).toBe(true);
-      expect(message(r), who).toBe("only a human admin can purge a topic");
+      expect(message(r), who).toBe("only a human admin can purge a topic, from the CLI or /api");
     }
     expect(purgeRows(f).map((r) => [r.action, r.result, r.actor])).toEqual([
       ["admin_topic_purge", "denied", "alice"],
@@ -115,6 +115,18 @@ describe("admin_topic_purge: who and when", () => {
     expect(count(f, "SELECT COUNT(*) AS n FROM cold_tasks WHERE topic = 't'")).toBe(2);
   });
 
+  it("is refused for the human admin through a web session, audited, and nothing is marked or deleted", async () => {
+    const { f, store } = await coldWorld();
+    const keys = [...store.objects.keys()];
+    const r = await callToolWithCold(f.board, store, f.ctx(ADMIN, "web"), "bbs_admin_topic_purge", { topic: "t", confirm: "t" }, "api");
+    expect(r.isError).toBe(true);
+    expect(message(r)).toBe("only a human admin can purge a topic, from the CLI or /api");
+    expect(purgeRows(f).map((x) => [x.action, x.result, x.actor])).toEqual([["admin_topic_purge", "denied", ADMIN]]);
+    expect(topicRow(f)).toMatchObject({ state: "cold", purge_at: null });
+    expect([...store.objects.keys()]).toEqual(keys);
+    expect(count(f, "SELECT COUNT(*) AS n FROM subscriptions WHERE topic = 't'")).toBe(2);
+  });
+
   it("a board with no cold store refuses, and marks nothing, through the tool", async () => {
     const { f } = await coldWorld();
     const r = await purge(f, null, ADMIN, { topic: "t", confirm: "t" });
@@ -125,7 +137,7 @@ describe("admin_topic_purge: who and when", () => {
     expect(purgeRows(f).map((x) => x.result)).toEqual(["error", "error"]);
     // Refused like any other by someone who may not.
     const agent = await purge(f, null, "coord", { topic: "t", confirm: "t" }, "api");
-    expect(message(agent)).toBe("only a human admin can purge a topic");
+    expect(message(agent)).toBe("only a human admin can purge a topic, from the CLI or /api");
   });
 
   it("is not offered on /mcp: absent from the tool list, and a call there is refused and audited", async () => {
@@ -232,6 +244,43 @@ describe("admin_topic_purge: the purge", () => {
     // Task 3 in #other is untouched, and the purged task ids are no longer known.
     expect(count(f, "SELECT COUNT(*) AS n FROM tasks WHERE id = 3")).toBe(1);
     expect(f.board.verifyAudit()).toMatchObject({ ok: true });
+  });
+
+  it("a restore of another cold topic drops a blocker row whose task was purged, and counts it", async () => {
+    // #other went cold first and #t is purged while #other is still cold: its object still holds 3 blocked by 2.
+    const { f, store } = await coldWorld(true);
+    const r = await purge(f, store, ADMIN, { topic: "t", confirm: "t" });
+    expect(r.structuredContent).toMatchObject({ purged: true });
+    const back = await callToolWithCold(f.board, store, f.ctx(ADMIN), "bbs_topic_unarchive", { topic: "other" }, "cli");
+    expect(back.structuredContent).toMatchObject({ state: "active", blocks_pending: 0, blocks_dropped: 1 });
+    expect(count(f, "SELECT COUNT(*) AS n FROM cold_blocks")).toBe(0);
+    expect(count(f, "SELECT COUNT(*) AS n FROM task_blocks")).toBe(0);
+    expect(count(f, "SELECT COUNT(*) AS n FROM tasks WHERE id = 3")).toBe(1);
+    const row = f.sql.one<{ detail: string }>("SELECT detail FROM audit WHERE action = 'topic_restore' ORDER BY seq DESC LIMIT 1");
+    expect(JSON.parse(row!.detail)).toMatchObject({ blocks_dropped: 1 });
+    expect(f.board.verifyAudit()).toMatchObject({ ok: true });
+  });
+
+  it("a restore parks a blocker row only while the missing task is still in cold_tasks", async () => {
+    const { f, store } = await coldWorld(true);
+    const back = await callToolWithCold(f.board, store, f.ctx(ADMIN), "bbs_topic_unarchive", { topic: "other" }, "cli");
+    expect(back.structuredContent).toMatchObject({ blocks_pending: 1, blocks_dropped: 0 });
+    expect(count(f, "SELECT COUNT(*) AS n FROM cold_blocks")).toBe(1);
+  });
+
+  it("a 1000-character store error still audits admin_topic_purge_failed and tells the caller to run the purge again", async () => {
+    const { f, store } = await coldWorld();
+    store.deletePrefix = async () => {
+      throw new Error("x".repeat(1000));
+    };
+    const failed = await purge(f, store, ADMIN, { topic: "t", confirm: "t" });
+    expect(failed.isError).toBe(true);
+    expect(message(failed)).toMatch(/run the purge again to finish it\.$/);
+    expect(purgeRows(f).map((x) => [x.action, x.result])).toEqual([
+      ["admin_topic_purge", "ok"],
+      ["admin_topic_purge_failed", "error"],
+    ]);
+    expect(topicRow(f)).toMatchObject({ state: "cold" });
   });
 
   it("a failed object delete leaves the marked stub and its rows; the same command finishes the job", async () => {

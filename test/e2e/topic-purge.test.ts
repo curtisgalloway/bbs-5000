@@ -77,7 +77,7 @@ describe("purging a cold topic (issue #6)", () => {
     expect(hot.body.error.message).toMatch(/is active, not cold/);
     const agent = await api(server.url, coord, "bbs_admin_topic_purge", { topic: "gone", confirm: "gone" });
     expect(agent.status).toBe(403);
-    expect(agent.body.error.message).toBe("only a human admin can purge a topic");
+    expect(agent.body.error.message).toBe("only a human admin can purge a topic, from the CLI or /api");
 
     await ok(coord, "bbs_topic_archive", { topic: "gone", reason: "done" });
     const deadline = Date.now() + 20_000;

@@ -2263,7 +2263,7 @@ export class Board implements AuditExporter, ColdExporter {
 
   /** The store could not delete every object: record it (a refusal row) and answer the failure. */
   failTopicPurge(ctx: CallContext, topic: string, error: string): ActResult {
-    return this.#run(ctx, "admin_topic_purge_failed", adminTopicPurgeFailed, { topic, error }, () => this.#loadActor(ctx), {
+    return this.#run(ctx, "admin_topic_purge_failed", adminTopicPurgeFailed, { topic, error: error.slice(0, 300) }, () => this.#loadActor(ctx), {
       userCall: true,
     });
   }

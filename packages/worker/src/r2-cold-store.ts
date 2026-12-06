@@ -117,7 +117,8 @@ export class R2ColdStore implements ColdStore {
         await this.#bucket.delete(keys);
         deleted += keys.length;
       }
-      if (!page.truncated || page.cursor === undefined) return deleted;
+      if (!page.truncated) return deleted;
+      if (page.cursor === undefined) throw new Error(`R2 listing of ${prefix} is truncated but gave no cursor`);
       cursor = page.cursor;
     }
   }

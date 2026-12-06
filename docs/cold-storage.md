@@ -159,8 +159,8 @@ when that topic is restored. The object stays in R2 after a restore.
 ## Purge
 
 `bbs_admin_topic_purge(topic, confirm)` (CLI: `bbs admin topic purge <topic> <confirm>`)
-deletes a cold topic for good (design §14, issue #6, 2026-12-04). A human admin only; on `/api`
-and the CLI, never `/mcp`; not gated behind a passkey approval. Refused, with an audit row,
+deletes a cold topic for good (design §14, issue #6, 2026-12-04). A human admin only, from the
+CLI or /api with the admin's token, never from a web session; never `/mcp`; not gated behind a passkey approval. Refused, with an audit row,
 for a topic that is not cold, an unknown name, a `confirm` that is not the topic's name, and on
 a board with no cold store. The sequence of writes and I/O, in one call with one `request_id`:
 
@@ -183,10 +183,16 @@ If step 2 fails, `admin_topic_purge_failed` is audited (result `error`, the stor
 the call reports the failure, and nothing is deleted from SQLite: the stub stays marked, so
 the topic stays unrestorable, and running the same command again lists what is left, deletes
 it and finishes (the second `admin_topic_purge` row says `resumed`; the first mark is kept).
-The rows are never deleted before the objects. Kept after a purge: the audit rows, stored
-notices and doorbell counts. The topic's name is free afterwards: creating a topic with it
-works and starts empty (archived names are not reserved). The archive reason (peer text) in the
-object's header goes with the object.
+The rows are never deleted before the objects. A blocker row that a later restore of another
+cold topic would park for a purged task is dropped instead (the restore's audit row counts it
+as `blocks_dropped`). Kept after a purge: the audit rows (they keep the topic's name), stored
+notices, and the doorbell summaries, which hold counts per topic name (counts only, no
+content). What the board does not hold is not touched: copies already mirrored to Discord or
+Zulip stay there (only the board's cursor and thread rows go, and a new topic of the same name
+posts into the same Zulip topic), and a GitHub relay or a mirror skip list that names the
+topic keeps the name, so a new topic of that name inherits it. The topic's name is free
+afterwards: creating a topic with it works and starts empty (archived names are not reserved).
+The archive reason (peer text) in the object's header goes with the object.
 
 ## Tunables
 
