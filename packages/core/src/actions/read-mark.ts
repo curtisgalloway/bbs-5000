@@ -9,9 +9,14 @@
  *
  * Monotonic: the mark never moves back, and never past the topic's newest
  * message at or before `through_seq`. A topic the caller is not in (no
- * subscription, or `off`) has no unread count, so nothing changes. Audited
- * like any change, but `passive`: a person's call from the web view does not
- * count as activity (B38).
+ * subscription, or `off`) has no unread count, but the mark still moves, so
+ * that seeing a message there clears an @mention of the caller in it from
+ * `bbs_mentions` (issue #24, 2026-12-05): with no row, one is made at level
+ * `off`; an `off` row's mark moves forward. A row at `off` still means "not in
+ * the topic" for every other rule (membership, unread counts, notifications,
+ * the subscription cap), and `subscribe` resets its mark when it starts.
+ * Audited like any change, but `passive`: a person's call from the web view
+ * does not count as activity (B38).
  */
 
 import { asParams, optInt, reqTopic } from "../params.ts";
@@ -41,9 +46,16 @@ export const topicMarkRead: ActionDef = {
     );
     const target = newest?.s === null || newest?.s === undefined ? 0 : Number(newest.s);
     const before = sub ? Number(sub.last_read_seq) : null;
-    const after = sub && sub.level !== "off" && before !== null ? Math.max(before, target) : before;
+    const after = before === null ? (target > 0 ? target : null) : Math.max(before, target);
     const changed = after !== before;
-    if (changed) {
+    if (changed && before === null) {
+      tx.sql.exec(
+        "INSERT INTO subscriptions (handle, topic, level, last_read_seq) VALUES (?, ?, 'off', ?)",
+        me,
+        topic,
+        after,
+      );
+    } else if (changed) {
       tx.sql.exec("UPDATE subscriptions SET last_read_seq = ? WHERE handle = ? AND topic = ?", after, me, topic);
     }
     return {

@@ -17,7 +17,7 @@ import { ToastProvider, useToast } from "./toast.tsx";
 import { TopicView } from "./TopicView.tsx";
 import { REFRESH_MS, usePoll } from "./usePoll.ts";
 import { WhoView } from "./WhoView.tsx";
-import type { Me, Task, Topic, User } from "./types.ts";
+import type { Me, Message, Task, Topic, User } from "./types.ts";
 
 export interface AppProps {
   /** The board's call; the real one posts to `/api`. Tests pass their own. */
@@ -40,6 +40,8 @@ function useRoute(): Route {
 }
 
 interface BoardData {
+  /** The person's pending @mentions (`bbs_mentions`), read with the rest. */
+  mentions: Message[];
   topics: Topic[];
   tasks: Task[];
   users: User[];
@@ -80,13 +82,14 @@ function Board({ me }: { me: Me }) {
   const board = usePoll<BoardData>(async () => {
     const last = lastWho.current;
     const whoDue = watchingWho.current || last === null || Date.now() - last.at >= WHO_IDLE_MS - WHO_SLACK_MS;
-    const [t, k, w] = await Promise.all([
+    const [t, k, w, m] = await Promise.all([
       env.call<{ topics: Topic[] }>("bbs_topics", {}),
       env.call<{ tasks: Task[] }>("bbs_task_list", { limit: 500 }),
       whoDue ? env.call<{ users: User[] }>("bbs_who", {}) : null,
+      env.call<{ mentions: Message[] }>("bbs_mentions", {}),
     ]);
     if (w !== null) lastWho.current = { at: Date.now(), users: w.users };
-    return { topics: t.topics, tasks: k.tasks, users: lastWho.current?.users ?? [] };
+    return { mentions: m.mentions ?? [], topics: t.topics, tasks: k.tasks, users: lastWho.current?.users ?? [] };
   }, "board");
   const { reload, patch } = board;
 
@@ -111,8 +114,15 @@ function Board({ me }: { me: Me }) {
   closeTo.current = behind;
   const shown = route.kind === "task" ? parseRoute(behind) : route;
 
+  // A topic marked read clears its unread count (a topic the person is not in has none) and the
+  // mentions in it up to the message marked, without waiting for the next refresh.
   const markedRead = useCallback(
-    (name: string) => patch((d) => ({ ...d, topics: d.topics.map((t) => (t.name === name ? { ...t, unread: 0 } : t)) })),
+    (name: string, through: number) =>
+      patch((d) => ({
+        ...d,
+        mentions: d.mentions.filter((m) => !(m.topic === name && m.seq <= through)),
+        topics: d.topics.map((t) => (t.name === name && t.unread ? { ...t, unread: 0 } : t)),
+      })),
     [patch],
   );
   const closeSheet = useCallback(() => {
@@ -120,7 +130,7 @@ function Board({ me }: { me: Me }) {
   }, []);
 
   const data = board.data;
-  const needs = data ? computeNeeds(data.tasks, data.topics, me.handle) : null;
+  const needs = data ? computeNeeds(data.tasks, data.topics, me.handle, data.mentions) : null;
   const view = shown.kind === "topic" ? "topic" : shown.kind === "task" ? "tasks" : shown.kind === "root" ? "home" : shown.kind;
   const topic = shown.kind === "topic" ? (data?.topics.find((t) => t.name === shown.name) ?? null) : null;
 
