@@ -264,3 +264,31 @@ describe("topic_mark_read in a topic the person is not in", () => {
     });
   });
 });
+
+describe("subscribing after viewing a never-joined topic", () => {
+  it("keeps a mention the person already cleared by viewing cleared", () => {
+    const w = world();
+    const seq = w.post("@owner look");
+    w.mark(seq);
+    expect(w.sub()).toMatchObject({ level: "off", last_read_seq: seq });
+    ok(w.f.board.act(w.web(), "subscribe", { topic: "t", level: "digest" }));
+    expect(w.sub()).toMatchObject({ level: "digest", last_read_seq: seq });
+    expect(w.list().count).toBe(0);
+    const topic = ok<{ topics: { name: string; unread: number | null }[] }>(w.f.board.act(w.web(), "topics", {}))
+      .value.topics.find((t) => t.name === "t");
+    expect(topic?.unread).toBe(0);
+  });
+
+  it("still counts a mention the person has not seen, above their mark, after subscribing", () => {
+    const w = world();
+    const first = w.post("hello");
+    w.mark(first);
+    const seen = w.post("@owner unseen");
+    ok(w.f.board.act(w.web(), "subscribe", { topic: "t", level: "digest" }));
+    expect(w.sub()).toMatchObject({ level: "digest", last_read_seq: seen - 1 });
+    expect(w.list().mentions.map((m) => m.seq)).toEqual([seen]);
+    const topic = ok<{ topics: { name: string; unread: number | null }[] }>(w.f.board.act(w.web(), "topics", {}))
+      .value.topics.find((t) => t.name === "t");
+    expect(topic?.unread).toBe(1);
+  });
+});

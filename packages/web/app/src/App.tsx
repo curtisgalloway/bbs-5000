@@ -86,7 +86,9 @@ function Board({ me }: { me: Me }) {
       env.call<{ topics: Topic[] }>("bbs_topics", {}),
       env.call<{ tasks: Task[] }>("bbs_task_list", { limit: 500 }),
       whoDue ? env.call<{ users: User[] }>("bbs_who", {}) : null,
-      env.call<{ mentions: Message[] }>("bbs_mentions", {}),
+      // The mentions are an extra: a board without the tool yet, or a failed read, must not
+      // take the topics, tasks and people down with it, so it counts as none waiting.
+      env.call<{ mentions: Message[] }>("bbs_mentions", {}).catch(() => ({ mentions: [] as Message[] })),
     ]);
     if (w !== null) lastWho.current = { at: Date.now(), users: w.users };
     return { mentions: m.mentions ?? [], topics: t.topics, tasks: k.tasks, users: lastWho.current?.users ?? [] };
@@ -147,7 +149,7 @@ function Board({ me }: { me: Me }) {
       />
       <main className="main">
         {shown.kind === "root" || shown.kind === "home" ? <NeedsView needs={needs} error={board.error} /> : null}
-        {shown.kind === "topic" && data ? <TopicView key={shown.name} name={shown.name} me={me.handle} topic={topic} onMarkedRead={markedRead} /> : null}
+        {shown.kind === "topic" && data ? <TopicView key={shown.name} name={shown.name} me={me.handle} topic={topic} pending={data.mentions.filter((m) => m.topic === shown.name).map((m) => m.seq)} onMarkedRead={markedRead} /> : null}
         {shown.kind === "topic" && !data ? <TopicWaiting name={shown.name} error={board.error} /> : null}
         {shown.kind === "tasks" ? <TasksView tasks={data?.tasks ?? null} error={board.error} /> : null}
         {shown.kind === "who" ? <WhoView users={data?.users ?? null} error={board.error} /> : null}

@@ -63,8 +63,8 @@ function MessageItem(props: { m: Message; me: string; quoted: Message | undefine
  * (description, unread count) comes from the board read the app already makes,
  * so this view reads only the messages.
  */
-export function TopicView(props: { name: string; me: string; topic: Topic | null; onMarkedRead: (topic: string, through: number) => void }) {
-  const { name, me, topic, onMarkedRead } = props;
+export function TopicView(props: { name: string; me: string; topic: Topic | null; pending: number[]; onMarkedRead: (topic: string, through: number) => void }) {
+  const { name, me, topic, pending, onMarkedRead } = props;
   const env = useEnv();
   const toast = useToast();
   const report = useReport();
@@ -97,9 +97,14 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
   const messagesRead = poll.data?.messages;
   const hasUnread = Boolean(topic?.unread);
   const notIn = topic === null || topic.unread === null;
+  // The read is a tail window and this view cannot load older messages, so a person not in the topic
+  // who has a mention older than the window must not have it cleared unseen: no mark is made and it
+  // stays pending (in the topic they are in, the unread count says what is new, so this is not asked).
+  const oldest = messagesRead?.[0]?.seq;
+  const hidden = notIn && poll.data?.more_before === true && typeof oldest === "number" && pending.some((s) => s < oldest);
   useEffect(() => {
     const newest = messagesRead?.at(-1)?.seq;
-    if (!(hasUnread || notIn) || !visible || typeof newest !== "number" || newest <= marked.current) return;
+    if (!(hasUnread || notIn) || hidden || !visible || typeof newest !== "number" || newest <= marked.current) return;
     const before = marked.current;
     marked.current = newest;
     void (async () => {
@@ -112,7 +117,7 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
       }
       onMarkedRead(name, newest);
     })();
-  }, [env, name, messagesRead, hasUnread, notIn, visible, onMarkedRead]);
+  }, [env, name, messagesRead, hasUnread, notIn, hidden, visible, onMarkedRead]);
 
   // Entering a topic with unread messages starts at the divider, as chat apps do, else at the newest;
   // after that follow new messages only when the person was already near the bottom.
