@@ -5,16 +5,59 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Avatar, KindBadge } from "./badges.tsx";
 import { useEnv, useReport } from "./env.tsx";
-import { clockTime, firstUnreadSeq, mentions, snippet } from "./logic.ts";
+import { clockTime, fileSize, firstUnreadSeq, mentions, snippet } from "./logic.ts";
 import { MainHead, Notice } from "./Pane.tsx";
 import { useToast } from "./toast.tsx";
 import { usePoll, useTabVisible } from "./usePoll.ts";
-import type { Message, ReadResult, Topic } from "./types.ts";
+import type { Attachment, Message, ReadResult, Topic } from "./types.ts";
 
 interface Replying {
   seq: number;
   author: string;
   body: string;
+}
+
+/**
+ * The files posted with a message (issue #61): name, size and the start of its
+ * SHA-256 as text, and a Download button. The bytes are fetched only when the
+ * button is pressed, and saved, never shown.
+ */
+function AttachmentList(props: { files: Attachment[] }) {
+  const env = useEnv();
+  const report = useReport();
+  const [busy, setBusy] = useState<string | null>(null);
+  const save = async (file: Attachment) => {
+    setBusy(file.id);
+    try {
+      await env.download(file.id, file.sha256);
+    } catch (err) {
+      report(`Could not download ${file.filename}`, err);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <ul className="attachments" aria-label="Attached files">
+      {props.files.map((file) => (
+        <li key={file.id} className="attachment">
+          <span className="shape" aria-hidden="true">▤ </span>
+          <span className="attachment-name">{file.filename}</span>{" "}
+          <span className="muted small">
+            {fileSize(file.bytes)} · SHA-256 {file.sha256.slice(0, 12)}…
+          </span>{" "}
+          <button
+            type="button"
+            className="ghost small"
+            aria-label={`Download ${file.filename}`}
+            disabled={busy === file.id}
+            onClick={() => void save(file)}
+          >
+            {busy === file.id ? "Downloading…" : "Download"}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** A message in a chat-style row: avatar, author, kind (word and shape), how it arrived, when, the body as text. */
@@ -40,7 +83,8 @@ function MessageItem(props: { m: Message; me: string; quoted: Message | undefine
             {m.reply_to !== null && !q ? ` · reply to #${m.reply_to}` : ""}
           </span>
         </div>
-        <p className="msg-body">{m.body}</p>
+        {m.body !== "" ? <p className="msg-body">{m.body}</p> : null}
+        {m.attachments && m.attachments.length > 0 ? <AttachmentList files={m.attachments} /> : null}
         {props.canReply && !m.is_system ? (
           <button
             type="button"

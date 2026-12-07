@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -900,7 +900,7 @@ export const V24_STATEMENTS: readonly string[] = [
  * and in no answer or audit row) and the topic it posts to; `github_setup`
  * the one-time setup links a human admin made; `github_deliveries` the
  * delivery ids handled in the last 7 days; `github_ci` the last CI result and
- * run number (and, from version 26, run attempt) per workflow.
+ * run number (and, from version 27, run attempt) per workflow.
  */
 export const V25_STATEMENTS: readonly string[] = [
   `CREATE TABLE github_relay (
@@ -930,11 +930,45 @@ export const V25_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Version 26 (issue #47, 2026-12-04): `github_ci.attempt`, the run attempt of
+ * Version 26 (issue #61): file attachments on posts. `attachments` is one row
+ * per file: staged (`seq` NULL, `expires_at` set) from its upload until a
+ * `bbs_post` by the same uploader binds it to its message (`topic`, `seq`,
+ * `pos`; `expires_at` NULL). The bytes are in `attachment_chunks`, written in
+ * the upload's own transaction, so an interrupted upload leaves nothing.
+ * Message rows are unchanged, so cold archives keep their format; the rows of
+ * an archived topic's attachments stay and match again when it is restored.
+ */
+export const V26_STATEMENTS: readonly string[] = [
+  `CREATE TABLE attachments (
+    id             TEXT PRIMARY KEY,
+    uploader       TEXT NOT NULL,
+    filename       TEXT NOT NULL,
+    content_type   TEXT NOT NULL,
+    bytes          INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    chunks         INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER,
+    topic          TEXT,
+    seq            INTEGER,
+    pos            INTEGER
+  )`,
+  `CREATE INDEX attachments_seq ON attachments(seq)`,
+  `CREATE INDEX attachments_uploader ON attachments(uploader, created_at)`,
+  `CREATE TABLE attachment_chunks (
+    attachment     TEXT NOT NULL,
+    n              INTEGER NOT NULL,
+    data           BLOB NOT NULL,
+    PRIMARY KEY (attachment, n)
+  )`,
+];
+
+/**
+ * Version 27 (issue #47, 2026-12-04): `github_ci.attempt`, the run attempt of
  * the recorded workflow run, so a rerun (same run number, higher attempt) is
  * ordered after the run it reruns. Rows from version 25 read as attempt 1.
  */
-export const V26_STATEMENTS: readonly string[] = [
+export const V27_STATEMENTS: readonly string[] = [
   `ALTER TABLE github_ci ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1`,
 ];
 
@@ -968,6 +1002,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   23: V24_STATEMENTS,
   24: V25_STATEMENTS,
   25: V26_STATEMENTS,
+  26: V27_STATEMENTS,
 };
 
 /**
@@ -1015,6 +1050,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V24_STATEMENTS,
   ...V25_STATEMENTS,
   ...V26_STATEMENTS,
+  ...V27_STATEMENTS,
 ];
 
 /**

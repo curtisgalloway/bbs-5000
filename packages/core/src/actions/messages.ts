@@ -10,6 +10,7 @@ import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
 import { ADMIN_LOG, checkBreaker, checkLobbyPost } from "./admin.ts";
 import { getTopic, insertMessage, LOBBY, requireActiveTopic } from "./common.ts";
 import { cloudLive, cloudLiveHandles } from "./users.ts";
+import { bindAttachments, checkPostAttachments, optAttachmentIds, withAttachments } from "./attachments.ts";
 
 interface NoticeRow {
   id: number;
@@ -147,13 +148,17 @@ export const post: ActionDef = {
     const p = asParams(input);
     const topicName = reqTopic(p);
     const body = reqString(p, "body", tx.config.maxBodyLength);
-    if (body.trim() === "") throw new BbsError("bad_request", "body is empty");
+    const attachmentIds = optAttachmentIds(tx, p);
+    // A post that carries files may have no text of its own.
+    if (body.trim() === "" && attachmentIds.length === 0) throw new BbsError("bad_request", "body is empty");
     const replyTo = optInt(p, "reply_to", 1, Number.MAX_SAFE_INTEGER) ?? null;
     const topic = getTopic(tx, topicName);
     requireActiveTopic(topic);
     if (topicName === ADMIN_LOG) {
       throw denied(`#${ADMIN_LOG} is written by the board only`);
     }
+    const files = attachmentIds.length > 0 ? checkPostAttachments(tx, topicName, attachmentIds) : { staged: [] };
+    if ("repeat" in files) return repeatPost(tx, files.repeat, body, replyTo);
     if (replyTo !== null) {
       const parent = tx.sql.one<{ topic: string }>(
         "SELECT topic FROM messages WHERE seq = ?",
@@ -178,15 +183,19 @@ export const post: ActionDef = {
       mentions,
       isSystem: false,
     });
+    const attachments = files.staged.length > 0 ? bindAttachments(tx, topicName, seq, files.staged) : [];
     const breaker = authorKind === "agent" ? checkBreaker(tx, topicName) : undefined;
     const notWoken = mentionsNotWoken(tx, mentions);
     return {
-      value: { topic: topicName, seq, mentions, ...notWoken },
+      value: { topic: topicName, seq, mentions, ...(attachments.length > 0 ? { attachments } : {}), ...notWoken },
       audit: {
         targetType: "message",
         targetId: String(seq),
         topic: topicName,
-        detail: { seq, reply_to: replyTo, mentions, length: body.length },
+        detail: {
+          seq, reply_to: replyTo, mentions, length: body.length,
+          ...(attachments.length > 0 ? { attachments: attachments.map((a) => a.id) } : {}),
+        },
       },
       notifications: [
         {
@@ -202,6 +211,28 @@ export const post: ActionDef = {
     };
   },
 };
+
+/**
+ * A retried `bbs_post` (issue #61): every file it names is already on message
+ * `seq`, posted by this caller in this topic. The same text answers with that
+ * message, marked `repeat`, and changes nothing; different text is a conflict.
+ */
+function repeatPost(tx: Tx, seq: number, body: string, replyTo: number | null) {
+  const row = tx.sql.one<MessageRow>("SELECT * FROM messages WHERE seq = ?", seq);
+  if (!row || row.author !== tx.actor.handle || row.body !== body || (row.reply_to === null ? null : Number(row.reply_to)) !== replyTo) {
+    throw new BbsError("conflict", `these attachments are already on message ${seq}, which has different text`);
+  }
+  const [message] = withAttachments(tx, [wrapMessage(row)]);
+  return {
+    value: { topic: row.topic, seq, mentions: message?.mentions ?? [], attachments: message?.attachments ?? [], repeat: true },
+    audit: {
+      targetType: "message",
+      targetId: String(seq),
+      topic: row.topic,
+      detail: { seq, repeat: true },
+    },
+  };
+}
 
 /** `bbs_read`: messages in a topic after `since`. Does not move the read mark. */
 export const read: ActionDef = {
@@ -245,7 +276,7 @@ export const read: ActionDef = {
       value: {
         topic: topicName,
         state: topic.state,
-        messages: page.map(wrapMessage),
+        messages: withAttachments(tx, page.map(wrapMessage)),
         ...paging,
       },
       audit: {
@@ -481,8 +512,8 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     return {
       value: {
         ...(!commit ? { selection: { wakeTopics: JSON.parse(readTopics("wake")) as string[], digestTopics: JSON.parse(readTopics("digest")) as string[], noticeIds: noticePage.map(n => Number(n.id)), messageIds: [...wakePage, ...digestPage].map(m => Number(m.seq)) } } : {}),
-        wake: wakePage.map(wrapMessage),
-        digest: digestPage.map(wrapMessage),
+        wake: withAttachments(tx, wakePage.map(wrapMessage)),
+        digest: withAttachments(tx, digestPage.map(wrapMessage)),
         notices: noticePage.map(noticeValue),
         dropped_notices: droppedNotices,
         truncated,
