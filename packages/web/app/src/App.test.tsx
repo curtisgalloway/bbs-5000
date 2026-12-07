@@ -432,7 +432,8 @@ describe("mentions that cannot be read or shown (issue #24)", () => {
       },
     });
     await screen.findByRole("heading", { name: "Needs you" });
-    expect(screen.getByRole("link", { name: /#1 Task 1/ })).toBeTruthy();
+    // The heading is there before the first poll answers: wait for the data itself.
+    expect(await screen.findByRole("link", { name: /#1 Task 1/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "@ Mentions of you" })).toBeNull();
     expect(screen.queryByText(/Could not read/)).toBeNull();
   });
