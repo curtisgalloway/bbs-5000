@@ -12,9 +12,10 @@
  * `BBS_TOKEN` override its fields. Tokens are never read from argv.
  */
 
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { formatAdminStatus, span, type AdminStatus } from "./admin-status.ts";
 import { changesBoard, matchTool, toolArgs, usageLines, UsageError } from "./args.ts";
 import { REAL_HOST, withHostLabels, type HostFacts } from "./host.ts";
@@ -138,6 +139,9 @@ const HELP = () =>
     "Usage:",
     ...usageLines().map((l) => `  ${l}`),
     "  bbs web-login <code> [--yes] [--dry-run]",
+    "  bbs post <topic> <body> --attach <file> [--attach <file> ...] [--reply-to ...] [--dry-run]",
+    "  bbs attachment upload <file> [--dry-run]",
+    "  bbs attachment save <id> [--out <path>] [--force]",
     "  bbs doctor",
     "",
     "Options: --session <id> sends your board session from `bbs join` and overrides BBS_SESSION.",
@@ -154,6 +158,9 @@ const HELP = () =>
     "When the board requires a passkey's approval (deployed with --require-approval), web-login",
     "        and passkey remove print a match code and a link, then wait for you to approve with",
     "        your security key in the browser; approval status <id> shows where a request stands.",
+    "post --attach uploads each file, then posts with them; a retry of the same post makes one message.",
+    "attachment save writes a posted file (to its own name in this directory unless --out is given),",
+    "        checking its size and SHA-256 first; it never overwrites a file unless --force is given.",
     "oauth grants lists the connector approvals (remote clients that sign in with OAuth);",
     "        oauth revoke <id> ends one.",
     "Output: the result as JSON on stdout; errors on stderr. `bbs admin status` prints a",
@@ -306,6 +313,29 @@ export async function run(
   }
 
   if (words[0] === "web-login") return webLogin(config, session, words.slice(1), io, clock);
+  if (words[0] === "attachment" && (words[1] === "save" || words[1] === "upload")) {
+    return words[1] === "save"
+      ? attachmentSave(config, session, words.slice(2), io)
+      : attachmentUploadCommand(config, session, words.slice(2), io);
+  }
+  // `post --attach <file>`: the files are uploaded first (raw, never through a tool's JSON), then named in `attachments`.
+  const attach: string[] = [];
+  if (words[0] === "post") {
+    for (let i = 1; i < words.length; i++) {
+      const w = words[i] as string;
+      if (w === "--") break;
+      if (w === "--attach" || w.startsWith("--attach=")) {
+        const path = w === "--attach" ? words[i + 1] : w.slice("--attach=".length);
+        if (path === undefined || path === "") {
+          io.err("bbs: --attach needs a file");
+          return EXIT.usage;
+        }
+        attach.push(path);
+        words.splice(i, w === "--attach" ? 2 : 1);
+        i--;
+      }
+    }
+  }
 
   const matched = matchTool(words);
   if (!matched) {
@@ -343,6 +373,33 @@ export async function run(
     io.err("bbs: --dry-run is only for commands that change the board");
     return EXIT.usage;
   }
+  const files: { path: string; data: Uint8Array }[] = [];
+  for (const path of attach) {
+    try {
+      files.push({ path, data: readFileSync(path) });
+    } catch (err) {
+      io.err(`bbs: cannot read ${path} (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+      return EXIT.precondition;
+    }
+  }
+  if (!config && files.length > 0) {
+    return showDryRun(io, [
+      ...files.map((f) => ({
+        tool: "POST /api/attachment/upload",
+        args: { filename: basename(f.path), bytes: f.data.length, sha256: createHash("sha256").update(f.data).digest("hex") },
+      })),
+      { tool: matched.tool.name, args: { ...args, attachments: ["[from the uploads]"] } },
+    ]);
+  }
+  if (config && files.length > 0) {
+    const ids: string[] = Array.isArray(args.attachments) ? [...(args.attachments as string[])] : [];
+    for (const f of files) {
+      const up = await uploadFile(config, session, f.path, f.data, io);
+      if (!up.ok) return up.code;
+      ids.push(up.id);
+    }
+    args = { ...args, attachments: ids };
+  }
   if (!config) {
     const steps: PlannedCall[] = [{ tool: matched.tool.name, args }];
     if (matched.tool.name === "bbs_passkey_remove" || matched.tool.name === "bbs_web_pairing_approve") {
@@ -355,7 +412,14 @@ export async function run(
   try {
     r = await call(config, matched.tool.name, args, session);
   } catch (err) {
-    return networkExit(err, io);
+    // A post with files is safe to send again: the board answers a repeat with the message it already made.
+    if (files.length === 0) return networkExit(err, io);
+    io.err("bbs: no answer to the post; sending it again (a repeat makes no second message)");
+    try {
+      r = await call(config, matched.tool.name, args, session);
+    } catch (again) {
+      return networkExit(again, io);
+    }
   }
   if (r.body.ok !== true) {
     const error = (r.body.error ?? {}) as { code?: string; message?: string };
@@ -523,4 +587,175 @@ async function webLogin(config: Config | undefined, session: string | undefined,
   } catch (err) {
     return networkExit(err, io);
   }
+}
+
+/** The raw attachment routes take longer than a tool call: a file can be megabytes. */
+const ATTACHMENT_TIMEOUT_MS = 120_000;
+
+function rawHeaders(config: Config, session: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = { authorization: `Bearer ${config.token}`, "x-bbs-client": "cli" };
+  if (session) headers["x-bbs-session"] = session;
+  return headers;
+}
+
+async function errorOf(res: Response): Promise<{ code?: string; message?: string }> {
+  try {
+    const body = JSON.parse(await res.text()) as { error?: { code?: string; message?: string } };
+    return body.error ?? {};
+  } catch {
+    return { code: "internal", message: `non-JSON response (${res.status})` };
+  }
+}
+
+/** Upload one file's bytes to `/api/attachment/upload`; returns its attachment id. */
+async function uploadFile(
+  config: Config,
+  session: string | undefined,
+  path: string,
+  data: Uint8Array,
+  io: Io,
+): Promise<{ ok: true; id: string; value: unknown } | { ok: false; code: number }> {
+  let res: Response;
+  try {
+    res = await fetch(`${config.url}/api/attachment/upload`, {
+      method: "POST",
+      headers: {
+        ...rawHeaders(config, session),
+        "content-type": "application/octet-stream",
+        "x-bbs-filename": encodeURIComponent(basename(path)),
+      },
+      body: data,
+      signal: AbortSignal.timeout(ATTACHMENT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    // An upload that got no answer is safe to repeat: an unposted copy expires on its own.
+    return { ok: false, code: networkExit(err, io) };
+  }
+  if (!res.ok) {
+    const error = await errorOf(res);
+    io.err(`bbs: ${error.code ?? "error"}: ${error.message ?? `HTTP ${res.status}`} (${path})`);
+    return { ok: false, code: exitFor(error.code) };
+  }
+  const body = (await res.json()) as { value?: { attachment?: { id?: string; sha256?: string } } };
+  const id = body.value?.attachment?.id;
+  const sent = createHash("sha256").update(data).digest("hex");
+  if (typeof id !== "string" || body.value?.attachment?.sha256 !== sent) {
+    io.err(`bbs: the board's digest for ${path} does not match the file; nothing posted`);
+    return { ok: false, code: EXIT.nothingDone };
+  }
+  return { ok: true, id, value: body.value };
+}
+
+/** `bbs attachment upload <file>`: stage one file and print its id, for a later `bbs post --attachments <id>`. */
+async function attachmentUploadCommand(config: Config | undefined, session: string | undefined, rest: readonly string[], io: Io): Promise<number> {
+  if (rest.length !== 1 || (rest[0] as string).startsWith("--")) {
+    io.err("bbs: usage: bbs attachment upload <file> [--dry-run]");
+    return EXIT.usage;
+  }
+  const path = rest[0] as string;
+  let data: Uint8Array;
+  try {
+    data = readFileSync(path);
+  } catch (err) {
+    io.err(`bbs: cannot read ${path} (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+    return EXIT.precondition;
+  }
+  if (!config) {
+    return showDryRun(io, [{
+      tool: "POST /api/attachment/upload",
+      args: { filename: basename(path), bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") },
+    }]);
+  }
+  const up = await uploadFile(config, session, path, data, io);
+  if (!up.ok) return up.code;
+  io.out(JSON.stringify(up.value, null, 2));
+  return EXIT.ok;
+}
+
+/** A downloaded name made safe to write here: no path, no control characters, not hidden. */
+export function safeFilename(name: string, fallback: string): string {
+  const base = name.replace(/[\u0000-\u001f\u007f/\\]/g, "_").replace(/^\.+/, "_").trim();
+  return base === "" ? fallback : base.slice(0, 255);
+}
+
+/**
+ * `bbs attachment save <id> [--out <path>] [--force]`: download a posted file
+ * through `/api/attachment/download`, check its size and SHA-256 against the
+ * board's, and only then write it. The bytes go from the board to the file;
+ * nothing prints them.
+ */
+async function attachmentSave(config: Config | undefined, session: string | undefined, rest: readonly string[], io: Io): Promise<number> {
+  let out: string | undefined;
+  let force = false;
+  const ids: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i] as string;
+    if (w === "--force") force = true;
+    else if (w === "--out") {
+      out = rest[i + 1];
+      i++;
+      if (out === undefined || out === "") {
+        io.err("bbs: --out needs a path");
+        return EXIT.usage;
+      }
+    } else if (w.startsWith("--out=")) out = w.slice("--out=".length);
+    else if (w.startsWith("-")) {
+      io.err(`bbs: attachment save has no option ${w}`);
+      return EXIT.usage;
+    } else ids.push(w);
+  }
+  if (ids.length !== 1) {
+    io.err("bbs: usage: bbs attachment save <id> [--out <path>] [--force]");
+    return EXIT.usage;
+  }
+  if (!config) {
+    io.err("bbs: --dry-run is only for commands that change the board");
+    return EXIT.usage;
+  }
+  const id = ids[0] as string;
+  let res: Response;
+  let data: Uint8Array;
+  try {
+    res = await fetch(`${config.url}/api/attachment/download`, {
+      method: "POST",
+      headers: { ...rawHeaders(config, session), "content-type": "application/json" },
+      body: JSON.stringify({ attachment: id }),
+      signal: AbortSignal.timeout(ATTACHMENT_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const error = await errorOf(res);
+      io.err(`bbs: ${error.code ?? "error"}: ${error.message ?? `HTTP ${res.status}`}`);
+      return exitFor(error.code);
+    }
+    data = new Uint8Array(await res.arrayBuffer());
+  } catch (err) {
+    return networkExit(err, io);
+  }
+  const want = res.headers.get("x-bbs-sha256") ?? "";
+  const size = Number(res.headers.get("x-bbs-bytes"));
+  const got = createHash("sha256").update(data).digest("hex");
+  if (got !== want || data.length !== size) {
+    io.err(`bbs: the download of ${id} does not match its SHA-256 or size; nothing written`);
+    return EXIT.nothingDone;
+  }
+  let name = id;
+  try {
+    name = decodeURIComponent(res.headers.get("x-bbs-filename") ?? id);
+  } catch {
+    name = id;
+  }
+  const path = out ?? safeFilename(name, id);
+  try {
+    writeFileSync(path, data, { flag: force ? "w" : "wx" });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      io.err(`bbs: ${path} already exists; give --out <path> or --force`);
+      return EXIT.void;
+    }
+    io.err(`bbs: cannot write ${path} (${code ?? "error"})`);
+    return EXIT.precondition;
+  }
+  io.out(JSON.stringify({ saved: path, attachment: id, filename: name, bytes: data.length, sha256: got, verified: true }, null, 2));
+  return EXIT.ok;
 }

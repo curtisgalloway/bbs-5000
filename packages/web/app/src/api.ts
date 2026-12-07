@@ -55,6 +55,60 @@ export const call: CallFn = async <T = any>(tool: string, args: Record<string, u
   return body.value as T;
 };
 
+/** Saves one posted file (issue #61); tests pass their own. */
+export type DownloadFn = (attachment: string) => Promise<void>;
+
+/**
+ * Fetch a posted file's bytes (`POST /api/attachment/download`, the session
+ * cookie, this origin) and hand them to the browser as a download. The bytes
+ * are checked against the board's SHA-256 first, and they are never shown in
+ * the page: the type is forced to `application/octet-stream`, so the browser
+ * saves them rather than opening them.
+ */
+export const download: DownloadFn = async (attachment: string): Promise<void> => {
+  let res: Response;
+  try {
+    res = await fetch("/api/attachment/download", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ attachment }),
+    });
+  } catch {
+    throw new Unreachable("the board could not be reached");
+  }
+  if (!res.ok) {
+    let body: any;
+    try {
+      body = await res.json();
+    } catch {
+      body = { ok: false, error: { message: `HTTP ${res.status}` } };
+    }
+    if (res.status === 401) throw new SignedOut(body?.error?.message ?? "signed out");
+    throw new BoardError(body?.error?.message ?? `HTTP ${res.status}`, String(body?.error?.code ?? ""), res.status);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== res.headers.get("x-bbs-sha256")) throw new BoardError("the download does not match its SHA-256", "internal", 200);
+  let name = attachment;
+  try {
+    name = decodeURIComponent(res.headers.get("x-bbs-filename") ?? attachment);
+  } catch {
+    name = attachment;
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.rel = "noopener";
+    a.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+};
+
 /** A failure as one line of text for a toast or a notice. */
 export function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

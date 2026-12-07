@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BoardError, call, readError, SignedOut, Unreachable } from "./api.ts";
+import { BoardError, call, download, readError, SignedOut, Unreachable } from "./api.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,5 +47,47 @@ describe("call", () => {
     expect(err).toBeInstanceOf(Unreachable);
     expect(readError(err).unreachable).toBe(true);
     expect(readError(new BoardError("no such topic", "not_found", 404))).toEqual({ message: "no such topic", unreachable: false });
+  });
+});
+
+describe("download (issue #61)", () => {
+  const bytes = new Uint8Array(new TextEncoder().encode("exact bytes"));
+  const hex = async (d: Uint8Array<ArrayBuffer>) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", d)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  it("posts the id with the session cookie, checks the SHA-256 and saves the file under its name", async () => {
+    const digest = await hex(bytes);
+    const fetchMock = vi.fn(async () => new Response(bytes, { headers: { "x-bbs-sha256": digest, "x-bbs-filename": encodeURIComponent("hand off.zip") } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const clicked: { download: string; href: string }[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ download: this.download, href: this.href });
+    });
+    URL.createObjectURL = vi.fn(() => "blob:test");
+    URL.revokeObjectURL = vi.fn();
+    await download("att_0123456789abcdef01234567");
+    expect(fetchMock).toHaveBeenCalledWith("/api/attachment/download", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ attachment: "att_0123456789abcdef01234567" }),
+    });
+    expect(clicked).toEqual([{ download: "hand off.zip", href: "blob:test" }]);
+    click.mockRestore();
+  });
+
+  it("refuses bytes that do not match the board's SHA-256", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes, { headers: { "x-bbs-sha256": "0".repeat(64) } })));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    await expect(download("att_0123456789abcdef01234567")).rejects.toBeInstanceOf(BoardError);
+    expect(click).not.toHaveBeenCalled();
+    click.mockRestore();
+  });
+
+  it("throws SignedOut on 401 and the board's refusal otherwise", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, error: { message: "no session" } }, { status: 401 })));
+    await expect(download("att_x")).rejects.toBeInstanceOf(SignedOut);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, error: { message: "no attachment", code: "not_found" } }, { status: 404 })));
+    await expect(download("att_x")).rejects.toMatchObject({ code: "not_found", status: 404 });
   });
 });

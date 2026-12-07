@@ -22,6 +22,24 @@ const MAX_SESSION = 128;
 /** Largest request body accepted on `/api` and `/mcp`. */
 export const MAX_BODY_BYTES = 256 * 1024;
 
+/** The raw attachment routes (issue #61). Both are POST, on either host, signed in like any `/api` call. */
+export const ATTACHMENT_UPLOAD_PATH = "/api/attachment/upload";
+export const ATTACHMENT_DOWNLOAD_PATH = "/api/attachment/download";
+/** The upload route's body cap: the board's own `attachmentMaxBytes` by default (`core` checks it again). */
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/** The request header that names an uploaded file: its name, percent-encoded (UTF-8). */
+export const FILENAME_HEADER = "x-bbs-filename";
+
+/**
+ * `Content-Disposition` for a download: always `attachment` (never shown in
+ * the page), an ASCII fallback name, and the exact name in `filename*`.
+ */
+export function contentDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]|["\\%]/g, "_");
+  const exact = encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
+}
+
 export type Endpoint = "/api" | "/mcp" | "/ws";
 
 /** The token from `Authorization: Bearer <token>`, or undefined. Returned

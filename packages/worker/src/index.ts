@@ -57,6 +57,7 @@ import { Server, ProtocolError } from "@modelcontextprotocol/server";
 import {
   DEFAULT_CONFIG,
   findTool,
+  toToolResult,
   OAUTH_SCOPE,
   PEER_CONTENT_NOTICE,
   mcpTools,
@@ -123,6 +124,7 @@ import {
   preflight,
   provisionalVia,
   readCapped, readCappedBytes,
+  ATTACHMENT_DOWNLOAD_PATH, ATTACHMENT_MAX_BYTES, ATTACHMENT_UPLOAD_PATH, contentDisposition, FILENAME_HEADER,
   readCookie,
   redirectWith,
   retryAfterSeconds,
@@ -327,6 +329,90 @@ async function handleApi(request: Request, env: Env, tool: string): Promise<Resp
   const authed = await authenticate(request, env, "/api", requestId);
   if ("response" in authed) return authed.response;
   const res = await handleApiCall(request, env, tool, authed);
+  if (authed.renewCookie !== undefined) res.headers.append("set-cookie", authed.renewCookie);
+  return res;
+}
+
+/**
+ * `POST /api/attachment/upload` (issue #61): the body is the file's bytes as
+ * they are, `x-bbs-filename` its name (percent-encoded) and `Content-Type` its
+ * media type. The board stages it for the caller's next `bbs_post`; the answer
+ * is `bbs_attachment_upload`'s. A body over the cap is refused (413) without
+ * reaching the board's write.
+ */
+async function handleAttachmentUpload(request: Request, env: Env): Promise<Response> {
+  const requestId = crypto.randomUUID();
+  const authed = await authenticate(request, env, "/api", requestId);
+  if ("response" in authed) return authed.response;
+  const tool = "bbs_attachment_upload";
+  const res = await (async () => {
+    if (request.method !== "POST") {
+      const refused = await board(env).refuse(authed.ctx, "attachment_upload", "use POST", { method: request.method });
+      return json({ ok: false, error: refused }, 405, { allow: "POST" });
+    }
+    const body = await readCappedBytes(request.body, ATTACHMENT_MAX_BYTES);
+    if (!body.ok) {
+      const refused = await board(env).refuse(authed.ctx, "attachment_upload", "file too large", { limit: ATTACHMENT_MAX_BYTES });
+      return json({ ok: false, error: refused }, 413);
+    }
+    let filename = "";
+    try {
+      filename = decodeURIComponent(request.headers.get(FILENAME_HEADER) ?? "");
+    } catch {
+      filename = "";
+    }
+    const result = await board(env).attachmentUpload(authed.ctx, {
+      filename,
+      contentType: request.headers.get("content-type") ?? undefined,
+      data: body.bytes,
+    });
+    const shaped = toToolResult(findTool(tool), result);
+    return json(apiBody(tool, shaped), statusFor(shaped));
+  })();
+  if (authed.renewCookie !== undefined) res.headers.append("set-cookie", authed.renewCookie);
+  return res;
+}
+
+/**
+ * `POST /api/attachment/download` (issue #61): the body is
+ * `{"attachment": "att_..."}`; the answer is the file's bytes, sent as a
+ * download (`application/octet-stream`, `Content-Disposition: attachment`),
+ * with its SHA-256, size and name in `x-bbs-sha256`, `x-bbs-bytes` and
+ * `x-bbs-filename`. A refusal is the usual JSON error.
+ */
+async function handleAttachmentDownload(request: Request, env: Env): Promise<Response> {
+  const requestId = crypto.randomUUID();
+  const authed = await authenticate(request, env, "/api", requestId);
+  if ("response" in authed) return authed.response;
+  const res = await (async () => {
+    if (request.method !== "POST") {
+      const refused = await board(env).refuse(authed.ctx, "attachment_download", "use POST", { method: request.method });
+      return json({ ok: false, error: refused }, 405, { allow: "POST" });
+    }
+    const body = await cappedBody(request, env, authed.ctx, { endpoint: ATTACHMENT_DOWNLOAD_PATH });
+    if ("response" in body) return body.response;
+    const parsed = parseArgs(body.text);
+    if (!parsed.ok) {
+      const refused = await board(env).refuse(authed.ctx, "attachment_download", "invalid JSON", {}, "bad_request");
+      return json({ ok: false, error: refused }, 400);
+    }
+    const r = await board(env).attachmentDownload(authed.ctx, parsed.args);
+    if (!r.ok) return json({ ok: false, error: r.error }, statusForCode(r.error.code));
+    const { attachment, data } = r.value;
+    return new Response(data, {
+      status: 200,
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": contentDisposition(attachment.filename),
+        "x-content-type-options": "nosniff",
+        "cache-control": "no-store",
+        "x-bbs-attachment": attachment.id,
+        "x-bbs-sha256": attachment.sha256,
+        "x-bbs-bytes": String(attachment.bytes),
+        [FILENAME_HEADER]: encodeURIComponent(attachment.filename),
+      },
+    });
+  })();
   if (authed.renewCookie !== undefined) res.headers.append("set-cookie", authed.renewCookie);
   return res;
 }
@@ -1312,6 +1398,8 @@ export default {
         if (isApiHost(url.hostname)) return notFound();
         return await handleOauthConsent(request, env, url, url.pathname === OAUTH_REQUEST_PATH ? "request" : "decide");
       }
+      if (url.pathname === ATTACHMENT_UPLOAD_PATH) return await handleAttachmentUpload(request, env);
+      if (url.pathname === ATTACHMENT_DOWNLOAD_PATH) return await handleAttachmentDownload(request, env);
       const tool = apiToolName(url.pathname);
       if (tool !== undefined) return await handleApi(request, env, tool);
       // Anything else is the web view's: a static file, or the JSON 404.
