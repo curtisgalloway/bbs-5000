@@ -3,16 +3,18 @@
 
 /**
  * The access-changing `admin_*` actions behind a passkey's approval (issue #17,
- * design §12 item 14): account create, reinstate, coordinator grant and remove,
- * session-handle retire and the topic purge. Each validates as it always did,
+ * design §12 item 16): account create, reinstate, coordinator grant and remove,
+ * session-handle retire and the topic purge, and (2026-12-07) the setup forms of
+ * the GitHub relay and the Discord and Zulip mirrors. Each validates as it always did,
  * then asks, and changes nothing until a passkey signs its exact scope; each
  * approval is for one action (one tap per action).
  *
  * Two shapes. The coordinator flags, the retirement and the purge's mark are
  * made by the approved finish, like a passkey removal. `admin_user_add` and
- * `admin_reinstate` answer a token: their approval only authorizes, and the
- * admin's repeated call with the secret approval id makes the change and
- * answers the token, so no token is stored anywhere.
+ * `admin_reinstate` answer a token, and the relay's and the mirrors' setup forms
+ * carry a webhook URL, API keys or make a setup link: their approval only
+ * authorizes, and the admin's repeated call with the secret approval id makes
+ * the change and answers, so no token or credential is stored anywhere.
  *
  * Passkeys are registered on a board with approval off, then a second board
  * over the same database starts with approval required, as in approval.test.ts.
@@ -842,6 +844,24 @@ describe("the relay's and the mirrors' setup forms", () => {
 });
 
 describe("the finish re-checks what would make the change impossible (review nit)", () => {
+  it("user add: a handle taken between the request and the signature fails the finish and spends nothing", async () => {
+    const w = await world();
+    const asked = required(w.b.act(cli(), "admin_user_add", { handle: "newbie" }));
+    w.f.addUser("NEWBIE");
+    const r = await sign(w.b, w.auth, asked.approval);
+    expect(r.ok).toBe(false);
+    expect(w.f.sql.one("SELECT state FROM approvals")).toEqual({ state: "pending" });
+    expect(rowsOf(w.f, "admin_user_add").filter((x) => String(x.detail).includes("authorized"))).toEqual([]);
+  });
+
+  it("reinstate: a user no longer kicked fails the finish and spends nothing", async () => {
+    const w = await world();
+    const asked = required(w.b.act(cli(), "admin_reinstate", { handle: "carl" }));
+    w.f.sql.exec("UPDATE users SET status = 'active' WHERE handle = 'carl'");
+    expect((await sign(w.b, w.auth, asked.approval)).ok).toBe(false);
+    expect(w.f.sql.one("SELECT state FROM approvals")).toEqual({ state: "pending" });
+  });
+
   it("the relay's setup: a topic archived, or a github account made that can sign in, fails the finish and spends nothing", async () => {
     const w = await mirrorWorld();
     const first = required(w.b.act(cli(), "admin_github_relay", { setup: true, topic: "elsewhere" }));
@@ -863,5 +883,17 @@ describe("the finish re-checks what would make the change impossible (review nit
     expect(w.f.board.act(cli(), "admin_zulip_mirror", ZULIP)).toMatchObject({ ok: true });
     expect((await sign(w.b, w.auth, z.approval)).ok).toBe(false);
     expect(w.f.sql.one("SELECT COUNT(*) AS n FROM approvals WHERE state = 'approved'")).toEqual({ n: 0 });
+  });
+});
+
+describe("the authorizing row names the handle as the scope spelled it (review nit)", () => {
+  it("user add: the 'authorized' row's target is the typed spelling, like the creation row", async () => {
+    const w = await world();
+    const asked = required(w.b.act(cli(), "admin_user_add", { handle: "NewBie" }));
+    await sign(w.b, w.auth, asked.approval);
+    expect(w.b.act(cli(), "admin_user_add", { handle: "NewBie", approval: asked.approval })).toMatchObject({ ok: true });
+    const rows = rowsOf(w.f, "admin_user_add").filter((r) => r.result === "ok" && String(r.detail).includes('"approval"'));
+    expect(rows.map((r) => r.target_id)).toEqual(["NewBie", "NewBie"]);
+    expect(String(rows[0]?.detail)).toContain("authorized");
   });
 });

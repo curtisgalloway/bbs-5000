@@ -22,9 +22,10 @@
 import { asParams, reqString } from "../params.ts";
 import { BbsError, denied, type ActionDef, type ActionOutcome, type Tx, type Via } from "../types.ts";
 import { approvePurge } from "./archive.ts";
+import { canonicalHandle } from "./common.ts";
 import { discordSetStillApplies } from "./discord.ts";
 import { githubSetupChecks } from "./github.ts";
-import { changeCoordinator, requireHumanAdmin } from "./human-admin.ts";
+import { changeCoordinator, reinstateChecks, requireHumanAdmin } from "./human-admin.ts";
 import { oauthApprove } from "./oauth.ts";
 import { moveSignCount, removePasskey } from "./passkey.ts";
 import { retireSessionHandle } from "./session-handles.ts";
@@ -43,15 +44,23 @@ interface SpentRow {
  * only authorizes the change; the admin's own CLI (or the web page) repeats
  * the call with the secret approval id, and that call makes the change and
  * answers its token or setup link (`redeemApproval`), so nothing secret is
- * stored here. Before authorizing, the relay's and the mirrors' forms run their
- * own checks again (the credential is not needed for them).
+ * stored here. Before authorizing, the refusals that would make the change
+ * impossible are run again (the credential is not needed for them), so a
+ * change that can no longer run spends nothing, here as in the other shapes.
  */
 function authorizeOnly(tx: Tx, row: SpentRow, scope: Record<string, unknown>): ActionOutcome {
   const detail = { phase: "authorized" };
   switch (row.action) {
-    case "admin_user_add":
+    case "admin_user_add": {
+      // The audit row names the handle as the scope spelled it, like the creation row.
+      const user = String(scope.user);
+      const clash = canonicalHandle(tx.sql, user);
+      if (clash !== undefined) throw new BbsError("exists", `a user named ${clash} already exists`);
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "user", targetId: user, detail } };
+    }
     case "admin_reinstate":
-      return { value: { authorized: true, redeem: true }, audit: { targetType: "user", targetId: row.ref, detail } };
+      reinstateChecks(tx, row.ref);
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "user", targetId: String(scope.user), detail } };
     case "admin_github_relay":
       githubSetupChecks(tx, row.ref);
       return { value: { authorized: true, redeem: true }, audit: { targetType: "github_relay", detail } };

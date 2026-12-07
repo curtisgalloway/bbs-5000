@@ -66,7 +66,7 @@ export function approvedDetail(by: Redeemed | undefined): Record<string, unknown
 }
 
 /** The refusals of `admin_reinstate` that come before any approval is asked for. */
-function reinstateChecks(tx: Tx, handle: string): TargetRow {
+export function reinstateChecks(tx: Tx, handle: string): TargetRow {
   const user = target(tx, handle);
   // A session handle has no token to reissue, and it is kicked only with its token (issue #98): reinstate that.
   if (user.parent !== null) {
