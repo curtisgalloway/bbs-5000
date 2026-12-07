@@ -23,6 +23,7 @@
 
 import { asParams, optBool, optString, reqString, UNSAFE_LABEL_RE } from "../params.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
+import { tokenHandle } from "./admin.ts";
 import { getTopic } from "./common.ts";
 
 /** What a message, a post result and `bbs_attachment_get` say about a file. */
@@ -56,6 +57,9 @@ const DEFAULT_TYPE = "application/octet-stream";
 const MAX_FILENAME = 255;
 /** Expired staged files one upload deletes on its way (the rest go on later uploads). */
 const PRUNE_PER_UPLOAD = 20;
+/** Bound parameters per lookup query: Durable Object SQL allows at most 100 per statement. */
+const LOOKUP_BATCH = 90;
+const DAY_MS = 24 * 60 * 60_000;
 
 function meta(r: AttachmentRow): AttachmentMeta {
   return { id: r.id, filename: r.filename, content_type: r.content_type, bytes: Number(r.bytes), sha256: r.sha256 };
@@ -138,6 +142,22 @@ function store(tx: Tx, filename: string, type: string, data: Uint8Array) {
     throw new BbsError("bad_request", `the file is ${data.length} bytes; the most is ${tx.config.attachmentMaxBytes}`);
   }
   const pruned = pruneExpired(tx);
+  // Bytes per token per day (the token's handle and its session handles together, like the other per-token limits).
+  const token = tokenHandle(tx);
+  const used = Number(
+    tx.sql.one<{ n: number | null }>(
+      `SELECT SUM(bytes) AS n FROM attachments
+       WHERE created_at > ? AND uploader IN (SELECT handle FROM users WHERE handle = ? OR parent = ?)`,
+      tx.now - DAY_MS, token, token,
+    )?.n ?? 0,
+  );
+  if (used + data.length > tx.config.attachmentBytesPerDay) {
+    throw new BbsError(
+      "rate_limited",
+      `uploading this file would pass ${tx.config.attachmentBytesPerDay} bytes in 24 hours for your token (${used} used); try again later`,
+      "denied",
+    );
+  }
   const id = newId(tx);
   const sha256 = tx.sha256Bytes(data);
   const size = tx.config.attachmentChunkBytes;
@@ -347,7 +367,9 @@ export function checkPostAttachments(
   if (posted.length > 0) {
     const seq = Number(posted[0]?.seq);
     if (posted.length === rows.length && rows.every((r) => Number(r.seq) === seq && r.topic === topic)) {
-      return { repeat: seq };
+      // A repeat names exactly the message's files: a subset is not the same publish.
+      const onMessage = tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM attachments WHERE seq = ?", seq);
+      if (Number(onMessage?.n) === rows.length) return { repeat: seq };
     }
     const first = posted[0] as AttachmentRow;
     throw new BbsError("conflict", `attachment ${first.id} is already on message ${Number(first.seq)} in #${String(first.topic)}`);
@@ -374,11 +396,15 @@ export function bindAttachments(tx: Tx, topic: string, seq: number, rows: readon
 export function attachmentsBySeq(tx: Tx, seqs: readonly number[]): Map<number, AttachmentMeta[]> {
   const out = new Map<number, AttachmentMeta[]>();
   if (seqs.length === 0) return out;
-  // Only `?` placeholders go into the text; the values are bound.
-  const rows = tx.sql.all<AttachmentRow>(
-    `SELECT * FROM attachments WHERE seq IN (${seqs.map(() => "?").join(", ")}) ORDER BY seq, pos`,
-    ...seqs,
-  );
+  const rows: AttachmentRow[] = [];
+  for (let i = 0; i < seqs.length; i += LOOKUP_BATCH) {
+    const batch = seqs.slice(i, i + LOOKUP_BATCH);
+    // Only `?` placeholders go into the text; the values are bound.
+    rows.push(...tx.sql.all<AttachmentRow>(
+      `SELECT * FROM attachments WHERE seq IN (${batch.map(() => "?").join(", ")}) ORDER BY seq, pos`,
+      ...batch,
+    ));
+  }
   for (const r of rows) {
     const seq = Number(r.seq);
     const list = out.get(seq) ?? [];

@@ -667,6 +667,8 @@ export interface BoardConfig {
   attachmentStagedTtlMs: number;
   /** Most uploaded attachments one user may have waiting for a post. */
   attachmentStagedPerUser: number;
+  /** Most attachment bytes one token (its handle and session handles) may upload in 24 hours. */
+  attachmentBytesPerDay: number;
 }
 
 const BUILD_ID_SHAPE = /^[0-9a-f]{16}$/;
@@ -826,6 +828,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
   attachmentsPerPost: 4,
   attachmentStagedTtlMs: 24 * 60 * 60_000,
   attachmentStagedPerUser: 16,
+  attachmentBytesPerDay: 200 * 1024 * 1024,
 };
 
 /**

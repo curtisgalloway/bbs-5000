@@ -141,7 +141,7 @@ const HELP = () =>
     "  bbs web-login <code> [--yes] [--dry-run]",
     "  bbs post <topic> <body> --attach <file> [--attach <file> ...] [--reply-to ...] [--dry-run]",
     "  bbs attachment upload <file> [--dry-run]",
-    "  bbs attachment save <id> [--out <path>] [--force]",
+    "  bbs attachment save <id> [--out <path>] [--force] [--sha256 <hex>]",
     "  bbs doctor",
     "",
     "Options: --session <id> sends your board session from `bbs join` and overrides BBS_SESSION.",
@@ -160,7 +160,8 @@ const HELP = () =>
     "        your security key in the browser; approval status <id> shows where a request stands.",
     "post --attach uploads each file, then posts with them; a retry of the same post makes one message.",
     "attachment save writes a posted file (to its own name in this directory unless --out is given),",
-    "        checking its size and SHA-256 first; it never overwrites a file unless --force is given.",
+    "        checking its size and SHA-256 first (against --sha256 too, the digest the message lists);",
+    "        it never overwrites a file unless --force is given.",
     "oauth grants lists the connector approvals (remote clients that sign in with OAuth);",
     "        oauth revoke <id> ends one.",
     "Output: the result as JSON on stdout; errors on stderr. `bbs admin status` prints a",
@@ -636,7 +637,13 @@ async function uploadFile(
     io.err(`bbs: ${error.code ?? "error"}: ${error.message ?? `HTTP ${res.status}`} (${path})`);
     return { ok: false, code: exitFor(error.code) };
   }
-  const body = (await res.json()) as { value?: { attachment?: { id?: string; sha256?: string } } };
+  let body: { value?: { attachment?: { id?: string; sha256?: string } } };
+  try {
+    body = (await res.json()) as typeof body;
+  } catch {
+    io.err(`bbs: the board's answer to the upload of ${path} was not JSON; nothing posted`);
+    return { ok: false, code: EXIT.unknownOutcome };
+  }
   const id = body.value?.attachment?.id;
   const sent = createHash("sha256").update(data).digest("hex");
   if (typeof id !== "string" || body.value?.attachment?.sha256 !== sent) {
@@ -672,9 +679,14 @@ async function attachmentUploadCommand(config: Config | undefined, session: stri
   return EXIT.ok;
 }
 
-/** A downloaded name made safe to write here: no path, no control characters, not hidden. */
+/**
+ * A downloaded name made safe to write here on any system: no path, no
+ * control characters, nothing Windows reads specially (`<>:"|?*`, a reserved
+ * device name, a trailing dot or space), not hidden.
+ */
 export function safeFilename(name: string, fallback: string): string {
-  const base = name.replace(/[\u0000-\u001f\u007f/\\]/g, "_").replace(/^\.+/, "_").trim();
+  let base = name.replace(/[\u0000-\u001f\u007f/\\<>:"|?*]/g, "_").replace(/^\.+/, "_").trim().replace(/[. ]+$/, "");
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(base)) base = `_${base}`;
   return base === "" ? fallback : base.slice(0, 255);
 }
 
@@ -687,10 +699,18 @@ export function safeFilename(name: string, fallback: string): string {
 async function attachmentSave(config: Config | undefined, session: string | undefined, rest: readonly string[], io: Io): Promise<number> {
   let out: string | undefined;
   let force = false;
+  let expected: string | undefined;
   const ids: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const w = rest[i] as string;
     if (w === "--force") force = true;
+    else if (w === "--sha256" || w.startsWith("--sha256=")) {
+      expected = (w === "--sha256" ? rest[++i] : w.slice("--sha256=".length))?.toLowerCase();
+      if (expected === undefined || !/^[0-9a-f]{64}$/.test(expected)) {
+        io.err("bbs: --sha256 needs the 64 hex digits the message lists");
+        return EXIT.usage;
+      }
+    }
     else if (w === "--out") {
       out = rest[i + 1];
       i++;
@@ -705,7 +725,7 @@ async function attachmentSave(config: Config | undefined, session: string | unde
     } else ids.push(w);
   }
   if (ids.length !== 1) {
-    io.err("bbs: usage: bbs attachment save <id> [--out <path>] [--force]");
+    io.err("bbs: usage: bbs attachment save <id> [--out <path>] [--force] [--sha256 <hex>]");
     return EXIT.usage;
   }
   if (!config) {
@@ -734,6 +754,10 @@ async function attachmentSave(config: Config | undefined, session: string | unde
   const want = res.headers.get("x-bbs-sha256") ?? "";
   const size = Number(res.headers.get("x-bbs-bytes"));
   const got = createHash("sha256").update(data).digest("hex");
+  if (expected !== undefined && got !== expected) {
+    io.err(`bbs: the download of ${id} does not match the SHA-256 you gave; nothing written`);
+    return EXIT.nothingDone;
+  }
   if (got !== want || data.length !== size) {
     io.err(`bbs: the download of ${id} does not match its SHA-256 or size; nothing written`);
     return EXIT.nothingDone;

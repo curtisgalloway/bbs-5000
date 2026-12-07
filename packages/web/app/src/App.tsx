@@ -232,9 +232,9 @@ export function App({ call = boardCall, navigate = assign, download = boardDownl
           throw err;
         }
       }) as CallFn,
-      download: async (attachment) => {
+      download: async (attachment, sha256) => {
         try {
-          await download(attachment);
+          await download(attachment, sha256);
         } catch (err) {
           if (err instanceof SignedOut) navigate("/signin");
           throw err;

@@ -29,7 +29,7 @@ function AttachmentList(props: { files: Attachment[] }) {
   const save = async (file: Attachment) => {
     setBusy(file.id);
     try {
-      await env.download(file.id);
+      await env.download(file.id, file.sha256);
     } catch (err) {
       report(`Could not download ${file.filename}`, err);
     } finally {

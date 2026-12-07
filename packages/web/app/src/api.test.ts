@@ -65,7 +65,7 @@ describe("download (issue #61)", () => {
     });
     URL.createObjectURL = vi.fn(() => "blob:test");
     URL.revokeObjectURL = vi.fn();
-    await download("att_0123456789abcdef01234567");
+    await download("att_0123456789abcdef01234567", digest);
     expect(fetchMock).toHaveBeenCalledWith("/api/attachment/download", {
       method: "POST",
       credentials: "same-origin",
@@ -76,18 +76,18 @@ describe("download (issue #61)", () => {
     click.mockRestore();
   });
 
-  it("refuses bytes that do not match the board's SHA-256", async () => {
+  it("refuses bytes that do not match the SHA-256 the message published", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes, { headers: { "x-bbs-sha256": "0".repeat(64) } })));
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
-    await expect(download("att_0123456789abcdef01234567")).rejects.toBeInstanceOf(BoardError);
+    await expect(download("att_0123456789abcdef01234567", "1".repeat(64))).rejects.toBeInstanceOf(BoardError);
     expect(click).not.toHaveBeenCalled();
     click.mockRestore();
   });
 
   it("throws SignedOut on 401 and the board's refusal otherwise", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, error: { message: "no session" } }, { status: 401 })));
-    await expect(download("att_x")).rejects.toBeInstanceOf(SignedOut);
+    await expect(download("att_x", "")).rejects.toBeInstanceOf(SignedOut);
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, error: { message: "no attachment", code: "not_found" } }, { status: 404 })));
-    await expect(download("att_x")).rejects.toMatchObject({ code: "not_found", status: 404 });
+    await expect(download("att_x", "")).rejects.toMatchObject({ code: "not_found", status: 404 });
   });
 });

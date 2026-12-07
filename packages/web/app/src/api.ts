@@ -56,16 +56,16 @@ export const call: CallFn = async <T = any>(tool: string, args: Record<string, u
 };
 
 /** Saves one posted file (issue #61); tests pass their own. */
-export type DownloadFn = (attachment: string) => Promise<void>;
+export type DownloadFn = (attachment: string, sha256: string) => Promise<void>;
 
 /**
  * Fetch a posted file's bytes (`POST /api/attachment/download`, the session
  * cookie, this origin) and hand them to the browser as a download. The bytes
- * are checked against the board's SHA-256 first, and they are never shown in
+ * are checked first against the SHA-256 the message published (`sha256`), and they are never shown in
  * the page: the type is forced to `application/octet-stream`, so the browser
  * saves them rather than opening them.
  */
-export const download: DownloadFn = async (attachment: string): Promise<void> => {
+export const download: DownloadFn = async (attachment: string, sha256: string): Promise<void> => {
   let res: Response;
   try {
     res = await fetch("/api/attachment/download", {
@@ -90,7 +90,7 @@ export const download: DownloadFn = async (attachment: string): Promise<void> =>
   const bytes = new Uint8Array(await res.arrayBuffer());
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-  if (hex !== res.headers.get("x-bbs-sha256")) throw new BoardError("the download does not match its SHA-256", "internal", 200);
+  if (hex !== sha256) throw new BoardError("the download does not match its SHA-256", "internal", 200);
   let name = attachment;
   try {
     name = decodeURIComponent(res.headers.get("x-bbs-filename") ?? attachment);

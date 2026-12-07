@@ -615,7 +615,7 @@ describe("attachments (issue #61)", () => {
     expect(container.querySelector(".msg-body")).toBeNull();
     expect(download).not.toHaveBeenCalled();
     fireEvent.click(within(list).getByRole("button", { name: `Download ${HOSTILE}` }));
-    expect(download).toHaveBeenCalledWith(file.id);
+    expect(download).toHaveBeenCalledWith(file.id, file.sha256);
   });
 
   it("shows a failed download as an error toast", async () => {

@@ -405,6 +405,7 @@ async function handleAttachmentDownload(request: Request, env: Env): Promise<Res
         "content-type": "application/octet-stream",
         "content-disposition": contentDisposition(attachment.filename),
         "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox",
         "cache-control": "no-store",
         "x-bbs-attachment": attachment.id,
         "x-bbs-sha256": attachment.sha256,

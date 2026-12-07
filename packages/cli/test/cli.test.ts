@@ -881,6 +881,12 @@ describe("attachments (issue #61)", () => {
       expect(readFileSync(target).equals(data)).toBe(true);
       expect(JSON.parse(String(out.mock.calls[0]?.[0]))).toMatchObject({ saved: target, bytes: data.length, verified: true });
       expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", target], env, { out, err })).toBe(30);
+      // --sha256 checks against the digest the message published, not only the response's header.
+      const wrong = join(dir, "wrong.zip");
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", wrong, "--sha256", "1".repeat(64)], env, { out, err })).toBe(20);
+      expect(existsSync(wrong)).toBe(false);
+      const right = join(dir, "right.zip");
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", right, "--sha256", digest], env, { out, err })).toBe(0);
       digest = "0".repeat(64);
       const other = join(dir, "bad.zip");
       expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", other], env, { out, err })).toBe(20);
@@ -895,6 +901,9 @@ describe("attachments (issue #61)", () => {
     expect(safeFilename(".hidden", "x")).toBe("_hidden");
     expect(safeFilename("a\nb", "x")).toBe("a_b");
     expect(safeFilename("", "fallback")).toBe("fallback");
+    expect(safeFilename("a:b<c>|d?.zip", "x")).toBe("a_b_c__d_.zip");
+    expect(safeFilename("CON.txt", "x")).toBe("_CON.txt");
+    expect(safeFilename("name. . ", "x")).toBe("name");
   });
 
   it("passes a refusal through with its exit band", async () => {

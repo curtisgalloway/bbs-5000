@@ -954,7 +954,7 @@ export const V26_STATEMENTS: readonly string[] = [
     pos            INTEGER
   )`,
   `CREATE INDEX attachments_seq ON attachments(seq)`,
-  `CREATE INDEX attachments_staged ON attachments(uploader, expires_at)`,
+  `CREATE INDEX attachments_uploader ON attachments(uploader, created_at)`,
   `CREATE TABLE attachment_chunks (
     attachment     TEXT NOT NULL,
     n              INTEGER NOT NULL,

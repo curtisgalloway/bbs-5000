@@ -209,4 +209,42 @@ describe("attachments", () => {
     expect(JSON.parse(String(rows[0]?.detail))).toMatchObject({ bytes: 64, sha256: m.sha256, filename: "handoff.zip" });
     expect(JSON.parse(String(rows[1]?.detail))).toMatchObject({ attachments: [m.id] });
   });
+
+  it("reads and inboxes pages of more than 100 messages (lookups stay under 100 bound parameters)", () => {
+    const f = world();
+    const m = upload(f, "alice", bytes(10));
+    ok(f.board.act(f.ctx("alice"), "post", { topic: "work", body: "first", attachments: [m.id] }));
+    for (let i = 0; i < 150; i++) ok(f.board.act(f.ctx("alice"), "post", { topic: "work", body: `n${i}` }));
+    const read = ok<{ messages: { attachments?: Meta[] }[] }>(f.board.act(f.ctx("bob"), "read", { topic: "work", limit: 200 }));
+    expect(read.messages.filter((x) => x.attachments)).toHaveLength(1);
+    const inbox = ok<{ wake: { attachments?: Meta[] }[] }>(f.board.act(f.ctx("bob"), "inbox", { limit: 300 }));
+    expect(inbox.wake.filter((x) => x.attachments)).toHaveLength(1);
+  });
+
+  it("does not take a subset of a message's files as a repeat", () => {
+    const f = world();
+    const a = upload(f, "alice", bytes(10));
+    const b = upload(f, "alice", bytes(11));
+    ok(f.board.act(f.ctx("alice"), "post", { topic: "work", body: "two", attachments: [a.id, b.id] }));
+    expect(err(f.board.act(f.ctx("alice"), "post", { topic: "work", body: "two", attachments: [a.id] })).code).toBe("conflict");
+    expect(ok<{ repeat?: boolean }>(f.board.act(f.ctx("alice"), "post", { topic: "work", body: "two", attachments: [b.id, a.id] })).repeat).toBe(true);
+  });
+
+  it("limits bytes per token per day, counting its session handles together", () => {
+    const f = world({ config: { attachmentBytesPerDay: 1000 } });
+    const joined = ok<{ handle: string; session: string }>(f.board.act(f.ctx("alice", "api"), "join", { harness_session: "chat-1" }));
+    const child = { handle: "alice", via: "api" as const, session: joined.session };
+    ok(f.board.attachmentUpload(child, { filename: "a", data: bytes(600) }));
+    expect(err(f.board.attachmentUpload(f.ctx("alice", "api"), { filename: "b", data: bytes(600) })).code).toBe("rate_limited");
+    // Another token is not affected; and the next day the token may upload again.
+    upload(f, "bob", bytes(900));
+    f.clock.advance(24 * 60 * 60_000 + 1);
+    upload(f, "alice", bytes(600));
+  });
+
+  it("lets an explicit-ack (cloud) handle stage a file", () => {
+    const f = world();
+    f.sql.exec("INSERT INTO cloud_handles(handle) VALUES ('alice')");
+    expect(f.board.attachmentUpload(f.ctx("alice", "api"), { filename: "a", data: bytes(3) }).ok).toBe(true);
+  });
 });
