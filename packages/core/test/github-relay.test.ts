@@ -44,11 +44,11 @@ const prOpened = {
   repository,
   pull_request: { number: 42, title: "Add widgets", html_url: "https://github.com/octo/widgets/pull/42", user: { login: "octo" }, draft: false },
 };
-const run = (conclusion: string, runNumber: number) => ({
+const run = (conclusion: string, runNumber: number, attempt?: number) => ({
   action: "completed",
   repository,
   workflow_run: {
-    name: "CI", workflow_id: 99, head_branch: "main", head_sha: "abcdef1234567", run_number: runNumber, event: "push", conclusion,
+    name: "CI", workflow_id: 99, head_branch: "main", head_sha: "abcdef1234567", run_number: runNumber, ...(attempt === undefined ? {} : { run_attempt: attempt }), event: "push", conclusion,
     html_url: "https://github.com/octo/widgets/actions/runs/1", head_repository: { full_name: "octo/widgets" },
   },
 });
@@ -180,6 +180,35 @@ describe("deliveries", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain("CI failing");
     expect(lines[1]).toContain("fixed");
+  });
+
+  it("posts the fix when a failed run is rerun and passes, and ignores older attempts and runs", () => {
+    const f = setup();
+    ok(connect(f));
+    const deliver = (id: string, payload: unknown) => ok(f.board.githubRelayDeliver({ delivery: id, event: "workflow_run", payload })).value;
+    const ci = () => f.sql.one("SELECT state, run, attempt FROM github_ci");
+    deliver("a1", run("failure", 42, 1));
+    expect(ci()).toEqual({ state: "failing", run: 42, attempt: 1 });
+    expect(deliver("a2", run("success", 42, 2))).toMatchObject({ posted: true });
+    expect(ci()).toEqual({ state: "passing", run: 42, attempt: 2 });
+    const before = f.auditRows().length;
+    expect(deliver("a3", run("failure", 42, 1))).toEqual({ posted: false, outcome: "nothing" });
+    expect(deliver("a4", run("success", 42, 2))).toEqual({ posted: false, outcome: "nothing" });
+    expect(deliver("a5", run("failure", 41, 3))).toEqual({ posted: false, outcome: "nothing" });
+    expect(f.auditRows().length).toBe(before);
+    expect(ci()).toEqual({ state: "passing", run: 42, attempt: 2 });
+    const lines = bodies(f).map((b) => b.body);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("CI failing");
+    expect(lines[1]).toContain("CI fixed");
+  });
+
+  it("treats a run with no attempt as attempt 1", () => {
+    const f = setup();
+    ok(connect(f));
+    ok(f.board.githubRelayDeliver({ delivery: "n1", event: "workflow_run", payload: run("failure", 42) }));
+    expect(f.sql.one("SELECT attempt FROM github_ci")).toEqual({ attempt: 1 });
+    expect(ok(f.board.githubRelayDeliver({ delivery: "n2", event: "workflow_run", payload: run("success", 42, 1) })).value).toEqual({ posted: false, outcome: "nothing" });
   });
 
   it("keeps CI state but posts nothing when the topic is archived, and writes nothing for other events", () => {
