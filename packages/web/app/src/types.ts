@@ -29,6 +29,17 @@ export interface Message {
   reply_to: number | null;
   is_system: boolean;
   body: string;
+  /** Files posted with the message (issue #61); absent when there are none. */
+  attachments?: Attachment[];
+}
+
+/** A posted file as a message lists it. */
+export interface Attachment {
+  id: string;
+  filename: string;
+  content_type: string;
+  bytes: number;
+  sha256: string;
 }
 
 export interface ReadResult {

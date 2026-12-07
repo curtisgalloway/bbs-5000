@@ -102,6 +102,7 @@ export {
   callTool,
   mcpTools,
   findTool,
+  toToolResult,
   TOOLS,
   type Surface,
   type ToolDef,

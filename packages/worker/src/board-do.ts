@@ -145,6 +145,7 @@ export interface Env extends AuditEnv, ReceiverEnv {
 const EXPORT_MIN_GAP_MS = 1_000;
 
 const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
+const sha256Bytes = (d: Uint8Array): string => createHash("sha256").update(d).digest("hex");
 
 export class BoardDO extends DurableObject<Env> {
   readonly #board: Board;
@@ -188,6 +189,7 @@ export class BoardDO extends DurableObject<Env> {
       sql: new DoSql(ctx.storage),
       now: Date.now,
       sha256,
+      sha256Bytes,
       config: problem ? {} : spans.config,
       server: { build: env.BBS_BUILD_ID, commit: env.BBS_GIT_COMMIT },
       approval: approvalFromEnv(env),
@@ -751,6 +753,21 @@ export class BoardDO extends DurableObject<Env> {
     const stored = this.#board.oauthStoreKeys(clientId, jwks, requestId);
     await this.#syncAlarm();
     return stored;
+  }
+
+  /** A raw attachment upload from the Worker's `/api/attachment/upload` (issue #61). */
+  async attachmentUpload(ctx: CallContext, file: { filename: string; contentType?: string | undefined; data: Uint8Array }): Promise<ActResult> {
+    const result = this.#board.attachmentUpload(ctx, file);
+    this.#closeRevokedSockets(ctx.requestId);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  /** A raw attachment download for the Worker's `/api/attachment/download` (issue #61). */
+  async attachmentDownload(ctx: CallContext, params: unknown): Promise<ReturnType<Board["attachmentDownload"]>> {
+    const result = this.#board.attachmentDownload(ctx, params);
+    await this.#syncAlarm();
+    return result;
   }
 
   async callTool(

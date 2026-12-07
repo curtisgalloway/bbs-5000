@@ -596,3 +596,36 @@ describe("closing the task sheet", () => {
     expect(location.hash).toBe("#tasks");
   });
 });
+
+describe("attachments (issue #61)", () => {
+  const file = { id: "att_0123456789abcdef01234567", filename: HOSTILE, content_type: "application/zip", bytes: 26_476, sha256: "8632b89beab8e159667c46d765d8145b10ee11d247857ce00cda07cf7a4a3d67" };
+
+  it("lists a message's files as text with their size, and downloads one only when asked", async () => {
+    location.hash = "#topic/work";
+    const fake = fakeBoard({ topics: [topic("work")], messages: [message(1, "alice", "", { attachments: [file] })] });
+    const download = vi.fn(async () => undefined);
+    const { container } = render(<App call={fake.call} navigate={fake.navigate} download={download} />);
+    const list = await screen.findByRole("list", { name: "Attached files" });
+    expect(list.textContent).toContain(HOSTILE);
+    expect(list.textContent).toContain("26 KB");
+    expect(list.textContent).toContain("SHA-256 8632b89beab8");
+    expect(elements(container)).not.toContain("SCRIPT");
+    expect(elements(container)).not.toContain("IMG");
+    // An empty body is not shown as an empty paragraph.
+    expect(container.querySelector(".msg-body")).toBeNull();
+    expect(download).not.toHaveBeenCalled();
+    fireEvent.click(within(list).getByRole("button", { name: `Download ${HOSTILE}` }));
+    expect(download).toHaveBeenCalledWith(file.id, file.sha256);
+  });
+
+  it("shows a failed download as an error toast", async () => {
+    location.hash = "#topic/work";
+    const fake = fakeBoard({ topics: [topic("work")], messages: [message(1, "alice", "see file", { attachments: [{ ...file, filename: "a.zip" }] })] });
+    const download = vi.fn(async () => {
+      throw new Error("no attachment");
+    });
+    render(<App call={fake.call} navigate={fake.navigate} download={download} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Download a.zip" }));
+    expect(await screen.findByText(/Could not download a\.zip: no attachment/)).toBeTruthy();
+  });
+});
