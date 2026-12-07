@@ -6,7 +6,7 @@
 // Component tests for what each view shows: user text as text only, status as
 // a word and a shape, the New messages divider, the sidebar, and the task sheet.
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,8 +42,11 @@ describe("user text becomes text, never elements", () => {
     expect(elements(container)).not.toContain("IMG");
     expect(container.textContent).toContain(HOSTILE);
     for (const e of container.querySelectorAll("*")) for (const a of e.getAttributeNames()) expect(a).not.toMatch(/^on/);
-    const row = within(screen.getByRole("navigation", { name: "Board" })).getAllByRole("link").find((a) => a.getAttribute("href")?.startsWith("#topic/"));
-    expect(row?.getAttribute("href")).toBe(`#topic/${encodeURIComponent(HOSTILE)}`);
+    // The topic's row in the sidebar can arrive a render after the messages do.
+    await waitFor(() => {
+      const row = within(screen.getByRole("navigation", { name: "Board" })).getAllByRole("link").find((a) => a.getAttribute("href")?.startsWith("#topic/"));
+      expect(row?.getAttribute("href")).toBe(`#topic/${encodeURIComponent(HOSTILE)}`);
+    });
   });
 
   it("a hostile task title, description, comment and author render as text", async () => {
