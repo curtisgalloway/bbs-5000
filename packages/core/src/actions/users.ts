@@ -834,6 +834,7 @@ export const bootstrapHuman: ActionDef = {
     const retiredDetail =
       retired.length > 0
         ? {
+            retired_at: tx.now,
             stale_tasks: retiring.staleTasks,
             ...(Object.keys(retiring.removedPasskeys).length > 0 ? { removed_passkeys: retiring.removedPasskeys } : {}),
           }
@@ -854,8 +855,9 @@ export const bootstrapHuman: ActionDef = {
     // registered a passkey. Both go with it, so nothing made under the old credential outlives it.
     const endedWebSessions = rotated ? revokeWebSessions(tx, handle) : 0;
     const removedPasskeys = rotated ? revokePasskeys(tx, handle) : [];
+    const unretired = tx.sql.one<{ retired_at: number | null }>("SELECT retired_at FROM users WHERE handle = ?", handle)?.retired_at != null;
     tx.sql.exec(
-      "UPDATE users SET is_admin = 1, token_hash = ? WHERE handle = ?",
+      "UPDATE users SET is_admin = 1, token_hash = ?, retired_at = NULL WHERE handle = ?",
       tokenHash,
       handle,
     );
@@ -869,6 +871,7 @@ export const bootstrapHuman: ActionDef = {
           credential_rotated: existing.token_hash !== tokenHash,
           ...(rotated ? { ended_web_sessions: endedWebSessions, own_removed_passkeys: removedPasskeys } : {}),
           admin_granted: Number(existing.is_admin) !== 1,
+          ...(unretired ? { unretired: true } : {}),
           retired,
           ...retiredDetail,
         },
@@ -899,7 +902,8 @@ function revokeHash(tx: Tx, tokenHash: string, handle: string): NotificationWork
  * `coordinator`, revoke its credential, and mark its unfinished tasks stale
  * with the coordinator notice (as for a kick). The account stays (its
  * messages and history are the person's) and can no longer sign in. Its
- * status stays `active`: the schema has no retired state (backlog B41); a
+ * status reads `retired` (issue #5): `retired_at` is set, as for a retired
+ * session handle, and cleared when the handle becomes the admin again; a
  * use of the revoked credential is audited with `revoked: "retired"`.
  */
 function retireOtherAdmins(
@@ -917,12 +921,13 @@ function retireOtherAdmins(
     if (o.token_hash !== null) notifications.push(revokeHash(tx, o.token_hash, o.handle));
     // The flags go first, so a retired coordinator is not told about its own tasks.
     tx.sql.exec(
-      "UPDATE users SET is_admin = 0, is_coordinator = 0, token_hash = NULL WHERE handle = ?",
+      "UPDATE users SET is_admin = 0, is_coordinator = 0, token_hash = NULL, retired_at = ? WHERE handle = ?",
+      tx.now,
       o.handle,
     );
     // A retired person's browser sessions end with their credential.
     revokeWebSessions(tx, o.handle);
-    // Their passkeys too (issue #54): the status stays active, so a passkey would still sign them in.
+    // Their passkeys too (issue #54): the stored status stays active, so a passkey would still sign them in.
     const passkeys = revokePasskeys(tx, o.handle);
     if (passkeys.length > 0) removedPasskeys[o.handle] = passkeys;
     const stale = staleHeldTasks(tx, o.handle, "assignee_retired");
