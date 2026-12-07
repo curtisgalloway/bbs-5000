@@ -107,8 +107,8 @@ function MessageItem(props: { m: Message; me: string; quoted: Message | undefine
  * (description, unread count) comes from the board read the app already makes,
  * so this view reads only the messages.
  */
-export function TopicView(props: { name: string; me: string; topic: Topic | null; onMarkedRead: (topic: string) => void }) {
-  const { name, me, topic, onMarkedRead } = props;
+export function TopicView(props: { name: string; me: string; topic: Topic | null; pending: number[]; onMarkedRead: (topic: string, through: number) => void }) {
+  const { name, me, topic, pending, onMarkedRead } = props;
   const env = useEnv();
   const toast = useToast();
   const report = useReport();
@@ -135,13 +135,20 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
   }, `topic-${name}`);
 
   // Move the read mark once the messages are on screen: the newest shown message advanced, the topic
-  // has unread messages, and the tab is showing (a hidden tab has not been read). Nothing is read, so
-  // nothing is marked, for a topic left before its read came back.
+  // has unread messages or the person is not in it (no unread count, but an @mention of them there
+  // waits until it is read, issue #24), and the tab is showing (a hidden tab has not been read).
+  // Nothing is read, so nothing is marked, for a topic left before its read came back.
   const messagesRead = poll.data?.messages;
   const hasUnread = Boolean(topic?.unread);
+  const notIn = topic === null || topic.unread === null;
+  // The read is a tail window and this view cannot load older messages, so a person not in the topic
+  // who has a mention older than the window must not have it cleared unseen: no mark is made and it
+  // stays pending (in the topic they are in, the unread count says what is new, so this is not asked).
+  const oldest = messagesRead?.[0]?.seq;
+  const hidden = notIn && poll.data?.more_before === true && typeof oldest === "number" && pending.some((s) => s < oldest);
   useEffect(() => {
     const newest = messagesRead?.at(-1)?.seq;
-    if (!hasUnread || !visible || typeof newest !== "number" || newest <= marked.current) return;
+    if (!(hasUnread || notIn) || hidden || !visible || typeof newest !== "number" || newest <= marked.current) return;
     const before = marked.current;
     marked.current = newest;
     void (async () => {
@@ -152,9 +159,9 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
         if (marked.current === newest) marked.current = before;
         return;
       }
-      onMarkedRead(name);
+      onMarkedRead(name, newest);
     })();
-  }, [env, name, messagesRead, hasUnread, visible, onMarkedRead]);
+  }, [env, name, messagesRead, hasUnread, notIn, hidden, visible, onMarkedRead]);
 
   // Entering a topic with unread messages starts at the divider, as chat apps do, else at the newest;
   // after that follow new messages only when the person was already near the bottom.

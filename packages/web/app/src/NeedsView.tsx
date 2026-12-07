@@ -4,7 +4,7 @@
 import type { ReadError } from "./api.ts";
 import { Pane } from "./Pane.tsx";
 import { TaskRow } from "./TaskLinks.tsx";
-import { needsCount, topicHref } from "./logic.ts";
+import { clockTime, needsCount, snippet, topicHref } from "./logic.ts";
 import type { Needs } from "./logic.ts";
 import type { Task } from "./types.ts";
 
@@ -18,13 +18,34 @@ function Group({ title, tasks }: { title: string; tasks: Task[] }) {
   );
 }
 
-/** What needs the person: tasks to review, their own, stale ones, and unread topics. */
+/** What needs the person: mentions of them, tasks to review, their own, stale ones, and unread topics. */
 export function NeedsView({ needs, error }: { needs: Needs | null; error: ReadError | null }) {
   return (
     <Pane title="Needs you" error={error} loaded={needs !== null}>
       {needs && needsCount(needs) === 0 ? <p className="empty all-clear">✓ Nothing needs you right now.</p> : null}
       {needs ? (
         <>
+          {needs.mentions.length > 0 ? (
+            <section aria-label="@ Mentions of you">
+              <h2 className="group">{`@ Mentions of you (${needs.mentions.length})`}</h2>
+              <ul className="rows card">
+                {needs.mentions.map((m) => (
+                  <li key={m.seq}>
+                    <a className="row" href={topicHref(m.topic)}>
+                      <span className="row-main">
+                        <span className="row-title">#{m.topic}</span>
+                        <span className="row-meta">
+                          <span aria-hidden="true">@</span> {m.author} · {clockTime(m.created_at)}
+                        </span>
+                        <span className="row-meta">{snippet(m.body, 90)}</span>
+                      </span>
+                      <span className="chev" aria-hidden="true">›</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           <Group title="◕ Waiting for review" tasks={needs.review} />
           <Group title="◑ Your tasks" tasks={needs.mine} />
           <Group title="⚠ Stale tasks" tasks={needs.stale} />

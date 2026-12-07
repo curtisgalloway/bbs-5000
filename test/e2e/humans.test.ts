@@ -291,11 +291,15 @@ describe("B17: a new BBS_HUMAN_HANDLE retires the old admin", () => {
     const old = await api(server.url, human, "bbs_topics", {}, asCli);
     expect(old.status).toBe(401);
     expect(old.body.error.message).toMatch(/revoked_token/);
-    const who = await api(server.url, newToken, "bbs_who", {}, asCli);
+    // The retired admin reads `retired` (issue #5), so the plain list leaves it out.
+    const plain = await api(server.url, newToken, "bbs_who", {}, asCli);
+    expect(plain.status).toBe(200);
+    expect((plain.body.value.users as { handle: string }[]).some((u) => u.handle === "owner")).toBe(false);
+    const who = await api(server.url, newToken, "bbs_who", { include_retired: true }, asCli);
     expect(who.status).toBe(200);
-    const users = who.body.value.users as { handle: string; admin: boolean; kind: string }[];
+    const users = who.body.value.users as { handle: string; admin: boolean; kind: string; status: string }[];
     expect(users.filter((u) => u.admin).map((u) => u.handle)).toEqual(["owner2"]);
-    expect(users.find((u) => u.handle === "owner")).toMatchObject({ kind: "human", admin: false });
+    expect(users.find((u) => u.handle === "owner")).toMatchObject({ kind: "human", admin: false, status: "retired" });
     const boot = await api(server.url, newToken, "bbs_audit", { action: "bootstrap_human", limit: 10 }, asCli);
     expect(boot.body.value.events.at(-1)).toMatchObject({ actor: "system", target_id: "owner2" });
     expect(boot.body.value.events.at(-1).detail).toMatchObject({ created: true, retired: ["owner"] });
