@@ -4,13 +4,15 @@
 import { createContext, useCallback, useContext } from "react";
 import type { MutableRefObject } from "react";
 import { describeError, SignedOut } from "./api.ts";
-import type { CallFn } from "./api.ts";
+import type { CallFn, DownloadFn } from "./api.ts";
 import { useToast } from "./toast.tsx";
 
 /** What every view needs from the app: the board, navigation away, and the shared "a post is in flight" flag. */
 export interface Env {
   /** Calls a board tool; a 401 has already sent the page to sign-in by the time it throws. */
   call: CallFn;
+  /** Saves a posted file through the browser (issue #61); a 401 has already sent the page to sign-in when it throws. */
+  download: DownloadFn;
   /** Leaves the app (`location.assign`); injected so tests can observe it. */
   navigate: (url: string) => void;
   /** True while a post or task action is in flight: the refresh skips its turn. */

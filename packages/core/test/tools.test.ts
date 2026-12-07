@@ -38,6 +38,8 @@ describe("tool definitions (P4)", () => {
         "bbs_topic_describe",
         // Offered on /mcp so a connector chat can ask who it is signed in as.
         "bbs_whoami",
+        // Issue #61: attachments (small files inline; the CLI moves any size).
+        "bbs_attachment_upload", "bbs_attachment_get",
       ].sort(),
     );
   });
