@@ -401,6 +401,17 @@ describe("refusals come first, as they always did", () => {
     expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
   });
 
+  it("a coordinator grant to a retired person is refused before any approval is asked", async () => {
+    const w = await world();
+    w.f.sql.exec("UPDATE users SET retired_at = ? WHERE handle = 'pat'", w.f.clock.t);
+    const r = w.b.act(cli(), "admin_coordinator_grant", { handle: "pat" });
+    expect(r).toMatchObject({ ok: false, error: { code: "conflict" } });
+    expect(why(r)).toMatch(/is retired and has no credential/);
+    expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+    expect(count(w.f, "SELECT COUNT(*) AS n FROM audit WHERE action = 'approval_request'")).toBe(0);
+    expect(userRow(w.f, "pat")).toMatchObject({ is_coordinator: 0 });
+  });
+
   it("a bad target keeps its own code and asks nothing", async () => {
     const w = await world();
     const handle = String(w.f.sql.one<{ handle: string }>("SELECT handle FROM users WHERE parent = 'alice'")?.handle);
