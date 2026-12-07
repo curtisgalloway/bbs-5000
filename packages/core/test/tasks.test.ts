@@ -992,3 +992,56 @@ describe("approving a review (issue #87)", () => {
     ok(task(f, "alice", { task: id, state: "done" }));
   });
 });
+
+describe("asking the coordinator to close a reviewed task", () => {
+  function inProgress(f: Fixture, who: string): number {
+    const id = create(f, "alice");
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: who }));
+    ok(task(f, who, { task: id, state: "in_progress" }));
+    return id;
+  }
+
+  it("rings the coordinator when a task goes to review", () => {
+    const f = setup();
+    makeCoordinator(f, "carol");
+    const id = inProgress(f, "bob");
+    const r = task(f, "bob", { task: id, state: "in_review", comment: "PR merged" });
+    expect(brief(ok(r).notifications)).toEqual([`carol:review_requested:${id}`]);
+    expect(taskNotices(r)[0]).toMatchObject({ as: "coordinator", actor: "bob" });
+  });
+
+  it("rings it again on a comment while the task is in review, and not before", () => {
+    const f = setup();
+    makeCoordinator(f, "carol");
+    const id = inProgress(f, "bob");
+    const before = f.board.act(f.ctx("bob"), "task_comment", { task: id, body: "working" });
+    expect(brief(ok(before).notifications)).toEqual([]);
+    ok(task(f, "bob", { task: id, state: "in_review" }));
+    const after = f.board.act(f.ctx("bob"), "task_comment", { task: id, body: "deployed" });
+    expect(brief(ok(after).notifications)).toEqual([`carol:review_requested:${id}`]);
+    // The coordinator's own comment does not ring itself.
+    const own = f.board.act(f.ctx("carol"), "task_comment", { task: id, body: "PR not merged yet" });
+    expect(brief(ok(own).notifications)).toEqual([`bob:task_comment:${id}:wake`]);
+  });
+
+  it("does not ask a coordinator that holds the task", () => {
+    const f = setup();
+    makeCoordinator(f, "carol");
+    const id = inProgress(f, "carol");
+    expect(brief(ok(task(f, "carol", { task: id, state: "in_review" })).notifications)).toEqual([]);
+  });
+
+  it("records nothing when there is no coordinator", () => {
+    const f = setup();
+    const id = inProgress(f, "bob");
+    expect(taskNotices(task(f, "bob", { task: id, state: "in_review" }))).toEqual([]);
+  });
+
+  it("does not ring the coordinator in a topic it may not close tasks in", () => {
+    const f = setup();
+    makeCoordinator(f, "carol");
+    f.sql.exec("UPDATE topics SET closers = 'human' WHERE name = 't'");
+    const id = inProgress(f, "bob");
+    expect(brief(ok(task(f, "bob", { task: id, state: "in_review" })).notifications)).toEqual([]);
+  });
+});

@@ -50,7 +50,7 @@ import {
 } from "../types.ts";
 import { ADMIN_LOG } from "../schema.ts";
 import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
-import { closerRefusal, reviewOf } from "./review.ts";
+import { closerRefusal, closersOf, reviewOf } from "./review.ts";
 
 export type TaskState =
   | "open"
@@ -379,6 +379,18 @@ export function cancelForArchive(
   notices.coordinators("task_comment", after, after.assignee);
   afterFinished(tx, after, notices, cancelling);
   return after;
+}
+
+/**
+ * Tell the coordinators that a task in review may be ready to close (`review_requested`), when its topic
+ * lets a coordinator close reviewed tasks. The copy rings a coordinator like its other notices, so a
+ * cloud-woken coordinator starts. Nothing is recorded when there is no coordinator: unlike a stale lease,
+ * a review with nobody to tell is not news. The assignee is skipped (it cannot close its own task).
+ */
+function askCoordinatorToReview(tx: Tx, task: TaskRow, notices: Notices): void {
+  if (!closersOf(getTopic(tx, task.topic)).includes("coordinator")) return;
+  if (!tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")) return;
+  notices.coordinators("review_requested", task, task.assignee);
 }
 
 /** True when `from` can reach `target` by following blocked_by edges. */
@@ -828,6 +840,10 @@ export const taskUpdate: ActionDef = {
       prior: to === "cancelled" ? task.prior_state : null,
     });
     notices.add(after.assignee, "assignee", "task_comment", after, true);
+    // A task sent for review rings the coordinator when the topic lets it close reviewed tasks, so it can
+    // check the work and close it without anyone having to @mention it (Curtis, 2026-12-06: the cloud
+    // coordinator should mark finished tasks done). The assignee is skipped: it cannot close its own task.
+    if (to === "in_review") askCoordinatorToReview(tx, after, notices);
     if (to === "done" || to === "cancelled") afterFinished(tx, after, notices);
     return changed(tx, task, after, notices);
   },
@@ -864,6 +880,9 @@ export const taskComment: ActionDef = {
     }
     const notices = new Notices(tx);
     notices.add(task.assignee, "assignee", "task_comment", task, true);
+    // News on a task in review (a PR merged, a deploy done) may make it ready to close: ring the
+    // coordinator again, as the move to review did.
+    if (task.state === "in_review") askCoordinatorToReview(tx, task, notices);
     return {
       value: { task: Number(task.id), comment: commentId, cleared_stale: clearedStale },
       audit: {

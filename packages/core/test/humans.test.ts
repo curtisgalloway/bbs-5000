@@ -158,7 +158,9 @@ describe("bootstrap rotation (B17)", () => {
     const notices = f.sql.all<{ handle: string; kind: string; reason: string; wake: number }>(
       "SELECT handle, kind, reason, wake FROM notices",
     );
+    // Task c going to review earlier asked the coordinator to close it.
     expect(notices.map((n) => [n.handle, n.kind, n.reason, Number(n.wake)])).toEqual([
+      ["lead", "task", "review_requested", 1],
       ["lead", "task", "assignee_retired", 1],
     ]);
     expect(f.sql.all("SELECT handle FROM doorbells WHERE handle = 'lead'")).toEqual([{ handle: "lead" }]);

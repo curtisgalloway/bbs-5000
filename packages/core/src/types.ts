@@ -175,6 +175,8 @@ export type TaskNoticeReason =
   | "lease_stale"
   /** The recipient's task now blocks another task. */
   | "blocks_your_task"
+  /** The task went to review in a topic the coordinator may close tasks in (to the coordinator). */
+  | "review_requested"
   /** The task's assignee was kicked; the task is now stale (to the coordinator). */
   | "assignee_kicked"
   /** The task's assignee, a human admin, was retired (B17); the task is now stale. */

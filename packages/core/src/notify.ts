@@ -499,6 +499,7 @@ const TASK_PHRASES: Readonly<Record<TaskNoticeReason, [string, string]>> = {
   blocker_cancelled: ["blocker cancelled", "blockers cancelled"],
   lease_stale: ["task lease expired", "task leases expired"],
   blocks_your_task: ["of your tasks now blocks another", "of your tasks now block others"],
+  review_requested: ["task ready for review", "tasks ready for review"],
   assignee_kicked: ["assignee removed", "assignees removed"],
   assignee_retired: ["assignee retired", "assignees retired"],
 };
