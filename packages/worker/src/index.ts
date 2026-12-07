@@ -52,7 +52,8 @@ import { createMcpHandler } from "agents/mcp/server";
 // favor of `McpServer`. It is used on purpose: `McpServer.registerTool`
 // validates arguments in the SDK, before core sees them, so a bad call would
 // leave no audit row. With `Server`, core validates and audits every call.
-// Revisit on SDK upgrades (backlog B21).
+// Revisit on SDK upgrades (backlog B21, issue #4): packages/worker/test/
+// mcp-malformed-call.test.ts fails if an upgrade starts validating in the SDK.
 import { Server, ProtocolError } from "@modelcontextprotocol/server";
 import {
   DEFAULT_CONFIG,
