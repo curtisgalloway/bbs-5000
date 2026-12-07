@@ -96,6 +96,8 @@ import { adminStatus } from "./actions/admin-status.ts";
 import { approvalStartOptions, approvalStatus, checkApproval, pollApprovalId } from "./actions/approval.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
 import { inbox, post, read } from "./actions/messages.ts";
+import { attachmentDownload, attachmentGet, attachmentUpload, attachmentUploadRaw } from "./actions/attachments.ts";
+import { sha256Bytes } from "./sha256-bytes.ts";
 import {
   cachedClient,
   checkCode,
@@ -224,6 +226,8 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   topics,
   post,
   read,
+  attachment_upload: attachmentUpload,
+  attachment_get: attachmentGet,
   subscribe,
   who,
   role_set: roleSet,
@@ -456,6 +460,7 @@ export class Board implements AuditExporter, ColdExporter {
   readonly #now: () => number;
   readonly #sha256: Sha256;
   readonly #randomBytes: (n: number) => Uint8Array;
+  readonly #sha256Bytes: (data: Uint8Array) => string;
   readonly config: BoardConfig;
   /**
    * Failed sign-in windows by source (B5), oldest first (a window is
@@ -502,6 +507,7 @@ export class Board implements AuditExporter, ColdExporter {
     this.#now = options.now;
     this.#sha256 = options.sha256;
     this.#randomBytes = options.randomBytes ?? defaultRandomBytes;
+    this.#sha256Bytes = options.sha256Bytes ?? sha256Bytes;
     this.#runtime = options.runtime;
     this.#server = serverInfo(options.server);
     this.#approval = { required: options.approval?.required === true, allowSynced: options.approval?.allowSynced === true };
@@ -1133,6 +1139,31 @@ export class Board implements AuditExporter, ColdExporter {
    * web session's person (the Worker took it from the cookie); only the human
    * admin is accepted. See `oauthRequest`.
    */
+  /**
+   * A raw upload (issue #61), from the Worker's `/api/attachment/upload`: the
+   * file's bytes as they arrived, staged for the caller's next post. Same
+   * checks and audit as `act`; the bytes never reach the audit row.
+   */
+  attachmentUpload(ctx: CallContext, file: { filename: string; contentType?: string | undefined; data: Uint8Array }): ActResult {
+    const params = { filename: file.filename, data: file.data, ...(file.contentType !== undefined ? { content_type: file.contentType } : {}) };
+    return this.#run(ctx, "attachment_upload", attachmentUploadRaw, params, () => this.#loadActor(ctx), { userCall: true });
+  }
+
+  /**
+   * A raw download (issue #61), for the Worker's `/api/attachment/download`:
+   * the file's details and bytes, after the same read check as
+   * `bbs_attachment_get`.
+   */
+  attachmentDownload(
+    ctx: CallContext,
+    params: unknown,
+  ): ActResult<{ attachment: { id: string; filename: string; content_type: string; bytes: number; sha256: string }; data: Uint8Array }> {
+    return this.#run(ctx, "attachment_download", attachmentDownload, params, () => this.#loadActor(ctx), { userCall: true }) as ActResult<{
+      attachment: { id: string; filename: string; content_type: string; bytes: number; sha256: string };
+      data: Uint8Array;
+    }>;
+  }
+
   oauthRequest(ctx: CallContext, params: unknown): ActResult {
     return this.#run(ctx, "oauth_request", oauthRequest, params, () => this.#loadActor(ctx), { userCall: true });
   }
@@ -2342,6 +2373,7 @@ export class Board implements AuditExporter, ColdExporter {
           ctx,
           config: this.config,
           sha256: this.#sha256,
+          sha256Bytes: this.#sha256Bytes,
           randomBytes: this.#randomBytes,
           ...(this.#runtime ? { runtime: this.#runtime } : {}),
           ...(this.#server ? { server: this.#server } : {}),

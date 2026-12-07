@@ -29,8 +29,15 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 26 (attachments) on a fresh database. */
+function downToV25(sql: NodeSqliteSql): void {
+  for (const table of ["attachments", "attachment_chunks"]) sql.exec(`DROP TABLE ${table}`);
+  sql.exec("UPDATE meta SET value = '25' WHERE key = 'schema_version'");
+}
+
 /** Undo version 25 (the GitHub relay) on a fresh database. */
 function downToV24(sql: NodeSqliteSql): void {
+  downToV25(sql);
   for (const table of ["github_relay", "github_setup", "github_deliveries", "github_ci"]) sql.exec(`DROP TABLE ${table}`);
   sql.exec("UPDATE meta SET value = '24' WHERE key = 'schema_version'");
 }
@@ -337,7 +344,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(25);
+    expect(SCHEMA_VERSION).toBe(26);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -596,7 +603,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(25);
+    expect(SCHEMA_VERSION).toBe(26);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -639,7 +646,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(25);
+    expect(SCHEMA_VERSION).toBe(26);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1089,11 +1096,26 @@ describe("schema version 25 (the GitHub relay)", () => {
     downToV24(sql);
     sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "25" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'github_%' ORDER BY name");
     expect(ddl(sql)).toEqual(ddl(fresh));
     expect(ddl(sql).filter((r) => !String((r as { name: string }).name).startsWith("sqlite_"))).toHaveLength(4);
     expect(sql.one("SELECT COUNT(*) AS n FROM github_relay")).toEqual({ n: 0 });
     expect(sql.one("SELECT name FROM topics WHERE name = 't'")).toEqual({ name: "t" });
+  });
+});
+
+describe("schema version 26 (attachments)", () => {
+  it("upgrades a version 25 database: the attachment tables are added, empty, and match a fresh board's", () => {
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV25(sql);
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "26" });
+    const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name LIKE 'attachment%' ORDER BY name");
+    expect(ddl(sql)).toEqual(ddl(fresh));
+    expect(sql.one("SELECT COUNT(*) AS n FROM attachments")).toEqual({ n: 0 });
   });
 });

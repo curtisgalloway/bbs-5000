@@ -94,6 +94,15 @@ function scenario(f: Fixture) {
     { as: "alice", action: "join", params: { role: "r" }, target: ["session", null], audited: true },
     { as: "alice", action: "topic_create", params: { name: "t" }, target: ["topic", "t"], audited: true },
     { as: "bob", action: "post", params: { topic: "t", body: "hi" }, target: ["message", null], audited: true },
+    // Issue #61: a small file as Base64, then its details (a read).
+    { as: "bob", action: "attachment_upload", params: { filename: "a.txt", content_base64: "aGk=" }, target: ["attachment", null], audited: true },
+    {
+      as: "bob",
+      action: "attachment_get",
+      params: () => ({ attachment: f.sql.one<{ id: string }>("SELECT id FROM attachments ORDER BY created_at DESC LIMIT 1")?.id }),
+      target: ["attachment", null],
+      audited: false,
+    },
     { as: "alice", action: "subscribe", params: { topic: "Lobby", level: "wake" }, target: ["subscription", "alice:Lobby"], audited: true },
     { as: "alice", action: "role_set", params: { role: "lead" }, target: ["user", "alice"], audited: true },
     { as: "alice", action: "inbox", params: {}, target: ["user", "alice"], audited: true },

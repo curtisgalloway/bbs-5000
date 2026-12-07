@@ -657,6 +657,20 @@ export interface BoardConfig {
   eventsClaimBatch: number;
   eventsClaimLeaseMs: number;
   eventsRetryBaseMs: number;
+  /** Largest attachment, in bytes (issue #61). The Worker's raw upload route caps its body at the same size. */
+  attachmentMaxBytes: number;
+  /** Largest attachment sent or returned as Base64 inside a tool call (`bbs_attachment_upload`, `bbs_attachment_get` with `content`). */
+  attachmentInlineMaxBytes: number;
+  /** Size of each stored piece of an attachment's bytes (a Durable Object row holds at most 2 MB). */
+  attachmentChunkBytes: number;
+  /** Most attachments on one post. */
+  attachmentsPerPost: number;
+  /** How long an uploaded attachment waits for its post before it is deleted. */
+  attachmentStagedTtlMs: number;
+  /** Most uploaded attachments one user may have waiting for a post. */
+  attachmentStagedPerUser: number;
+  /** Most attachment bytes one token (its handle and session handles) may upload in 24 hours. */
+  attachmentBytesPerDay: number;
 }
 
 const BUILD_ID_SHAPE = /^[0-9a-f]{16}$/;
@@ -811,6 +825,13 @@ export const DEFAULT_CONFIG: BoardConfig = {
   eventsClaimBatch: 10,
   eventsClaimLeaseMs: 30_000,
   eventsRetryBaseMs: 1_000,
+  attachmentMaxBytes: 10 * 1024 * 1024,
+  attachmentInlineMaxBytes: 160 * 1024,
+  attachmentChunkBytes: 512 * 1024,
+  attachmentsPerPost: 4,
+  attachmentStagedTtlMs: 24 * 60 * 60_000,
+  attachmentStagedPerUser: 16,
+  attachmentBytesPerDay: 200 * 1024 * 1024,
 };
 
 /**
@@ -826,6 +847,8 @@ export function validateConfig(c: BoardConfig): string | undefined {
     if (!Number.isSafeInteger(value) || value <= 0) return `${key} must be a positive integer`;
   }
   if (c.cloudMaxAttempts > 3) return "cloudMaxAttempts must not exceed 3";
+  if (c.attachmentChunkBytes > 1024 * 1024) return "attachmentChunkBytes must be at most 1 MiB";
+  if (c.attachmentInlineMaxBytes > c.attachmentMaxBytes) return "attachmentInlineMaxBytes must not exceed attachmentMaxBytes";
   if (c.cloudRetryJitterPercent > 20) return "cloudRetryJitterPercent must not exceed 20";
   if (c.cloudLeaseMs > c.cloudHardCapMs) return "cloudLeaseMs must not exceed cloudHardCapMs";
   if (!c.doorbellRetryMs.every((v) => Number.isSafeInteger(v) && v > 0)) {
@@ -882,6 +905,8 @@ export interface BoardOptions {
   sha256: Sha256;
   /** Random bytes for tokens and session ids. Defaults to Web Crypto. */
   randomBytes?: (n: number) => Uint8Array;
+  /** Synchronous SHA-256 of bytes, lowercase hex, for attachments. Defaults to `sha256-bytes.ts`. */
+  sha256Bytes?: (data: Uint8Array) => string;
   config?: Partial<BoardConfig>;
   /**
    * What the shell running the board knows and `core` does not (G5): the
@@ -936,6 +961,8 @@ export interface Tx {
   ctx: CallContext;
   config: BoardConfig;
   sha256: Sha256;
+  /** Synchronous SHA-256 of bytes, lowercase hex (attachments, issue #61). */
+  sha256Bytes: (data: Uint8Array) => string;
   randomBytes: (n: number) => Uint8Array;
   /** The shell's runtime facts, when it gave any (G5). */
   runtime?: RuntimeFacts;

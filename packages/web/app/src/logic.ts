@@ -307,3 +307,10 @@ export function hashOf(r: Route): string {
 
 /** Which screen the phone shows: the sidebar at the root, the main pane for anything else. */
 export const screenOf = (r: Route): "sidebar" | "main" => (r.kind === "root" ? "sidebar" : "main");
+
+/** A file size for people: bytes, KB or MB (1024-based, one decimal above 10 KB rounded). */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
