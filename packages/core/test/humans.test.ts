@@ -647,13 +647,15 @@ describe("topic_mark_read (review M1)", () => {
     expect(unread()).toBe(0);
   });
 
-  it("changes nothing for a topic the caller is not in, and is offered on /api only", () => {
+  it("makes an off row for a topic the caller is not in (issue #24), and is offered on /api only", () => {
     const f = makeBoard();
     f.addUser("alice");
     ok(f.board.act(f.ctx("alice"), "topic_create", { name: "t" }));
     ok(f.board.act(f.ctx("alice"), "post", { topic: "t", body: "x" }));
     expect(ok(f.board.act(f.ctx(ADMIN, "web"), "topic_mark_read", { topic: "t", through_seq: 99 })).value)
-      .toMatchObject({ last_read_seq: null, changed: false });
+      .toMatchObject({ last_read_seq: 2, changed: true });
+    expect(f.sql.one("SELECT level, last_read_seq FROM subscriptions WHERE handle = ? AND topic = 't'", ADMIN))
+      .toEqual({ level: "off", last_read_seq: 2 });
     expect(TOOLS.find((t) => t.action === "topic_mark_read")?.surfaces).toEqual(["api"]);
   });
 });

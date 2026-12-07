@@ -90,7 +90,7 @@ suite("CI on the default branch", () => {
     const last = () => rec;
     const step = (conclusion: string) => {
       const d = describe("workflow_run", run(conclusion, {}, ++n), last);
-      if (d.ci) rec = { state: d.ci.state, run: d.ci.run };
+      if (d.ci) rec = { state: d.ci.state, run: d.ci.run, attempt: d.ci.attempt };
       return d.message;
     };
     const state = () => rec?.state;
@@ -105,11 +105,26 @@ suite("CI on the default branch", () => {
     expect(step("success")).toBeUndefined();
   });
   it("ignores a run older than the last one recorded, and runs without a number", () => {
-    const passing: CiRecord = { state: "passing", run: 10 };
+    const passing: CiRecord = { state: "passing", run: 10, attempt: 1 };
     expect(describe("workflow_run", run("failure", {}, 9), () => passing)).toEqual({});
     expect(describe("workflow_run", run("failure", {}, 10), () => passing)).toEqual({});
     expect(describe("workflow_run", run("failure", {}, 11), () => passing).message).toContain("CI failing");
     expect(describe("workflow_run", run("failure", { run_number: undefined }), none)).toEqual({});
+  });
+  it("orders a rerun by its attempt, and reads a missing attempt as attempt 1", () => {
+    const failing: CiRecord = { state: "failing", run: 42, attempt: 1 };
+    const fixed = describe("workflow_run", run("success", { run_attempt: 2 }, 42), () => failing);
+    expect(fixed.message).toContain("CI fixed");
+    expect(fixed.ci).toMatchObject({ run: 42, attempt: 2 });
+    expect(describe("workflow_run", run("success", { run_attempt: 1 }, 42), () => failing)).toEqual({});
+    expect(describe("workflow_run", run("success", {}, 42), () => failing)).toEqual({});
+    const later: CiRecord = { state: "passing", run: 42, attempt: 2 };
+    expect(describe("workflow_run", run("success", { run_attempt: 2 }, 42), () => later)).toEqual({});
+    expect(describe("workflow_run", run("failure", { run_attempt: 1 }, 42), () => later)).toEqual({});
+    expect(describe("workflow_run", run("failure", { run_attempt: 3 }, 42), () => later).message).toContain("CI failing");
+    expect(describe("workflow_run", run("failure", { run_attempt: 3 }, 41), () => later)).toEqual({});
+    expect(describe("workflow_run", run("failure", { run_attempt: "x" }, 43), () => later).ci?.attempt).toBe(1);
+    expect(describe("workflow_run", run("failure", { run_attempt: 0 }, 43), () => later).ci?.attempt).toBe(1);
   });
   it("keys the state by repository and workflow", () => {
     expect(describe("workflow_run", run("failure"), none).ci?.key).toBe("7/99");

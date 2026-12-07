@@ -156,6 +156,8 @@ export const CLOSER_LABEL: Record<string, string> = {
 export const stateChangeText = (change: string): string => change.replace(">", " → ").replaceAll("_", " ");
 
 export interface Needs {
+  /** Pending @mentions of the person in any active topic, joined or not (issue #24), oldest first. */
+  mentions: Message[];
   review: Task[];
   mine: Task[];
   stale: Task[];
@@ -165,17 +167,18 @@ export interface Needs {
 /**
  * What the person may need to act on, from data the page already reads: tasks
  * waiting for review, their own unfinished tasks, stale tasks, and topics with
- * unread messages. Each task is in one group only.
+ * unread messages, and the @mentions of them that wait (`bbs_mentions`). Each
+ * task is in one group only.
  */
-export function computeNeeds(tasks: Task[], topics: Topic[], me: string): Needs {
+export function computeNeeds(tasks: Task[], topics: Topic[], me: string, mentions: Message[] = []): Needs {
   const unfinished = (t: Task) => t.state !== "done" && t.state !== "cancelled";
   const review = tasks.filter((t) => t.state === "in_review");
   const mine = tasks.filter((t) => t.assignee === me && unfinished(t) && t.state !== "in_review");
   const stale = tasks.filter((t) => t.stale && unfinished(t) && !mine.includes(t) && !review.includes(t));
-  return { review, mine, stale, unread: topics.filter((t) => t.unread) };
+  return { mentions, review, mine, stale, unread: topics.filter((t) => t.unread) };
 }
 
-export const needsCount = (n: Needs): number => n.review.length + n.mine.length + n.stale.length + n.unread.length;
+export const needsCount = (n: Needs): number => n.mentions.length + n.review.length + n.mine.length + n.stale.length + n.unread.length;
 
 /** People and agents with a live session (idle or busy): `bbs_who` lists every account, so the Online count is these only. */
 export const onlineCount = (users: User[]): number => users.filter((u) => u.session === "idle" || u.session === "busy").length;

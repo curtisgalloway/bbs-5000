@@ -24,6 +24,7 @@
   "exclude": [
     "packages/worker/test/host-routing.test.ts",
     "packages/worker/test/web-session.test.ts",
-    "packages/worker/test/oauth-routes.test.ts"
+    "packages/worker/test/oauth-routes.test.ts",
+    "packages/worker/test/mcp-malformed-call.test.ts"
   ]
 }

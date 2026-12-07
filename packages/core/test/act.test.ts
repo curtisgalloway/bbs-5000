@@ -129,6 +129,8 @@ function scenario(f: Fixture) {
     // G5: the human admin's board-health read.
     { as: ADMIN, action: "admin_status", params: {}, target: ["board", null], audited: false },
     { as: "alice", action: "topic_mark_read", params: { topic: "t", through_seq: 1_000 }, target: ["subscription", "alice:t"], audited: true },
+    // Issue #24: a person's pending @mentions (a read).
+    { as: ADMIN, action: "mentions", params: {}, target: ["user", ADMIN], audited: false },
     // M6b: archiving, by the human admin (tasks 1 and 2 are still unfinished, so force).
     { as: ADMIN, action: "topic_keep", params: { topic: "t", on: true }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_describe", params: { topic: "t", description: "Repos: a" }, target: ["topic", "t"], audited: true },
