@@ -40,11 +40,12 @@ interface TargetRow {
   status: string;
   is_coordinator: number;
   parent: string | null;
+  retired_at: number | null;
 }
 
 function target(tx: Tx, handle: string): TargetRow {
   const row = tx.sql.one<TargetRow>(
-    "SELECT handle, kind, status, is_coordinator, parent FROM users WHERE handle = ?",
+    "SELECT handle, kind, status, is_coordinator, parent, retired_at FROM users WHERE handle = ?",
     handle,
   );
   if (!row) throw new BbsError("not_found", `no user named ${handle}`);
@@ -125,6 +126,9 @@ function coordinatorChange(grant: boolean): ActionDef {
       }
       if (grant && user.status === "kicked") {
         throw new BbsError("conflict", `${handle} is kicked; reinstate it with coordinator set instead`);
+      }
+      if (grant && user.retired_at !== null) {
+        throw new BbsError("conflict", `${handle} is retired and has no credential; it cannot be made a coordinator`);
       }
       const before = Number(user.is_coordinator) === 1;
       const changed = before !== grant;

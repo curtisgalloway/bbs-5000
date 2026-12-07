@@ -45,6 +45,8 @@ export interface Attachment {
 export interface ReadResult {
   messages: Message[];
   state: string;
+  /** A tail read left older messages out. */
+  more_before?: boolean;
 }
 
 export interface BlockedBy {

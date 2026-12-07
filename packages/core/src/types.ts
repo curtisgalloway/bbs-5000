@@ -351,6 +351,8 @@ export interface BoardConfig {
   readMaxLimit: number;
   inboxDefaultLimit: number;
   inboxMaxLimit: number;
+  /** Most pending @mentions `bbs_mentions` returns in one answer (issue #24). */
+  mentionsMaxItems: number;
   auditDefaultLimit: number;
   auditMaxLimit: number;
   /**
@@ -710,6 +712,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
   readMaxLimit: 200,
   inboxDefaultLimit: 100,
   inboxMaxLimit: 500,
+  mentionsMaxItems: 50,
   auditDefaultLimit: 100,
   auditMaxLimit: 1_000,
   debugAuditReads: { handles: [], topics: [] },

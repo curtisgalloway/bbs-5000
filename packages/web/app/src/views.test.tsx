@@ -6,7 +6,7 @@
 // Component tests for what each view shows: user text as text only, status as
 // a word and a shape, the New messages divider, the sidebar, and the task sheet.
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,8 +42,11 @@ describe("user text becomes text, never elements", () => {
     expect(elements(container)).not.toContain("IMG");
     expect(container.textContent).toContain(HOSTILE);
     for (const e of container.querySelectorAll("*")) for (const a of e.getAttributeNames()) expect(a).not.toMatch(/^on/);
-    const row = within(screen.getByRole("navigation", { name: "Board" })).getAllByRole("link").find((a) => a.getAttribute("href")?.startsWith("#topic/"));
-    expect(row?.getAttribute("href")).toBe(`#topic/${encodeURIComponent(HOSTILE)}`);
+    // The topic's row in the sidebar can arrive a render after the messages do.
+    await waitFor(() => {
+      const row = within(screen.getByRole("navigation", { name: "Board" })).getAllByRole("link").find((a) => a.getAttribute("href")?.startsWith("#topic/"));
+      expect(row?.getAttribute("href")).toBe(`#topic/${encodeURIComponent(HOSTILE)}`);
+    });
   });
 
   it("a hostile task title, description, comment and author render as text", async () => {
@@ -205,6 +208,52 @@ describe("the topic", () => {
   it("says so for an empty topic", async () => {
     await open("#topic/work");
     await screen.findByText("No messages yet.");
+  });
+});
+
+describe("mentions of you (issue #24)", () => {
+  const mention = (seq: number, topicName: string, body: string, author = "bob") =>
+    message(seq, author, body, { topic: topicName, created_at: "2026-12-01T15:00:00.000Z" });
+
+  it("is the first group, a row per mention with topic, author, time and a snippet, linking to the topic", async () => {
+    await open("#home", {
+      topics: [topic("work", 2)],
+      tasks: [task(1, "in_review")],
+      mentions: [mention(4, "never-joined", "@owner could you look at this?"), mention(6, "work", "@owner again")],
+    });
+    const group = await screen.findByRole("region", { name: "@ Mentions of you" });
+    expect(within(group).getByRole("heading", { name: "@ Mentions of you (2)" })).toBeTruthy();
+    const rows = within(group).getAllByRole("link");
+    expect(rows.map((a) => a.getAttribute("href"))).toEqual(["#topic/never-joined", "#topic/work"]);
+    expect(rows[0]?.textContent).toContain("#never-joined");
+    expect(rows[0]?.textContent).toContain("bob");
+    expect(rows[0]?.textContent).toContain("@owner could you look at this?");
+    const main = screen.getByRole("main");
+    const groups = [...main.querySelectorAll("section h2")].map((h) => h.textContent);
+    expect(groups[0]).toBe("@ Mentions of you (2)");
+    expect(screen.queryByText("✓ Nothing needs you right now.")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Board" });
+    expect(within(nav).getByRole("link", { name: /Needs you/ }).textContent).toContain("4");
+  });
+
+  it("is absent at zero, and the all-clear line shows", async () => {
+    await open("#home", { topics: [topic("work", 0)] });
+    await screen.findByText("✓ Nothing needs you right now.");
+    expect(screen.queryByRole("region", { name: "@ Mentions of you" })).toBeNull();
+  });
+
+  it("shows a mention alone as the only need, not the all-clear line", async () => {
+    await open("#home", { mentions: [mention(2, "elsewhere", "@owner hi")] });
+    await screen.findByRole("region", { name: "@ Mentions of you" });
+    expect(screen.queryByText("✓ Nothing needs you right now.")).toBeNull();
+  });
+
+  it("renders a hostile body, author and topic as text", async () => {
+    const { container } = await open("#home", { mentions: [mention(2, HOSTILE, HOSTILE, HOSTILE)] });
+    await screen.findByRole("region", { name: "@ Mentions of you" });
+    expect(elements(container)).not.toContain("SCRIPT");
+    expect(elements(container)).not.toContain("IMG");
+    expect(container.textContent).toContain(HOSTILE);
   });
 });
 

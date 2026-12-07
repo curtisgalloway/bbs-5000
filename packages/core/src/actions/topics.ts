@@ -160,7 +160,11 @@ export const subscribe: ActionDef = {
     );
     const starting = level !== "off" && (!before || before.level === "off");
     if (level !== "off") checkSubscriptionRoom(tx, tx.actor.handle, topic);
-    const lastRead = starting ? startSeq(tx, topic) : Number(before?.last_read_seq ?? 0);
+    // A start from an `off` row keeps a mark the person already moved by viewing the topic, so a
+    // mention they cleared does not come back; a mention above that mark still counts as unread.
+    const lastRead = starting
+      ? Math.max(startSeq(tx, topic), Number(before?.last_read_seq ?? 0))
+      : Number(before?.last_read_seq ?? 0);
     tx.sql.exec(
       `INSERT INTO subscriptions (handle, topic, level, last_read_seq)
        VALUES (?, ?, ?, ?)
