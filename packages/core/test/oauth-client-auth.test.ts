@@ -757,6 +757,8 @@ describe("upgrading from schema version 9 and the configuration", () => {
     const sql = new NodeSqliteSql();
     migrate(sql, 0);
     for (const stmt of [
+      "DROP TABLE attachments",
+      "DROP TABLE attachment_chunks",
       "DROP TABLE zulip_bots",
       "DROP TABLE zulip_cursors",
       "DROP TABLE zulip_mirror",
