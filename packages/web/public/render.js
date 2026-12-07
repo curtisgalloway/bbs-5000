@@ -501,6 +501,9 @@ const APPROVAL_ACTION = /** @type {Record<string, [string, string]>} */ ({
   admin_coordinator_remove: ["▼", "Take the coordinator flag"],
   admin_session_handle_retire: ["⏻", "Retire a session handle"],
   admin_topic_purge: ["✕", "Delete a topic for good"],
+  admin_github_relay: ["⇩", "Set up the GitHub relay"],
+  admin_discord_mirror: ["⇉", "Set up the Discord mirror"],
+  admin_zulip_mirror: ["⇉", "Set up the Zulip mirror"],
 });
 
 /**

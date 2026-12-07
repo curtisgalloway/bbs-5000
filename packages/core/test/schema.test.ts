@@ -1264,7 +1264,7 @@ describe("schema version 31 (issue #17, gated admin actions and redeemed approva
       action,
     );
 
-  it("upgrades a version 30 database: rows and indexes kept, the six admin actions allowed, redeemed_at empty", () => {
+  it("upgrades a version 30 database: rows and indexes kept, the nine admin actions allowed, redeemed_at empty", () => {
     const sql = new NodeSqliteSql();
     migrate(sql, 0);
     downToV30(sql);
@@ -1281,6 +1281,9 @@ describe("schema version 31 (issue #17, gated admin actions and redeemed approva
       "admin_coordinator_remove",
       "admin_session_handle_retire",
       "admin_topic_purge",
+      "admin_github_relay",
+      "admin_discord_mirror",
+      "admin_zulip_mirror",
     ];
     for (const [i, action] of gated.entries()) insert(sql, `ap_${i}`, action);
     expect(() => insert(sql, "ap_bad", "admin_status")).toThrow();

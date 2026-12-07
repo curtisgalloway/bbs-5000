@@ -1033,15 +1033,18 @@ export const V30_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Version 31 (issue #17, 2026-12-04): the access-changing `admin_*` actions
- * are gated like the first three. `approvals.action` gains the six new action
- * names, and `approvals.redeemed_at` is the time an approved request was
- * redeemed by the repeated call of a token-returning action (`admin_user_add`,
- * `admin_reinstate`): the approval authorizes the change and the admin's own
- * CLI, repeating the call with the secret approval id, makes it, so the new
- * token is never stored. NULL until then, and for every other action. SQLite
- * cannot change a CHECK in place, so the table is rebuilt with the same rows
- * and indexes.
+ * Version 31 (issue #17, 2026-12-04, widened 2026-12-07): the access-changing
+ * `admin_*` actions are gated like the first three, and so are the setup forms
+ * of the GitHub relay and the Discord and Zulip mirrors. `approvals.action`
+ * gains the nine admin action names, and `approvals.redeemed_at` is the time
+ * an approved request was redeemed by the repeated call of an action whose
+ * answer or change must not be stored with the approval (`admin_user_add`,
+ * `admin_reinstate`, and the three setup forms, which carry a webhook URL, API
+ * keys or a setup link): the approval authorizes the change and the admin's own
+ * CLI, repeating the call with the secret approval id, makes it, so no token or
+ * credential is ever stored in the approval. NULL until then, and for every
+ * other action. SQLite cannot change a CHECK in place, so the table is rebuilt
+ * with the same rows and indexes.
  */
 export const V31_STATEMENTS: readonly string[] = [
   `CREATE TABLE approvals_v31 (
@@ -1052,7 +1055,8 @@ export const V31_STATEMENTS: readonly string[] = [
                   CHECK (action IN ('web_pairing_approve','oauth_decide','passkey_remove',
                                     'admin_user_add','admin_reinstate','admin_coordinator_grant',
                                     'admin_coordinator_remove','admin_session_handle_retire',
-                                    'admin_topic_purge')),
+                                    'admin_topic_purge','admin_github_relay',
+                                    'admin_discord_mirror','admin_zulip_mirror')),
     ref           TEXT NOT NULL,
     target        TEXT NOT NULL,
     scope         TEXT NOT NULL,

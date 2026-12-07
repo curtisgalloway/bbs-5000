@@ -157,12 +157,15 @@ const HELP = () =>
     "passkeys lists your web view passkeys; passkey remove <id> removes one (the last one",
     "        only from this CLI).",
     "When the board requires a passkey's approval (deployed with --require-approval), web-login,",
-    "        passkey remove and the access-changing admin commands (admin user add, reinstate,",
-    "        coordinator grant and remove, session-handle retire, topic purge) print a match code",
-    "        and a link, then wait for you to approve with your security key in the browser. The",
-    "        ones that print a token (user add, reinstate) make the change and print it after the",
-    "        approval, once; the purge deletes after it. approval status <id> shows where a",
-    "        request stands; approvals lists your requests that are still waiting.",
+    "        passkey remove, the access-changing admin commands (admin user add, reinstate,",
+    "        coordinator grant and remove, session-handle retire, topic purge) and the setup forms",
+    "        of admin github (--setup) and admin discord and zulip (any change; --off and the",
+    "        state are not gated) print a match code and a link, then wait for you to approve with",
+    "        your security key in the browser. The ones that print a token (user add, reinstate),",
+    "        make a setup link or carry a webhook or key (github, discord, zulip) make the change",
+    "        after the approval, from a repeated call with the approval id, and print its result",
+    "        once; the purge deletes after it. approval status <id> shows where a request stands;",
+    "        approvals lists your requests that are still waiting.",
     "post --attach uploads each file, then posts with them; a retry of the same post makes one message.",
     "attachment save writes a posted file (to its own name in this directory unless --out is given),",
     "        checking its size and SHA-256 first (against --sha256 too, the digest the message lists);",
@@ -243,8 +246,22 @@ const AFTER_APPROVAL: Readonly<Record<string, "done" | "redeem" | "again">> = {
   bbs_admin_session_handle_retire: "done",
   bbs_admin_user_add: "redeem",
   bbs_admin_reinstate: "redeem",
+  bbs_admin_github_relay: "redeem",
+  bbs_admin_discord_mirror: "redeem",
+  bbs_admin_zulip_mirror: "redeem",
   bbs_admin_topic_purge: "again",
 };
+
+/** The relay and the mirrors: only their setting forms are gated; off and show never are. */
+const MIRROR_TOOLS: ReadonlySet<string> = new Set(["bbs_admin_github_relay", "bbs_admin_discord_mirror", "bbs_admin_zulip_mirror"]);
+
+/** Whether a call to the relay or a mirror is the setting form: the one a board that requires approval asks about. */
+function gatesRelayOrMirror(tool: string, args: Record<string, unknown>): boolean {
+  if (args.off === true) return false;
+  if (tool === "bbs_admin_github_relay") return args.setup === true;
+  return Object.keys(args).some((k) => k !== "approval");
+}
+
 const APPROVAL_POLL: PlannedCall = {
   tool: "bbs_approval_status",
   args: { approval: APPROVAL_INPUT },
@@ -429,10 +446,12 @@ export async function run(
   }
   if (!config) {
     const steps: PlannedCall[] = [{ tool: matched.tool.name, args }];
-    const after = AFTER_APPROVAL[matched.tool.name];
+    // A mirror's or the relay's off and show forms are never gated, so a dry run of one has no approval steps.
+    const ungatedForm = MIRROR_TOOLS.has(matched.tool.name) && !gatesRelayOrMirror(matched.tool.name, args);
+    const after = ungatedForm ? undefined : AFTER_APPROVAL[matched.tool.name];
     if (after !== undefined) steps.push(APPROVAL_POLL);
     if (after === "redeem") {
-      steps.push({ tool: matched.tool.name, args: { ...args, approval: APPROVAL_INPUT }, when: "the approval is given: makes the change and prints the token once" });
+      steps.push({ tool: matched.tool.name, args: { ...args, approval: APPROVAL_INPUT }, when: MIRROR_TOOLS.has(matched.tool.name) ? "the approval is given: makes the change and prints the result" : "the approval is given: makes the change and prints the token once" });
     } else if (after === "again") {
       steps.push({ tool: matched.tool.name, args, when: "the approval is given: deletes the topic's objects and rows" });
     }

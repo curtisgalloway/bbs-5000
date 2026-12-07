@@ -604,3 +604,264 @@ describe("the topic purge", () => {
     expect(topic(f, "t")).toEqual({ purge_at: null });
   });
 });
+
+// ---------------------------------------------------------------------------
+// The relay's and the mirrors' setup forms (issue #17, 2026-12-07).
+
+const HOOK = "https://discord.com/api/webhooks/123456789/secret-token_part";
+const OTHER_HOOK = "https://discord.com/api/webhooks/987654321/other-secret-token";
+const ZULIP_KEY = "secretkey0123456789";
+const ZULIP = { url: "https://Zulip.Example.com/", email: "mirror@example.com", api_key: ZULIP_KEY };
+
+interface Setup {
+  tool: "admin_discord_mirror" | "admin_zulip_mirror" | "admin_github_relay";
+  /** The call that sets it, and the scope the board builds for it. */
+  args: Record<string, unknown>;
+  scope: Record<string, unknown>;
+  /** Another call that would send bodies to a different destination, and a secret each call carries. */
+  other: Record<string, unknown>;
+  secrets: string[];
+  /** Whether the setting exists. */
+  on: (f: Fixture) => boolean;
+  /** The ungated forms. */
+  off: Record<string, unknown>;
+}
+
+const SETUPS: Setup[] = [
+  {
+    tool: "admin_discord_mirror",
+    args: { webhook: HOOK, mode: "channel" },
+    scope: { action: "admin_discord_mirror", handle: ADMIN, form: "start", webhook_id: "123456789", mode: "channel", skip: null, include_system: null, backfill: false },
+    other: { webhook: OTHER_HOOK, mode: "channel" },
+    secrets: ["secret-token", "other-secret-token"],
+    on: (f) => count(f, "SELECT COUNT(*) AS n FROM discord_mirror") === 1,
+    off: { off: true },
+  },
+  {
+    tool: "admin_zulip_mirror",
+    args: ZULIP,
+    scope: { action: "admin_zulip_mirror", handle: ADMIN, form: "start", url: "https://zulip.example.com", email: "mirror@example.com", channel: "bbs", api_key_set: true, skip: null, include_system: null, backfill: false },
+    other: { ...ZULIP, url: "https://other.example.com" },
+    secrets: [ZULIP_KEY],
+    on: (f) => count(f, "SELECT COUNT(*) AS n FROM zulip_mirror") === 1,
+    off: { off: true },
+  },
+  {
+    tool: "admin_github_relay",
+    args: { setup: true, topic: "github-activity" },
+    scope: { action: "admin_github_relay", handle: ADMIN, form: "setup", topic: "github-activity" },
+    other: { setup: true, topic: "elsewhere" },
+    secrets: [],
+    on: (f) => count(f, "SELECT COUNT(*) AS n FROM github_setup") === 1,
+    off: { off: true },
+  },
+];
+
+/** The world, plus the topics the relay can post to. */
+async function mirrorWorld(): Promise<World> {
+  const w = await world();
+  for (const name of ["github-activity", "elsewhere"]) {
+    if (!w.f.board.act(w.f.ctx("alice"), "topic_create", { name }).ok) throw new Error(`topic ${name} refused`);
+  }
+  return w;
+}
+
+/** Everything the board keeps that must never hold a credential: audit, approvals, messages, and the setup answers. */
+const keptText = (f: Fixture): string =>
+  JSON.stringify([f.auditRows(), f.sql.all("SELECT * FROM approvals"), f.sql.all("SELECT * FROM messages")]);
+
+describe("the relay's and the mirrors' setup forms", () => {
+  for (const setup of SETUPS) {
+    describe(setup.tool, () => {
+      const { tool, args } = setup;
+
+      it("without approval required, it sets at once and writes no approval", async () => {
+        const w = await mirrorWorld();
+        expect(w.f.board.act(cli(), tool, args)).toMatchObject({ ok: true });
+        expect(setup.on(w.f)).toBe(true);
+        expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+      });
+
+      it("asks first with the scope the board builds, changes nothing, and the answer holds no credential", async () => {
+        const w = await mirrorWorld();
+        const r = w.b.act(cli(), tool, args);
+        const asked = required(r);
+        expect(storedScope(w.f)).toBe(JSON.stringify(setup.scope));
+        expect(setup.on(w.f)).toBe(false);
+        expect(count(w.f, "SELECT COUNT(*) AS n FROM github_setup")).toBe(0);
+        const answer = JSON.stringify(r);
+        for (const secret of setup.secrets) expect(answer + keptText(w.f)).not.toContain(secret);
+        expect(JSON.parse(String(rowsOf(w.f, "approval_request").at(-1)?.detail))).toMatchObject({ action: tool });
+        expect(asked.approval).toBeTruthy();
+      });
+
+      it("the signature authorizes only: nothing is set, nothing secret exists", async () => {
+        const w = await mirrorWorld();
+        const asked = required(w.b.act(cli(), tool, args));
+        const done = await sign(w.b, w.auth, asked.approval);
+        expect(done).toMatchObject({ ok: true, value: { status: "approved", action: tool, result: { authorized: true, redeem: true } } });
+        expect(setup.on(w.f)).toBe(false);
+        expect(count(w.f, "SELECT COUNT(*) AS n FROM github_setup")).toBe(0);
+        expect(w.f.sql.one("SELECT state, redeemed_at FROM approvals")).toEqual({ state: "approved", redeemed_at: null });
+        expect(JSON.parse(String(rowsOf(w.f, tool).at(-1)?.detail))).toMatchObject({ phase: "authorized", approval: expect.stringMatching(/^ap_/) });
+      });
+
+      it("the repeated call makes the change once, as audited under the action's name, with no credential kept; a second redeem is refused", async () => {
+        const w = await mirrorWorld();
+        const asked = required(w.b.act(cli(), tool, args));
+        await sign(w.b, w.auth, asked.approval);
+        const r = w.b.act(cli(), tool, { ...args, approval: asked.approval });
+        expect(r).toMatchObject({ ok: true });
+        expect(setup.on(w.f)).toBe(true);
+        expect(JSON.parse(String(rowsOf(w.f, tool).at(-1)?.detail))).toMatchObject({ approval: expect.stringMatching(/^ap_/), passkey: expect.any(String) });
+        for (const secret of setup.secrets) expect(keptText(w.f)).not.toContain(secret);
+        expect(w.b.act(cli(), tool, { ...args, approval: asked.approval })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect(w.f.sql.one<{ redeemed_at: number }>("SELECT redeemed_at FROM approvals")?.redeemed_at).toBe(w.f.clock.now());
+      });
+
+      it("a redeem for a different destination, before the signature, by another person, or with a made-up id is refused and spends nothing", async () => {
+        const w = await mirrorWorld();
+        const asked = required(w.b.act(cli(), tool, args));
+        const bad = (x: ActResult) => expect(x).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        bad(w.b.act(cli(), tool, { ...args, approval: asked.approval }));
+        await sign(w.b, w.auth, asked.approval);
+        bad(w.b.act(cli(), tool, { ...setup.other, approval: asked.approval }));
+        bad(w.b.act(cli(), tool, { ...args, approval: "not-an-id" }));
+        w.f.sql.exec("UPDATE approvals SET handle = 'pat'");
+        bad(w.b.act(cli(), tool, { ...args, approval: asked.approval }));
+        w.f.sql.exec("UPDATE approvals SET handle = ?", ADMIN);
+        expect(setup.on(w.f)).toBe(false);
+        expect(w.b.act(cli(), tool, { ...args, approval: asked.approval }).ok).toBe(true);
+      });
+
+      it("a declined request and an approved one that expired cannot be redeemed, and an expired one cannot be signed", async () => {
+        const w = await mirrorWorld();
+        const declined = required(w.b.act(cli(), tool, args));
+        expect(w.b.approvalDecline({ approval: declined.approval, source: SOURCE, requestId: "r" }).ok).toBe(true);
+        expect(w.b.act(cli(), tool, { ...args, approval: declined.approval })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        expect((await sign(w.b, w.auth, declined.approval)).ok).toBe(false);
+        const asked = required(w.b.act(cli(), tool, args));
+        await sign(w.b, w.auth, asked.approval);
+        w.f.clock.advance(5 * MIN + 1);
+        expect(w.b.act(cli(), tool, { ...args, approval: asked.approval })).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        const late = required(w.b.act(cli(), tool, args));
+        const challenge = startOf(w.b, late.approval).publicKey.challenge;
+        const credential = await w.auth.assert({ challenge, rpId: RP, origin: ORIGIN });
+        w.f.clock.advance(5 * MIN + 1);
+        expect((await w.b.approvalFinish({ approval: late.approval, rpId: RP, origin: ORIGIN, credential, source: SOURCE })).ok).toBe(false);
+        expect(setup.on(w.f)).toBe(false);
+      });
+
+      it("two redeems of one approval make one change", async () => {
+        const w = await mirrorWorld();
+        const asked = required(w.b.act(cli(), tool, args));
+        await sign(w.b, w.auth, asked.approval);
+        const results = [1, 2].map(() => w.b.act(cli(), tool, { ...args, approval: asked.approval }));
+        expect(results.filter((x) => x.ok)).toHaveLength(1);
+      });
+
+      it("fails closed with no passkey that can approve, and sets nothing", () => {
+        const f = makeBoard();
+        f.addUser("alice");
+        f.board.act(f.ctx("alice"), "topic_create", { name: "github-activity" });
+        const r = restart(f).act(cli(), tool, args);
+        expect(r).toMatchObject({ ok: false, result: "denied", error: { code: "forbidden" } });
+        expect(why(r)).toContain("no passkey that can approve");
+        expect(setup.on(f)).toBe(false);
+        expect(count(f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+        for (const secret of setup.secrets) expect(keptText(f) + why(r)).not.toContain(secret);
+      });
+
+      it("off and show stay ungated and ask nothing", async () => {
+        const w = await mirrorWorld();
+        expect(w.f.board.act(cli(), tool, args)).toMatchObject({ ok: true });
+        expect(w.b.act(cli(), tool, {})).toMatchObject({ ok: true });
+        expect(w.b.act(cli(), tool, setup.off)).toMatchObject({ ok: true });
+        expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+      });
+
+      it("refuses a caller who is not a human admin on the old terms, and asks nothing", async () => {
+        const w = await mirrorWorld();
+        for (const who of ["alice", "pat"]) {
+          expect(w.b.act(w.f.ctx(who), tool, args)).toMatchObject({ ok: false, error: { code: "forbidden" } });
+        }
+        expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+      });
+    });
+  }
+
+  describe("Discord and Zulip: every set form is gated, and the scope says what changes", () => {
+    it("a change of an existing mirror asks, with the stored destination in the scope", async () => {
+      const w = await mirrorWorld();
+      expect(w.f.board.act(cli(), "admin_discord_mirror", { webhook: HOOK })).toMatchObject({ ok: true });
+      required(w.b.act(cli(), "admin_discord_mirror", { skip: "iac", include_system: true }));
+      expect(storedScope(w.f)).toBe(
+        JSON.stringify({ action: "admin_discord_mirror", handle: ADMIN, form: "change", webhook_id: "123456789", mode: "forum", skip: ["iac"], include_system: true, backfill: false }),
+      );
+      expect(w.f.sql.one("SELECT skip, include_system FROM discord_mirror")).toEqual({ skip: "[]", include_system: 0 });
+      expect(w.f.board.act(cli(), "admin_zulip_mirror", ZULIP)).toMatchObject({ ok: true });
+      required(w.b.act(cli(), "admin_zulip_mirror", { channel: "other" }));
+      expect(storedScope(w.f)).toBe(
+        JSON.stringify({ action: "admin_zulip_mirror", handle: ADMIN, form: "change", url: "https://zulip.example.com", email: "mirror@example.com", channel: "other", api_key_set: false, skip: null, include_system: null, backfill: false }),
+      );
+    });
+
+    it("a malformed set keeps its old refusal and asks nothing", async () => {
+      const w = await mirrorWorld();
+      expect(w.b.act(cli(), "admin_discord_mirror", { webhook: "https://example.com/x" })).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      expect(w.b.act(cli(), "admin_discord_mirror", { mode: "channel" })).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      expect(w.b.act(cli(), "admin_zulip_mirror", { url: ZULIP.url })).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      expect(w.b.act(cli(), "admin_discord_mirror", { off: true, webhook: HOOK })).toMatchObject({ ok: false, error: { code: "bad_request" } });
+      expect(w.b.act(cli(), "admin_github_relay", { setup: true, topic: "nope" })).toMatchObject({ ok: false });
+      expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(0);
+    });
+  });
+
+  describe("the GitHub relay's callback", () => {
+    it("has no setup state to use until an approved setup call was redeemed, and needs no second approval after", async () => {
+      const w = await mirrorWorld();
+      const connect = (state: string) =>
+        w.f.board.githubRelayConnect({ state, webhook_secret: "whsec-0123456789abcdef", app_id: "12", app_slug: "bbs-5000-activity", app_html_url: "https://github.com/apps/bbs-5000-activity" });
+      const guess = "a".repeat(64);
+      const asked = required(w.b.act(cli(), "admin_github_relay", { setup: true }));
+      expect(w.f.board.githubSetupTopic(guess)).toBeUndefined();
+      expect(connect(guess).ok).toBe(false);
+      await sign(w.b, w.auth, asked.approval);
+      expect(count(w.f, "SELECT COUNT(*) AS n FROM github_setup")).toBe(0);
+      expect(connect(guess).ok).toBe(false);
+      const redeemed = w.b.act<{ setup_path: string }>(cli(), "admin_github_relay", { setup: true, approval: asked.approval });
+      if (!redeemed.ok) throw new Error(redeemed.error.message);
+      const state = redeemed.value.setup_path.replace("/github/setup?state=", "");
+      expect(JSON.stringify(rowsOf(w.f, "admin_github_relay"))).not.toContain(state);
+      expect(JSON.stringify(w.f.sql.all("SELECT * FROM approvals"))).not.toContain(state);
+      const before = count(w.f, "SELECT COUNT(*) AS n FROM approvals");
+      expect(connect(state).ok).toBe(true);
+      expect(count(w.f, "SELECT COUNT(*) AS n FROM approvals")).toBe(before);
+    });
+  });
+});
+
+describe("the finish re-checks what would make the change impossible (review nit)", () => {
+  it("the relay's setup: a topic archived, or a github account made that can sign in, fails the finish and spends nothing", async () => {
+    const w = await mirrorWorld();
+    const first = required(w.b.act(cli(), "admin_github_relay", { setup: true, topic: "elsewhere" }));
+    expect(w.f.board.act(cli(), "topic_archive", { topic: "elsewhere", reason: "done", force: true })).toMatchObject({ ok: true });
+    expect((await sign(w.b, w.auth, first.approval)).ok).toBe(false);
+    expect(w.f.sql.one("SELECT state FROM approvals")).toEqual({ state: "pending" });
+    const second = required(w.b.act(cli(), "admin_github_relay", { setup: true }));
+    w.f.addUser("github");
+    expect((await sign(w.b, w.auth, second.approval)).ok).toBe(false);
+    expect(w.f.sql.one("SELECT COUNT(*) AS n FROM approvals WHERE state = 'approved'")).toEqual({ n: 0 });
+  });
+
+  it("the mirrors: one turned on or off between the request and the signature no longer fits, and spends nothing", async () => {
+    const w = await mirrorWorld();
+    const d = required(w.b.act(cli(), "admin_discord_mirror", { webhook: HOOK }));
+    expect(w.f.board.act(cli(), "admin_discord_mirror", { webhook: OTHER_HOOK })).toMatchObject({ ok: true });
+    expect((await sign(w.b, w.auth, d.approval)).ok).toBe(false);
+    const z = required(w.b.act(cli(), "admin_zulip_mirror", ZULIP));
+    expect(w.f.board.act(cli(), "admin_zulip_mirror", ZULIP)).toMatchObject({ ok: true });
+    expect((await sign(w.b, w.auth, z.approval)).ok).toBe(false);
+    expect(w.f.sql.one("SELECT COUNT(*) AS n FROM approvals WHERE state = 'approved'")).toEqual({ n: 0 });
+  });
+});

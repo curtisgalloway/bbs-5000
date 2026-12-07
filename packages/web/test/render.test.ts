@@ -521,6 +521,23 @@ describe("approval panel sentences (issue #54)", () => {
       "Delete the cold topic #old and everything stored for it, for good. It cannot be undone.",
     );
   });
+
+  it("say where message bodies would go for the relay and the mirrors, without a credential (issue #17)", () => {
+    expect(describeScope("admin_github_relay", { handle: "owner", form: "setup", topic: "github-activity" })).toBe(
+      "Make a one-hour setup link that connects a GitHub App to this board. Its events are posted to the topic #github-activity as the agent github.",
+    );
+    expect(
+      describeScope("admin_discord_mirror", { handle: "owner", form: "start", webhook_id: "123", mode: "forum", skip: null, include_system: null, backfill: false }),
+    ).toBe("Start copying every new board message, message bodies included, to Discord (webhook 123), as one forum post per topic.");
+    expect(
+      describeScope("admin_discord_mirror", { handle: "owner", form: "change", webhook_id: "123", mode: "channel", skip: ["a", "b"], include_system: true, backfill: true }),
+    ).toBe(
+      "Change where and how the board copies its messages, bodies included, to Discord (webhook 123), into one text channel. It also copies the whole history. Join and announcement messages are included. Topics not copied: a,b.",
+    );
+    expect(
+      describeScope("admin_zulip_mirror", { handle: "owner", form: "start", url: "https://zulip.example.com", email: "mirror@example.com", channel: "bbs", api_key_set: true, skip: null, include_system: null, backfill: false }),
+    ).toBe("Start copying every new board message, message bodies included, to the Zulip server https://zulip.example.com, channel bbs, as the account mirror@example.com, with a new API key.");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -558,13 +575,16 @@ describe("pending approval list", () => {
           req("ap_8", "admin_coordinator_remove", { handle: "owner", user: "alice" }),
           req("ap_9", "admin_session_handle_retire", { handle: "owner", user: "alice-abcd" }),
           req("ap_10", "admin_topic_purge", { handle: "owner", topic: "old" }),
+          req("ap_11", "admin_github_relay", { handle: "owner", form: "setup", topic: "github-activity" }),
+          req("ap_12", "admin_discord_mirror", { handle: "owner", form: "start", webhook_id: "123", mode: "forum", skip: null, include_system: null, backfill: false }),
+          req("ap_13", "admin_zulip_mirror", { handle: "owner", form: "start", url: "https://zulip.example.com", email: "m@example.com", channel: "bbs", api_key_set: true, skip: null, include_system: null, backfill: false }),
         ],
         now,
       ),
     );
-    expect(section.text).toContain("Waiting for your approval (10)");
+    expect(section.text).toContain("Waiting for your approval (13)");
     expect([...section.all()].filter((e) => e.tagName === "LI").map((e) => e.attributes.get("data-approval"))).toEqual([
-      "ap_1", "ap_2", "ap_3", "ap_4", "ap_5", "ap_6", "ap_7", "ap_8", "ap_9", "ap_10",
+      "ap_1", "ap_2", "ap_3", "ap_4", "ap_5", "ap_6", "ap_7", "ap_8", "ap_9", "ap_10", "ap_11", "ap_12", "ap_13",
     ]);
     for (const words of [
       "Approve a browser sign-in",
@@ -577,6 +597,9 @@ describe("pending approval list", () => {
       "Take the coordinator flag",
       "Retire a session handle",
       "Delete a topic for good",
+      "Set up the GitHub relay",
+      "Set up the Discord mirror",
+      "Set up the Zulip mirror",
       "Create the agent account newbie.",
       "Delete the cold topic #old",
       'Sign in the browser labeled "Kitchen laptop" as alice.',

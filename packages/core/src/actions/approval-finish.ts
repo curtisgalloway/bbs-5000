@@ -22,11 +22,14 @@
 import { asParams, reqString } from "../params.ts";
 import { BbsError, denied, type ActionDef, type ActionOutcome, type Tx, type Via } from "../types.ts";
 import { approvePurge } from "./archive.ts";
+import { discordSetStillApplies } from "./discord.ts";
+import { githubSetupChecks } from "./github.ts";
 import { changeCoordinator, requireHumanAdmin } from "./human-admin.ts";
 import { oauthApprove } from "./oauth.ts";
 import { moveSignCount, removePasskey } from "./passkey.ts";
 import { retireSessionHandle } from "./session-handles.ts";
 import { approvePairing } from "./web-session.ts";
+import { zulipSetStillApplies } from "./zulip.ts";
 
 interface SpentRow {
   action: string;
@@ -36,16 +39,31 @@ interface SpentRow {
 }
 
 /**
- * What an approval of a token-returning action stands for: nothing yet. The
- * approval only authorizes the change; the admin's own CLI (or the web page)
- * repeats the call with the secret approval id, and that call makes the change
- * and answers the new token (`redeemApproval`), so no token is stored here.
+ * What an approval of a redeemed action stands for: nothing yet. The approval
+ * only authorizes the change; the admin's own CLI (or the web page) repeats
+ * the call with the secret approval id, and that call makes the change and
+ * answers its token or setup link (`redeemApproval`), so nothing secret is
+ * stored here. Before authorizing, the relay's and the mirrors' forms run their
+ * own checks again (the credential is not needed for them).
  */
-function authorizeOnly(row: SpentRow): ActionOutcome {
-  return {
-    value: { authorized: true, redeem: true },
-    audit: { targetType: "user", targetId: row.ref, detail: { phase: "authorized" } },
-  };
+function authorizeOnly(tx: Tx, row: SpentRow, scope: Record<string, unknown>): ActionOutcome {
+  const detail = { phase: "authorized" };
+  switch (row.action) {
+    case "admin_user_add":
+    case "admin_reinstate":
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "user", targetId: row.ref, detail } };
+    case "admin_github_relay":
+      githubSetupChecks(tx, row.ref);
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "github_relay", detail } };
+    case "admin_discord_mirror":
+      discordSetStillApplies(tx, scope);
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "discord_mirror", detail } };
+    case "admin_zulip_mirror":
+      zulipSetStillApplies(tx, scope);
+      return { value: { authorized: true, redeem: true }, audit: { targetType: "zulip_mirror", detail } };
+    default:
+      throw new BbsError("internal", `unknown redeemed action ${row.action}`);
+  }
 }
 
 /** The gated change an approval of `row` stands for. */
@@ -62,7 +80,10 @@ function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
       return removePasskey(tx, row.ref, row.requested_via as Via);
     case "admin_user_add":
     case "admin_reinstate":
-      return authorizeOnly(row);
+    case "admin_github_relay":
+    case "admin_discord_mirror":
+    case "admin_zulip_mirror":
+      return authorizeOnly(tx, row, scope);
     case "admin_coordinator_grant":
       return changeCoordinator(tx, row.ref, true);
     case "admin_coordinator_remove":

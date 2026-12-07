@@ -62,7 +62,10 @@ export type GatedAction =
   | "admin_coordinator_grant"
   | "admin_coordinator_remove"
   | "admin_session_handle_retire"
-  | "admin_topic_purge";
+  | "admin_topic_purge"
+  | "admin_github_relay"
+  | "admin_discord_mirror"
+  | "admin_zulip_mirror";
 
 /** Length of the match code shown beside a request and on the approving page. */
 export const MATCH_CODE_LENGTH = 6;
@@ -250,11 +253,14 @@ export interface Redeemed {
 }
 
 /**
- * Redeem an approved request: the second call of a token-returning admin
- * action (`admin_user_add`, `admin_reinstate`), repeated by the admin's own CLI
- * with the secret approval id after the passkey signed. The approval stands for
- * the change, and the change is made, and its token answered, by this call
- * alone, so no token is ever stored. The request must be this person's, of
+ * Redeem an approved request: the second call of an admin action whose answer
+ * or input is a secret (`admin_user_add` and `admin_reinstate` answer a token;
+ * the GitHub relay's setup, the Discord and Zulip mirrors' set forms carry a
+ * webhook URL, API keys or a setup link), repeated by the admin's own CLI with
+ * the secret approval id after the passkey signed. The approval stands for the
+ * change, and the change is made, and its answer given, by this call alone, so
+ * no token or credential is ever stored with the approval; the scope holds only
+ * the non-secret parts. The request must be this person's, of
  * this exact action, target and board-built scope (rebuilt from the repeated
  * arguments and compared as text), approved, unexpired and not yet redeemed.
  * Spending it is a condition of the write, judged by the rows changed, so two

@@ -6,7 +6,7 @@
  * The approval panel (issue #54, design §12 "Approving with a passkey"): what a
  * passkey on a device the person holds is asked to sign. A gated action (a
  * pairing code, a connector, removing a passkey, and the access-changing admin
- * actions of issue #17) waits for it. The panel reads
+ * actions and the relay and mirror setup forms of issue #17) waits for it. The panel reads
  * the request by its secret approval id (`/api/web/approval/start`), says in a
  * sentence what is being approved, shows the match code, and on a button press
  * asks the browser for the security key and sends the answer to
@@ -30,6 +30,19 @@ import { assertionJson, cancelled, fromB64u, passkeysSupported } from "./webauth
 
 /** One clock tick of the "Expires in" line; text only, no animation. */
 const TICK_MS = 1000;
+
+/** How a mirror's set form starts its sentence: turning it on, or changing where and how it copies. @param {Record<string, unknown>} scope */
+function mirrorVerb(scope) {
+  return scope.form === "start" ? "Start copying every new board message, message bodies included," : "Change where and how the board copies its messages, bodies included,";
+}
+
+/** What else a mirror's set form says: history, system messages and skipped topics, when given. @param {Record<string, unknown>} scope */
+function mirrorExtras(scope) {
+  const history = scope.backfill === true ? " It also copies the whole history." : "";
+  const system = scope.include_system === true ? " Join and announcement messages are included." : "";
+  const skip = scope.skip === null || scope.skip === undefined ? "" : ` Topics not copied: ${String(scope.skip) || "none"}.`;
+  return `${history}${system}${skip}`;
+}
 
 /**
  * The sentence for what is being approved, from the scope the board built.
@@ -56,6 +69,18 @@ export function describeScope(action, scope) {
   if (action === "admin_coordinator_remove") return `Take the coordinator flag from ${s("user")}.`;
   if (action === "admin_session_handle_retire") return `Retire the session handle ${s("user")} now.`;
   if (action === "admin_topic_purge") return `Delete the cold topic #${s("topic")} and everything stored for it, for good. It cannot be undone.`;
+  if (action === "admin_github_relay") {
+    return `Make a one-hour setup link that connects a GitHub App to this board. Its events are posted to the topic #${s("topic")} as the agent github.`;
+  }
+  if (action === "admin_discord_mirror") {
+    const where = scope.webhook_id === null || scope.webhook_id === undefined ? "" : ` (webhook ${s("webhook_id")})`;
+    const how = s("mode") === "channel" ? "into one text channel" : "as one forum post per topic";
+    return `${mirrorVerb(scope)} to Discord${where}, ${how}.${mirrorExtras(scope)}`;
+  }
+  if (action === "admin_zulip_mirror") {
+    const key = scope.api_key_set === true ? ", with a new API key" : "";
+    return `${mirrorVerb(scope)} to the Zulip server ${s("url")}, channel ${s("channel")}, as the account ${s("email")}${key}.${mirrorExtras(scope)}`;
+  }
   return `An action this page does not know (${action}). Do not approve it.`;
 }
 

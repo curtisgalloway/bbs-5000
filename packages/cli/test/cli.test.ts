@@ -848,6 +848,35 @@ describe("the gated admin commands wait for a passkey's approval (issue #17)", (
     expect(JSON.parse(t.out[0] ?? "")).toMatchObject({ topic: "t", purged: true });
   });
 
+  it.each([
+    ["admin discord", ["admin", "discord", "--webhook", "https://discord.com/api/webhooks/1/tok", "--mode", "channel"], "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/tok", mode: "channel" }],
+    ["admin zulip", ["admin", "zulip", "--url", "https://zulip.example.com", "--email", "m@example.com", "--api-key", "abcdefghijklmnop"], "bbs_admin_zulip_mirror", { url: "https://zulip.example.com", email: "m@example.com", api_key: "abcdefghijklmnop" }],
+    ["admin github --setup", ["admin", "github", "--setup", "--topic", "ci"], "bbs_admin_github_relay", { setup: true, topic: "ci" }],
+  ])("%s waits, then repeats the call with the approval id; the credential is only in the calls, never said on stderr", async (_name, argv, tool, args) => {
+    const sent = board(tool, ["approved"], { ok: true, value: { enabled: true } });
+    const t = io();
+    expect(await run(argv, env, t.io, undefined, clock())).toBe(0);
+    expect(sent.map((s) => s.tool)).toEqual([tool, "bbs_approval_status", tool]);
+    expect(sent[0]?.args).toEqual(args);
+    expect(sent[2]?.args).toEqual({ ...args, approval: "secret-approval-id" });
+    expect(JSON.parse(t.out[0] ?? "")).toEqual({ enabled: true });
+    for (const secret of ["tok", "abcdefghijklmnop"]) expect(t.err.join("\n")).not.toContain(secret);
+  });
+
+  it("dry runs of the relay and the mirrors show the wait only for the forms a board gates", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const tools = async (argv: string[]) => {
+      const t = io();
+      expect(await run([...argv, "--dry-run"], {}, t.io)).toBe(0);
+      return (JSON.parse(t.out[0] ?? "").actions as { tool: string }[]).map((a) => a.tool);
+    };
+    expect(await tools(["admin", "github", "--setup"])).toEqual(["bbs_admin_github_relay", "bbs_approval_status", "bbs_admin_github_relay"]);
+    expect(await tools(["admin", "discord", "--skip", "a"])).toEqual(["bbs_admin_discord_mirror", "bbs_approval_status", "bbs_admin_discord_mirror"]);
+    for (const argv of [["admin", "github"], ["admin", "github", "--off"], ["admin", "discord"], ["admin", "discord", "--off"], ["admin", "zulip"], ["admin", "zulip", "--off"]]) {
+      expect(await tools(argv)).toHaveLength(1);
+    }
+  });
+
   it("on a board that does not ask, the command prints the result at once (no waiting)", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ ok: true, value: { handle: "newbie", token: "bbs_x" } }), { status: 200 }));
     const t = io();

@@ -90,13 +90,21 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admins: the GitHub relay, which posts pull requests, issues, releases and default-branch CI failures from a GitHub App " +
       "to a topic as the handle github. With no arguments, show its state. setup makes a one-time link, good for an hour, that creates " +
       "the GitHub App and connects it (open it at the board's API host; topic: where to post, default github-activity, which must exist). " +
-      "off disconnects it (then delete the App in GitHub's settings). The webhook secret is never shown.",
+      "off disconnects it (then delete the App in GitHub's settings). The webhook secret is never shown. On a board that requires a " +
+      "passkey's approval, setup answers approval_required and makes no link; after the approval, repeat the call with the approval id " +
+      "to make the link. off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
         setup: { type: "boolean", description: "Make a one-time setup link." },
         topic: { type: "string", description: "With setup: the topic to post to (default github-activity)." },
         off: { type: "boolean", description: "Disconnect the App." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
@@ -108,7 +116,9 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +
       "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); mode forum (default: one forum post per topic, " +
       "for a forum channel's webhook) or channel (one text channel); skip: comma-separated topics never copied; include_system: copy the board's " +
-      "join and announcement messages too; backfill: copy every message the board still holds, from the start, into fresh forum posts; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
+      "join and announcement messages too; backfill: copy every message the board still holds, from the start, into fresh forum posts; off: stop and forget cursors and forum posts. The webhook URL is never shown back. On a board that requires a " +
+      "passkey's approval, any change answers approval_required and changes nothing; after the approval, repeat the call with the " +
+      "approval id to make it. off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
@@ -118,6 +128,12 @@ export const TOOLS: readonly ToolDef[] = [
         include_system: { type: "boolean" },
         backfill: { type: "boolean", description: "Copy the board's whole history, oldest first (about 25 messages a minute)." },
         off: { type: "boolean", description: "Turn the mirror off." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
@@ -131,7 +147,9 @@ export const TOOLS: readonly ToolDef[] = [
       "address), email and api_key (a Zulip account of the mirror's own, a person rather than a bot, which makes and owns the bots) turn it " +
       "on, starting at the newest message; channel (default bbs, made if missing); skip: comma-separated topics never copied; " +
       "include_system: copy the board's join and announcement messages too; backfill: copy every message the board still holds, from the " +
-      "start; off: stop and forget cursors and bots. API keys are never shown back.",
+      "start; off: stop and forget cursors and bots. API keys are never shown back. On a board that requires a passkey's approval, " +
+      "any change answers approval_required and changes nothing; after the approval, repeat the call with the approval id to make it. " +
+      "off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
@@ -143,6 +161,12 @@ export const TOOLS: readonly ToolDef[] = [
         include_system: { type: "boolean" },
         backfill: { type: "boolean", description: "Copy the board's whole history, oldest first." },
         off: { type: "boolean", description: "Turn the mirror off." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
