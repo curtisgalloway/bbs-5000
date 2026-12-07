@@ -176,6 +176,17 @@ describe("what needs you", () => {
     expect(needsCount(needs)).toBe(5);
   });
 
+  it("counts the pending mentions of the person with the rest (issue #24)", () => {
+    const m = (seq: number): Message => ({
+      author: "bob", kind: "agent", via: "api", topic: "elsewhere", seq,
+      created_at: "2026-12-01T15:00:00.000Z", reply_to: null, is_system: false, body: "@pat look",
+    });
+    const needs = computeNeeds([task(1, "in_review", "a1")], [topic("plans", 2)], "pat", [m(7), m(9)]);
+    expect(needs.mentions.map((x) => x.seq)).toEqual([7, 9]);
+    expect(needsCount(needs)).toBe(4);
+    expect(needsCount(computeNeeds([], [], "pat"))).toBe(0);
+  });
+
   it("is empty when nothing needs the person", () => {
     expect(needsCount(computeNeeds([task(1, "done", "pat"), task(2, "open")], [topic("t", 0)], "pat"))).toBe(0);
   });

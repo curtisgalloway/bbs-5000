@@ -12,6 +12,8 @@ export const HOSTILE = `<img src=x onerror="alert(1)"><script>alert(2)</script>"
 export interface FakeData {
   me: Me;
   topics: Topic[];
+  /** The person's pending @mentions, as `bbs_mentions` answers. */
+  mentions: Message[];
   messages: Message[];
   readState: string;
   tasks: Task[];
@@ -80,6 +82,7 @@ export function fakeBoard(over: Partial<FakeData> = {}, handlers: Record<string,
   const data: FakeData = {
     me: { handle: "owner", kind: "human", admin: true, coordinator: false },
     topics: [topic("work")],
+    mentions: [],
     messages: [],
     readState: "active",
     tasks: [],
@@ -97,6 +100,12 @@ export function fakeBoard(over: Partial<FakeData> = {}, handlers: Record<string,
         return data.me;
       case "bbs_topics":
         return { topics: data.topics };
+      case "bbs_topic_mark_read":
+        // As the board does: a mention in that topic up to the seq no longer waits.
+        data.mentions = data.mentions.filter((m) => !(m.topic === args.topic && m.seq <= Number(args.through_seq)));
+        return {};
+      case "bbs_mentions":
+        return { mentions: data.mentions, count: data.mentions.length, more: false };
       case "bbs_read":
         return { messages: data.messages, state: data.readState };
       case "bbs_task_list": {

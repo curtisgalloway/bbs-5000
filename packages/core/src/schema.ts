@@ -739,8 +739,8 @@ export const V18_STATEMENTS: readonly string[] = [
  * NULL while it is not. It is how the status `retired` is stored: the `status`
  * column keeps its three values (changing a CHECK needs the table rebuilt, with
  * every table that references it), and everything that reads a status reads
- * `userStatusSql`, which answers `retired` first. Issue #29 (retiring a human
- * admin) can use the same column.
+ * `userStatusSql`, which answers `retired` first. A retired human admin uses
+ * the same column (issue #5).
  */
 export const V19_STATEMENTS: readonly string[] = [
   `ALTER TABLE users ADD COLUMN parent TEXT

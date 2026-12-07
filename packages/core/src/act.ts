@@ -125,6 +125,7 @@ import {
   type TokenValue,
 } from "./actions/oauth.ts";
 import { ASSERTION_TYPE, peekIssuer, verifyAssertion, type AuthMethod, type SigningAlg } from "./actions/client-auth.ts";
+import { mentions } from "./actions/mentions.ts";
 import { topicMarkRead } from "./actions/read-mark.ts";
 import {
   leaseCheck,
@@ -254,6 +255,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   admin_coordinator_remove: adminCoordinatorRemove,
   admin_topic_purge: adminTopicPurgeBegin,
   topic_mark_read: topicMarkRead,
+  mentions,
   topic_archive: topicArchive,
   topic_unarchive: topicUnarchive,
   topic_keep: topicKeep,
@@ -2693,6 +2695,13 @@ export class Board implements AuditExporter, ColdExporter {
   #checkCaller(actor: Actor, ctx: CallContext, action: string): "ok" | "gone_join" {
     if (actor.status === "kicked") {
       throw new BbsError("unauthorized", "this user has been removed", "denied");
+    }
+    if (actor.status === "retired" && actor.kind === "human") {
+      throw new BbsError(
+        "unauthorized",
+        `${actor.handle} is a retired admin account: it was retired when the admin handle changed and has no credential`,
+        "denied",
+      );
     }
     if (actor.status === "retired") {
       throw new BbsError(
