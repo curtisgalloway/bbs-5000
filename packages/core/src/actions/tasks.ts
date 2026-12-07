@@ -629,13 +629,20 @@ export const taskAssign: ActionDef = {
     // A person is the authority (design §4) and may assign without being
     // subscribed; an agent must be in the topic. The assignee always must be.
     if (tx.actor.kind !== "human") requireInTopic(tx, task.topic);
-    const user = tx.sql.one<{ handle: string; status: string; retired_at: number | null }>(
-      "SELECT handle, status, retired_at FROM users WHERE handle = ?",
+    const user = tx.sql.one<{ handle: string; kind: string; status: string; retired_at: number | null }>(
+      "SELECT handle, kind, status, retired_at FROM users WHERE handle = ?",
       assignee,
     );
     if (!user) throw new BbsError("not_found", `no user named ${assignee}`);
     if (user.status === "kicked") throw new BbsError("conflict", `${assignee} has been removed`);
-    if (user.retired_at !== null) throw new BbsError("conflict", `${assignee} has been retired (no session for a long while)`);
+    if (user.retired_at !== null) {
+      throw new BbsError(
+        "conflict",
+        user.kind === "human"
+          ? `${assignee} is a retired admin account with no credential and cannot be assigned work`
+          : `${assignee} has been retired (no session for a long while)`,
+      );
+    }
     if (!inTopic(tx, user.handle, task.topic)) {
       throw new BbsError(
         "conflict",
