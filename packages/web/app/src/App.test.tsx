@@ -326,7 +326,7 @@ describe("the refresh loop", () => {
     await waitFor(() => expect(fake.to("bbs_read")).toHaveLength(2));
   });
 
-  it("reads the topic's own row from the board read: one refresh in an open topic is bbs_topics, bbs_task_list and bbs_read", async () => {
+  it("reads the topic's own row from the board read: one refresh in an open topic is bbs_topics, bbs_task_list, bbs_mentions and bbs_read", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { fake } = start("#topic/work", { messages: [message(1, "a", "x")] });
     await screen.findByRole("textbox", { name: "Message #work" });
@@ -334,7 +334,7 @@ describe("the refresh loop", () => {
     const before = fake.calls.length;
     await ticked(5000);
     await waitFor(() => expect(fake.to("bbs_read")).toHaveLength(2));
-    expect(fake.calls.slice(before).map((c) => c.tool).sort()).toEqual(["bbs_read", "bbs_task_list", "bbs_topics"]);
+    expect(fake.calls.slice(before).map((c) => c.tool).sort()).toEqual(["bbs_mentions", "bbs_read", "bbs_task_list", "bbs_topics"]);
   });
 
   it("reads bbs_who on every refresh while the Who view is open, and otherwise only when the last read is 30 seconds old", async () => {
@@ -421,6 +421,92 @@ describe("read marks", () => {
     });
     expect(fake.to("bbs_read").length).toBeGreaterThan(1);
     expect(fake.to("bbs_topic_mark_read")).toHaveLength(1);
+  });
+});
+
+describe("mentions that cannot be read or shown (issue #24)", () => {
+  it("still shows the board when bbs_mentions fails, with no mentions group", async () => {
+    start("#home", { topics: [topic("work", 2)], tasks: [task(1, "in_progress", { assignee: "owner" })] }, {
+      bbs_mentions: () => {
+        throw new BoardError("unknown tool: bbs_mentions", "not_found", 404);
+      },
+    });
+    await screen.findByRole("heading", { name: "Needs you" });
+    // The heading is there before the first poll answers: wait for the data itself.
+    expect(await screen.findByRole("link", { name: /#1 Task 1/ })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "@ Mentions of you" })).toBeNull();
+    expect(screen.queryByText(/Could not read/)).toBeNull();
+  });
+
+  it("makes no mark for a person not in the topic while a mention is older than the tail window", async () => {
+    const old = message(3, "a", "@owner old one", { topic: "work" });
+    const { fake } = start("#topic/work", {
+      topics: [topic("work", null, { level: "none" })],
+      mentions: [old],
+    }, {
+      bbs_read: () => ({ messages: [message(150, "a", "newest"), message(151, "a", "newer")], state: "active", more_before: true }),
+    });
+    await screen.findByText("newer");
+    await act(async () => {});
+    expect(fake.to("bbs_topic_mark_read")).toHaveLength(0);
+    expect(fake.data.mentions).toHaveLength(1);
+  });
+
+  it("marks as before when the older mention is inside the window", async () => {
+    const inside = message(150, "a", "@owner here", { topic: "work" });
+    const { fake } = start("#topic/work", {
+      topics: [topic("work", null, { level: "none" })],
+      mentions: [inside],
+    }, {
+      bbs_read: () => ({ messages: [inside, message(151, "a", "newer")], state: "active", more_before: true }),
+    });
+    await waitFor(() => expect(fake.to("bbs_topic_mark_read")).toHaveLength(1));
+    expect(fake.to("bbs_topic_mark_read")[0]?.args).toEqual({ topic: "work", through_seq: 151 });
+  });
+});
+
+describe("read marks for a topic the person is not in (issue #24)", () => {
+  it("marks a never-joined topic read once, and the mention leaves Needs you", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const mention = message(2, "a", "@owner look", { topic: "work" });
+    const { fake } = start("#topic/work", {
+      topics: [topic("work", null, { level: "none" })],
+      messages: [message(1, "a", "x"), mention],
+      mentions: [mention],
+    });
+    await waitFor(() => expect(fake.to("bbs_topic_mark_read")).toHaveLength(1));
+    expect(fake.to("bbs_topic_mark_read")[0]?.args).toEqual({ topic: "work", through_seq: 2 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fake.to("bbs_read").length).toBeGreaterThan(1);
+    expect(fake.to("bbs_topic_mark_read")).toHaveLength(1);
+    // The mention is gone from the page at once, before the next poll could say so.
+    await act(async () => {
+      location.hash = "#home";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("heading", { name: "Needs you" });
+    expect(screen.queryByRole("region", { name: "@ Mentions of you" })).toBeNull();
+  });
+
+  it("marks again only when the newest message advances", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { fake } = start("#topic/work", { topics: [topic("work", null, { level: "off" })], messages: [message(1, "a", "x")] });
+    await waitFor(() => expect(fake.to("bbs_topic_mark_read")).toHaveLength(1));
+    fake.data.messages = [message(1, "a", "x"), message(3, "a", "newer")];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    await waitFor(() => expect(fake.to("bbs_topic_mark_read")).toHaveLength(2));
+    expect(fake.to("bbs_topic_mark_read")[1]?.args).toEqual({ topic: "work", through_seq: 3 });
+  });
+
+  it("marks nothing in a topic the person is in with no unread messages", async () => {
+    const { fake } = start("#topic/work", { topics: [topic("work", 0)], messages: [message(1, "a", "x")] });
+    await screen.findByText("x");
+    await act(async () => {});
+    expect(fake.to("bbs_topic_mark_read")).toHaveLength(0);
   });
 });
 
