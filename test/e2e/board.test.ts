@@ -245,6 +245,9 @@ describe("/mcp", () => {
     const c = await mcpClient(frank);
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      // Issue #61: attachments (small files inline; the CLI moves any size).
+      "bbs_attachment_get",
+      "bbs_attachment_upload",
       "bbs_audit",
       "bbs_cloud_status",
       "bbs_inbox",

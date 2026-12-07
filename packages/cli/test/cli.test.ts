@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Curtis Galloway
 // SPDX-License-Identifier: Apache-2.0
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import { PUBLIC_ACTIONS, TOOLS } from "@bbs-5000/core";
 import { CLI_TOOLS, matchTool, toolArgs, UsageError } from "../src/args.ts";
 import { formatAdminStatus, span, type AdminStatus } from "../src/admin-status.ts";
 import { osLabel, shortHostName, withHostLabels, type HostFacts } from "../src/host.ts";
-import { exitFor, loadConfig, run } from "../src/main.ts";
+import { exitFor, loadConfig, run, safeFilename } from "../src/main.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -186,6 +187,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["inbox", "ack", "--batch-id", "batch", "--fence", "fence", "--dispositions", '[{"item_id":"message:1","reason":"Recorded task 2"}]'], "bbs_inbox_ack", { batch_id: "batch", fence: "fence", dispositions: [{ item_id: "message:1", reason: "Recorded task 2" }] }],
     [["read", "t", "--since", "4", "--tail"], "bbs_read", { topic: "t", since: 4, tail: true }],
     [["post", "t", "hi"], "bbs_post", { topic: "t", body: "hi" }],
+    [["attachment", "get", "att_0123456789abcdef01234567", "--content"], "bbs_attachment_get", { attachment: "att_0123456789abcdef01234567", content: true }],
     [["topics", "--include-archived"], "bbs_topics", { include_archived: true }],
     [["topic", "create", "t", "--description", "d"], "bbs_topic_create", { name: "t", description: "d" }],
     [["subscribe", "t", "digest"], "bbs_subscribe", { topic: "t", level: "digest" }],
@@ -807,5 +809,107 @@ describe("bbs join reports this machine and its operating system", () => {
     expect(shortHostName(host({ hostname: () => "box" }))).toBe("box");
     expect(shortHostName(host({ hostname: () => "a.b.c" }))).toBe("a");
     expect(withHostLabels({}, host({ hostname: () => "" }))).toEqual({ os: "Linux" });
+  });
+});
+
+describe("attachments (issue #61)", () => {
+  const env = { BBS_CONFIG: "/nonexistent/bbs.json", BBS_URL: "http://board.test", BBS_TOKEN: "t" };
+  const sha = (d: Uint8Array | string) => createHash("sha256").update(d).digest("hex");
+
+  it("post --attach uploads the raw bytes, then posts with the id; a lost answer is sent again", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bbs-att-"));
+    try {
+      const file = join(dir, "handoff.zip");
+      const data = Buffer.from("PK\u0003\u0004 not really a zip");
+      writeFileSync(file, data);
+      const calls: { url: string; headers: Record<string, string>; body: unknown }[] = [];
+      let posts = 0;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, headers: init.headers as Record<string, string>, body: init.body });
+        if (url.endsWith("/api/attachment/upload")) {
+          return Response.json({ ok: true, value: { attachment: { id: "att_0123456789abcdef01234567", sha256: sha(data) }, staged: true } });
+        }
+        posts++;
+        if (posts === 1) throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+        return Response.json({ ok: true, value: { topic: "t", seq: 9, repeat: true } });
+      }));
+      const out = vi.fn();
+      const err = vi.fn();
+      expect(await run(["post", "t", "", "--attach", file], env, { out, err })).toBe(0);
+      expect(calls[0]?.headers["x-bbs-filename"]).toBe("handoff.zip");
+      expect(Buffer.from(calls[0]?.body as Uint8Array).equals(data)).toBe(true);
+      expect(calls).toHaveLength(3);
+      for (const c of calls.slice(1)) {
+        expect(JSON.parse(String(c.body))).toEqual({ topic: "t", body: "", attachments: ["att_0123456789abcdef01234567"] });
+      }
+      expect(JSON.parse(String(out.mock.calls[0]?.[0]))).toMatchObject({ seq: 9 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("post --attach --dry-run shows the upload and the post without contacting the board", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bbs-att-"));
+    try {
+      const file = join(dir, "a.txt");
+      writeFileSync(file, "hello");
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const out = vi.fn();
+      expect(await run(["post", "t", "see file", "--attach", file, "--dry-run"], {}, { out, err: vi.fn() })).toBe(0);
+      expect(fetch).not.toHaveBeenCalled();
+      const plan = JSON.parse(String(out.mock.calls[0]?.[0])) as { actions: { tool: string; args: Record<string, unknown> }[] };
+      expect(plan.actions[0]).toMatchObject({ tool: "POST /api/attachment/upload", args: { filename: "a.txt", bytes: 5, sha256: sha("hello") } });
+      expect(plan.actions[1]?.tool).toBe("bbs_post");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("attachment save writes the file only when its SHA-256 matches, and never overwrites without --force", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bbs-att-"));
+    try {
+      const data = Buffer.from("the exact bytes");
+      let digest = sha(data);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(data, {
+        headers: { "x-bbs-sha256": digest, "x-bbs-bytes": String(data.length), "x-bbs-filename": encodeURIComponent("../evil name.zip") },
+      })));
+      const target = join(dir, "out.zip");
+      const out = vi.fn();
+      const err = vi.fn();
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", target], env, { out, err })).toBe(0);
+      expect(readFileSync(target).equals(data)).toBe(true);
+      expect(JSON.parse(String(out.mock.calls[0]?.[0]))).toMatchObject({ saved: target, bytes: data.length, verified: true });
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", target], env, { out, err })).toBe(30);
+      // --sha256 checks against the digest the message published, not only the response's header.
+      const wrong = join(dir, "wrong.zip");
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", wrong, "--sha256", "1".repeat(64)], env, { out, err })).toBe(20);
+      expect(existsSync(wrong)).toBe(false);
+      const right = join(dir, "right.zip");
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", right, "--sha256", digest], env, { out, err })).toBe(0);
+      digest = "0".repeat(64);
+      const other = join(dir, "bad.zip");
+      expect(await run(["attachment", "save", "att_0123456789abcdef01234567", "--out", other], env, { out, err })).toBe(20);
+      expect(existsSync(other)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("makes a downloaded name safe to write in this directory", () => {
+    expect(safeFilename("../evil name.zip", "x")).toBe("__evil name.zip");
+    expect(safeFilename(".hidden", "x")).toBe("_hidden");
+    expect(safeFilename("a\nb", "x")).toBe("a_b");
+    expect(safeFilename("", "fallback")).toBe("fallback");
+    expect(safeFilename("a:b<c>|d?.zip", "x")).toBe("a_b_c__d_.zip");
+    expect(safeFilename("CON.txt", "x")).toBe("_CON.txt");
+    expect(safeFilename("name. . ", "x")).toBe("name");
+  });
+
+  it("passes a refusal through with its exit band", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false, error: { code: "not_found", message: "no attachment" } }, { status: 404 })));
+    const err = vi.fn();
+    expect(await run(["attachment", "save", "att_0123456789abcdef01234567"], env, { out: vi.fn(), err })).toBe(30);
+    expect(String(err.mock.calls[0]?.[0])).toContain("not_found");
   });
 });

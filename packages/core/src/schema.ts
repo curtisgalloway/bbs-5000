@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 25;
+export const SCHEMA_VERSION = 26;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -930,6 +930,40 @@ export const V25_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 26 (issue #61): file attachments on posts. `attachments` is one row
+ * per file: staged (`seq` NULL, `expires_at` set) from its upload until a
+ * `bbs_post` by the same uploader binds it to its message (`topic`, `seq`,
+ * `pos`; `expires_at` NULL). The bytes are in `attachment_chunks`, written in
+ * the upload's own transaction, so an interrupted upload leaves nothing.
+ * Message rows are unchanged, so cold archives keep their format; the rows of
+ * an archived topic's attachments stay and match again when it is restored.
+ */
+export const V26_STATEMENTS: readonly string[] = [
+  `CREATE TABLE attachments (
+    id             TEXT PRIMARY KEY,
+    uploader       TEXT NOT NULL,
+    filename       TEXT NOT NULL,
+    content_type   TEXT NOT NULL,
+    bytes          INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    chunks         INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL,
+    expires_at     INTEGER,
+    topic          TEXT,
+    seq            INTEGER,
+    pos            INTEGER
+  )`,
+  `CREATE INDEX attachments_seq ON attachments(seq)`,
+  `CREATE INDEX attachments_uploader ON attachments(uploader, created_at)`,
+  `CREATE TABLE attachment_chunks (
+    attachment     TEXT NOT NULL,
+    n              INTEGER NOT NULL,
+    data           BLOB NOT NULL,
+    PRIMARY KEY (attachment, n)
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -958,6 +992,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   22: V23_STATEMENTS,
   23: V24_STATEMENTS,
   24: V25_STATEMENTS,
+  25: V26_STATEMENTS,
 };
 
 /**
@@ -1004,6 +1039,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V23_STATEMENTS,
   ...V24_STATEMENTS,
   ...V25_STATEMENTS,
+  ...V26_STATEMENTS,
 ];
 
 /**

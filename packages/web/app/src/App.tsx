@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { call as boardCall, describeError, SignedOut } from "./api.ts";
-import type { CallFn, ReadError } from "./api.ts";
+import { call as boardCall, describeError, download as boardDownload, SignedOut } from "./api.ts";
+import type { CallFn, DownloadFn, ReadError } from "./api.ts";
 import { EnvContext, useEnv } from "./env.tsx";
 import type { Env } from "./env.tsx";
 import { computeNeeds, hashOf, needsCount, onlineCount, parseRoute, screenOf, unfinishedCount } from "./logic.ts";
@@ -24,6 +24,8 @@ export interface AppProps {
   call?: CallFn;
   /** Leaving the app (`location.assign`); tests pass a recorder. */
   navigate?: (url: string) => void;
+  /** Saving a posted file; the real one downloads from `/api/attachment/download`. */
+  download?: DownloadFn;
 }
 
 const assign = (url: string): void => location.assign(url);
@@ -216,7 +218,7 @@ function Session() {
   return <p className="pad muted">Loading…</p>;
 }
 
-export function App({ call = boardCall, navigate = assign }: AppProps) {
+export function App({ call = boardCall, navigate = assign, download = boardDownload }: AppProps) {
   const busy = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
   const env = useMemo<Env>(
@@ -230,11 +232,19 @@ export function App({ call = boardCall, navigate = assign }: AppProps) {
           throw err;
         }
       }) as CallFn,
+      download: async (attachment, sha256) => {
+        try {
+          await download(attachment, sha256);
+        } catch (err) {
+          if (err instanceof SignedOut) navigate("/signin");
+          throw err;
+        }
+      },
       navigate,
       busy,
       opener,
     }),
-    [call, navigate],
+    [call, navigate, download],
   );
   return (
     <EnvContext.Provider value={env}>
