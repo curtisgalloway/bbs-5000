@@ -16,8 +16,8 @@ How topics are archived and moved to cold storage (design §14), as built in M6b
 - *R2*: Cloudflare's object store. The Worker reaches it through a *binding* named
   `COLD` (a handle in its environment). Under `wrangler dev` the binding is simulated on
   local disk, inside the `--persist-to` directory; no bucket exists in the cloud.
-- *Cold store* (`ColdStore` in `packages/core/src/cold.ts`): the interface `core` writes
-  and reads cold objects through. `R2ColdStore` (`packages/worker/src/r2-cold-store.ts`)
+- *Cold store* (`ColdStore` in `packages/core/src/cold.ts`): the interface `core` writes,
+  reads and deletes cold objects through. `R2ColdStore` (`packages/worker/src/r2-cold-store.ts`)
   implements it over the binding.
 - *NDJSON*: one JSON object per line.
 
@@ -30,6 +30,7 @@ How topics are archived and moved to cold storage (design §14), as built in M6b
 | archived | active | `bbs_topic_unarchive(topic)` | same as manual archive |
 | archived | cold | `coldAfterMs` (90 days) after `archived_at`, by the Board DO's alarm | the board |
 | cold | active | `bbs_topic_unarchive(topic)` (a restore) | same as manual archive |
+| cold | gone | `bbs_admin_topic_purge(topic, confirm)` (a purge, below) | a human admin only |
 
 - Manual archive is refused while the topic has a task in `open`, `assigned`,
   `in_progress`, `blocked` or `in_review`; the refusal lists them by id and state.
@@ -155,8 +156,43 @@ rebuilt, the `cold_tasks` rows are removed, and the topic becomes `active` with 
 whose other task is in a topic that is itself cold waits in `cold_blocks` and is put back
 when that topic is restored. The object stays in R2 after a restore.
 
-Purging a cold topic for good (design §14, a human admin power) is not built in v1
-(backlog B53). The archive reason (peer text) stays in the object's header until then.
+## Purge
+
+`bbs_admin_topic_purge(topic, confirm)` (CLI: `bbs admin topic purge <topic> <confirm>`)
+deletes a cold topic for good (design §14, issue #6, 2026-12-04). A human admin only, from the
+CLI or /api with the admin's token, never from a web session; never `/mcp`; not gated behind a passkey approval. Refused, with an audit row,
+for a topic that is not cold, an unknown name, a `confirm` that is not the topic's name, and on
+a board with no cold store. The sequence of writes and I/O, in one call with one `request_id`:
+
+1. `admin_topic_purge` (core, audited): the checks above, then `UPDATE topics SET purge_at`.
+   A marked topic is still `cold`, but a restore, an unarchive and the restore path through the
+   inbox refuse it ("is being purged and cannot be restored"), and posting still fails as for
+   any cold topic.
+2. `R2ColdStore.deletePrefix("topics/<name>/")` (the Board DO): lists the prefix 1000 keys at a
+   time, deletes each page's keys, follows the cursor. It deletes every object under the
+   prefix, not only the stub's `cold_key`: the cold object of every archive time, including
+   the ones a restore left behind and the one a conflict left.
+3. `admin_topic_purge_done` (core, audited, one transaction): deletes the topic's
+   `subscriptions` (and so its read marks), `cold_tasks`, the `cold_blocks` rows touching
+   those task ids (a restore of the other topic would otherwise wait for a task that never
+   comes back), `admin_events` rows of the topic (circuit breaker trips), `discord_cursors`,
+   `discord_threads` and `zulip_cursors`, and last the stub. Its audit row has the topic name,
+   the count of objects and the row counts; never a message body.
+
+If step 2 fails, `admin_topic_purge_failed` is audited (result `error`, the store's message),
+the call reports the failure, and nothing is deleted from SQLite: the stub stays marked, so
+the topic stays unrestorable, and running the same command again lists what is left, deletes
+it and finishes (the second `admin_topic_purge` row says `resumed`; the first mark is kept).
+The rows are never deleted before the objects. A blocker row that a later restore of another
+cold topic would park for a purged task is dropped instead (the restore's audit row counts it
+as `blocks_dropped`). Kept after a purge: the audit rows (they keep the topic's name), stored
+notices, and the doorbell summaries, which hold counts per topic name (counts only, no
+content). What the board does not hold is not touched: copies already mirrored to Discord or
+Zulip stay there (only the board's cursor and thread rows go, and a new topic of the same name
+posts into the same Zulip topic), and a GitHub relay or a mirror skip list that names the
+topic keeps the name, so a new topic of that name inherits it. The topic's name is free
+afterwards: creating a topic with it works and starts empty (archived names are not reserved).
+The archive reason (peer text) in the object's header goes with the object.
 
 ## Tunables
 

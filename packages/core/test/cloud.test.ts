@@ -323,7 +323,7 @@ describe("fenced cold restore",()=>{
   });
   it("rechecks ownership after awaiting the store and leaves no effect on expiry",async()=>{
     const {f,store,op}=await world();
-    const slow={put:store.put.bind(store),get:async(key:string)=>{f.clock.advance(1001);return store.get(key);}};
+    const slow={put:store.put.bind(store),get:async(key:string)=>{f.clock.advance(1001);return store.get(key);},deletePrefix:store.deletePrefix.bind(store)};
     const r=await callToolWithCold(f.board,slow,f.ctx,"bbs_inbox_act",op,"mcp");expect(r.isError).toBe(true);
     expect(f.sql.one<{state:string}>("SELECT state FROM topics WHERE name='cold-work'")!.state).toBe("cold");expect(f.sql.all("SELECT * FROM cloud_operations")).toEqual([]);
   });

@@ -35,6 +35,13 @@ function scenario(f: Fixture) {
   if (!f.sql.one("SELECT handle FROM users WHERE handle = 'erin-zz9z'")) {
     f.sql.exec("INSERT INTO users (handle, kind, created_at, parent, harness_session) VALUES ('erin-zz9z', 'agent', 1, 'erin', 'hs-scenario')");
   }
+  // Issue #6: a cold topic whose purge a human admin starts (the stub, as `topic_cold` leaves it).
+  if (!f.sql.one("SELECT name FROM topics WHERE name = 'ct'")) {
+    f.sql.exec(
+      `INSERT INTO topics (name, created_by, state, last_activity_at, archived_at, archived_by, archive_reason, cold_key)
+       VALUES ('ct', 'system', 'cold', 1, 1, 'system', 'r', 'topics/ct/1.ndjson')`,
+    );
+  }
   // Issue #47: a pairing to look up and approve, and a web session to sign out.
   const pairing = f.board.webPairStart({ source: "scenario", label: "Chrome on macOS" });
   if (!pairing.ok) throw new Error("web_pair_start failed");
@@ -137,6 +144,7 @@ function scenario(f: Fixture) {
     { as: ADMIN, action: "review_settings", params: { topic: "t", closers: ["human"] }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_archive", params: { topic: "t", reason: "done", force: true }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_unarchive", params: { topic: "t" }, target: ["topic", "t"], audited: true },
+    { as: ADMIN, action: "admin_topic_purge", params: { topic: "ct", confirm: "ct" }, target: ["topic", "ct"], audited: true },
     // Issue #47: web sign-in by pairing code (start, claim and renew are not tools).
     { as: ADMIN, action: "web_pairing_show", params: { code }, target: ["web_pairing", null], audited: false },
     { as: ADMIN, action: "web_pairing_approve", params: { code }, target: ["web_pairing", null], audited: true },

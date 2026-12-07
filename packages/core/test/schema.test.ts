@@ -29,8 +29,15 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 28 (`topics.purge_at`) on a fresh database. */
+function downToV27(sql: NodeSqliteSql): void {
+  sql.exec("ALTER TABLE topics DROP COLUMN purge_at");
+  sql.exec("UPDATE meta SET value = '27' WHERE key = 'schema_version'");
+}
+
 /** Undo version 27 (the CI run attempt) on a fresh database. */
 function downToV26(sql: NodeSqliteSql): void {
+  downToV27(sql);
   sql.exec("ALTER TABLE github_ci DROP COLUMN attempt");
   sql.exec("UPDATE meta SET value = '26' WHERE key = 'schema_version'");
 }
@@ -313,6 +320,8 @@ const V4_ADDED: Record<string, string[]> = {
     "announce_pending",
     // Schema version 22: who may close reviewed tasks, and the topic's review prompt.
     "closers", "review_prompt",
+    // Schema version 28 (issue #6): the time a purge of the cold topic was started.
+    "purge_at",
   ],
 };
 
@@ -351,7 +360,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(27);
+    expect(SCHEMA_VERSION).toBe(28);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -610,7 +619,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(27);
+    expect(SCHEMA_VERSION).toBe(28);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -653,7 +662,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(27);
+    expect(SCHEMA_VERSION).toBe(28);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1136,9 +1145,27 @@ describe("schema version 27 (the CI run attempt)", () => {
     downToV26(sql);
     sql.exec("INSERT INTO github_ci (key, state, run, at) VALUES ('7/99', 'failing', 42, 5)");
     migrate(sql, 1234);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "27" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT state, run, attempt FROM github_ci WHERE key = '7/99'")).toEqual({ state: "failing", run: 42, attempt: 1 });
     const ddl = (db: NodeSqliteSql) => db.all("SELECT name, sql FROM sqlite_master WHERE name = 'github_ci'");
     expect(ddl(sql)).toEqual(ddl(fresh));
+  });
+});
+
+describe("schema version 28 (purging a cold topic)", () => {
+  it("upgrades a version 27 database: topics gain purge_at, empty, and match a fresh board's", () => {
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV27(sql);
+    expect(sql.all("SELECT name FROM pragma_table_info('topics') WHERE name = 'purge_at'")).toEqual([]);
+    sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
+    migrate(sql, 1234);
+    expect(SCHEMA_VERSION).toBe(28);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "28" });
+    const cols = (db: NodeSqliteSql) => db.all("SELECT name, type FROM pragma_table_info('topics') ORDER BY cid");
+    expect(cols(sql)).toEqual(cols(fresh));
+    expect(sql.one("SELECT purge_at FROM topics WHERE name = 't'")).toEqual({ purge_at: null });
   });
 });

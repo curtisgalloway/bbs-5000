@@ -19,7 +19,9 @@ const buf = (h: string): ArrayBuffer => new Uint8Array(Buffer.from(h, "hex")).bu
  * key just before this put lands. Like R2, it overwrites an existing object
  * unless the put carries `onlyIf` with `If-None-Match: *` (F review N13).
  */
-function fakeBucket(opts: { reportSha?: string; reportSize?: number; refuse?: boolean; raceWith?: string } = {}) {
+function fakeBucket(
+  opts: { reportSha?: string; reportSize?: number; refuse?: boolean; raceWith?: string; failDeleteOn?: string } = {},
+) {
   const objects = new Map<string, Uint8Array>();
   const calls: string[] = [];
   const conditions: (string | null)[] = [];
@@ -52,6 +54,20 @@ function fakeBucket(opts: { reportSha?: string; reportSize?: number; refuse?: bo
       calls.push(`get ${key}`);
       const d = objects.get(key);
       return d ? { ...meta(key, d), text: async () => new TextDecoder().decode(d) } : null;
+    },
+    // Like R2: keys in order, `limit` per page, a cursor while truncated.
+    async list(o: { prefix: string; limit: number; cursor?: string }) {
+      calls.push(`list ${o.prefix} ${o.cursor ?? ""}`.trimEnd());
+      const keys = [...objects.keys()].filter((k) => k.startsWith(o.prefix)).sort();
+      const from = o.cursor === undefined ? 0 : keys.findIndex((k) => k > o.cursor!);
+      const page = from < 0 ? [] : keys.slice(from, from + o.limit);
+      const truncated = from >= 0 && from + o.limit < keys.length;
+      return { objects: page.map((key) => ({ key })), truncated, ...(truncated ? { cursor: page.at(-1)! } : {}) };
+    },
+    async delete(keys: string[]) {
+      calls.push(`delete ${keys.join(",")}`);
+      if (opts.failDeleteOn !== undefined && keys.includes(opts.failDeleteOn)) throw new Error("R2 delete failed");
+      for (const k of keys) objects.delete(k);
     },
   } as unknown as ColdBucket;
   return { bucket, objects, calls, conditions };
@@ -98,6 +114,51 @@ describe("R2ColdStore (M6b)", () => {
     await expect(new R2ColdStore(fakeBucket({ reportSize: 3 }).bucket).put("k", "a\n", sha("a\n"))).rejects.toThrow(
       /R2 reported 3 bytes/,
     );
+  });
+
+  it("deletePrefix lists page by page and deletes only the keys under the topic's prefix (issue #6)", async () => {
+    const b = fakeBucket();
+    for (const k of ["topics/t/1.ndjson", "topics/t/2.ndjson", "topics/t/3.ndjson", "topics/t/4.ndjson", "topics/t/5.ndjson"]) {
+      b.objects.set(k, new Uint8Array());
+    }
+    for (const k of ["topics/tt/1.ndjson", "topics/other/1.ndjson", "topics/t"]) b.objects.set(k, new Uint8Array());
+    const store = new R2ColdStore(b.bucket, 2);
+    expect(await store.deletePrefix("topics/t/")).toBe(5);
+    expect([...b.objects.keys()].sort()).toEqual(["topics/other/1.ndjson", "topics/t", "topics/tt/1.ndjson"]);
+    // Three pages of two, two and one key, each listed with the previous page's cursor and deleted before the next.
+    expect(b.calls).toEqual([
+      "list topics/t/",
+      "delete topics/t/1.ndjson,topics/t/2.ndjson",
+      "list topics/t/ topics/t/2.ndjson",
+      "delete topics/t/3.ndjson,topics/t/4.ndjson",
+      "list topics/t/ topics/t/4.ndjson",
+      "delete topics/t/5.ndjson",
+    ]);
+    // Nothing left: one listing, no delete, zero.
+    b.calls.length = 0;
+    expect(await store.deletePrefix("topics/t/")).toBe(0);
+    expect(b.calls).toEqual(["list topics/t/"]);
+  });
+
+  it("deletePrefix rejects on a failed delete, keeps what went, and a second call finishes", async () => {
+    const faults: { failDeleteOn?: string } = { failDeleteOn: "topics/t/3.ndjson" };
+    const b = fakeBucket(faults);
+    for (const k of ["topics/t/1.ndjson", "topics/t/2.ndjson", "topics/t/3.ndjson", "topics/t/4.ndjson"]) b.objects.set(k, new Uint8Array());
+    const store = new R2ColdStore(b.bucket, 2);
+    await expect(store.deletePrefix("topics/t/")).rejects.toThrow(/R2 delete failed/);
+    expect([...b.objects.keys()].sort()).toEqual(["topics/t/3.ndjson", "topics/t/4.ndjson"]);
+    delete faults.failDeleteOn;
+    expect(await store.deletePrefix("topics/t/")).toBe(2);
+    expect(b.objects.size).toBe(0);
+  });
+
+  it("deletePrefix throws on a truncated page with no cursor, so the purge reports a failure", async () => {
+    const b = fakeBucket();
+    b.objects.set("topics/t/1.ndjson", new Uint8Array());
+    const bucket = Object.assign(Object.create(b.bucket) as ColdBucket, {
+      list: async () => ({ objects: [{ key: "topics/t/1.ndjson" }], truncated: true }),
+    });
+    await expect(new R2ColdStore(bucket, 2).deletePrefix("topics/t/")).rejects.toThrow(/truncated but gave no cursor/);
   });
 
   it("hex", () => {

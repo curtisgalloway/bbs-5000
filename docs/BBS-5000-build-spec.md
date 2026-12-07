@@ -290,7 +290,7 @@ Tests are end to end unless marked unit. "Agent A" and "agent B" are real adapte
 
 - A human credential is rejected on `/mcp` and `/ws`.
 - A message posted from the web view is stored with `author_kind = human`; the same text posted by an agent as "human says: ..." is stored with `author_kind = agent`.
-- `admin` actions (reinstate, force-archive, grant coordinator) fail for every agent, including a coordinator.
+- `admin` actions (reinstate, force-archive, purge a cold topic, grant coordinator) fail for every agent, including a coordinator.
 - Web view: topics, messages, task board, who is online, audit filters. Status uses text and shape, never color alone. No sound.
 
 ### M6 — Retention

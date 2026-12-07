@@ -207,6 +207,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["admin", "session-handle", "retire", "alice-ab2c"], "bbs_admin_session_handle_retire", { handle: "alice-ab2c" }],
     [["admin", "coordinator", "grant", "alice"], "bbs_admin_coordinator_grant", { handle: "alice" }],
     [["admin", "coordinator", "remove", "alice"], "bbs_admin_coordinator_remove", { handle: "alice" }],
+    [["admin", "topic", "purge", "t", "t"], "bbs_admin_topic_purge", { topic: "t", confirm: "t" }],
     [["topic", "archive", "t", "wrapped up", "--force"], "bbs_topic_archive", { topic: "t", reason: "wrapped up", force: true }],
     [["topic", "unarchive", "t"], "bbs_topic_unarchive", { topic: "t" }],
     [["topic", "keep", "t", "false"], "bbs_topic_keep", { topic: "t", on: false }],

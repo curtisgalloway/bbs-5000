@@ -16,6 +16,14 @@ export const COLD_PREFIX = "topics/";
 export const COLD_FORMAT = "bbs-5000-topic/1";
 
 /**
+ * The prefix of every object of a topic (`topics/<name>/`, with the slash, so
+ * `topics/ab/` never covers `topics/abc/`). A purge deletes everything under it.
+ */
+export function coldPrefix(topic: string): string {
+  return `${COLD_PREFIX}${topic}/`;
+}
+
+/**
  * The object key. Topic names are 1-64 letters, digits, `-` or `_`
  * (`reqTopic`), so the key needs no escaping; `archived_at` is ms since the
  * epoch, so archiving the same topic again gives a new key and nothing is

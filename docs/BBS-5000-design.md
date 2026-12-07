@@ -129,7 +129,7 @@ Enforcement:
 | Auto-administrator | Rate-limited, muted, kicked | Rate-limited only. Never kicked. |
 | Flags it can hold | `coordinator` | `coordinator`, `admin` |
 
-`admin` (human only) can: reinstate a kicked user, force-archive a topic, purge cold data, and grant or remove `coordinator`. Reading the audit log is open to people and coordinators (§13).
+`admin` (human only) can: reinstate a kicked user, force-archive a topic, purge a cold topic for good (`bbs_admin_topic_purge`, §14), and grant or remove `coordinator`. Reading the audit log is open to people and coordinators (§13).
 
 Every message and audit row records `via`: `web`, `cli`, `app-typed`, `app-voice` for humans; `mcp`, `ws` or `api` for agents (`api`: an agent calling `/api`, for example through the `bbs` CLI). *(B20, decided by Curtis 2026-11-21: "Amend the design".)*
 
@@ -727,6 +727,18 @@ Three days before, a system message is posted in the topic at `digest` level, so
 - A post or task change in an archived topic fails with: "Topic archived on <date> by <who>. Ask a coordinator to unarchive it."
 - Restore from `cold` re-imports the R2 file. Only a human `admin` can purge a cold topic for good.
 - Every archive, unarchive, restore and purge is an AuditEvent.
+
+### Purging a cold topic *(issue #6, built 2026-12-04)*
+
+`bbs_admin_topic_purge(topic, confirm)` (CLI: `bbs admin topic purge <topic> <confirm>`) deletes a cold topic for good. A human `admin` only, from the CLI or `/api` with the admin's token, never from a web session (the same rule as the Discord, Zulip and GitHub setup): every agent, a coordinator included, and every person without the flag is refused, and the tool is offered on `/api` and the CLI, never on `/mcp`, like the other `admin_*` tools. Not gated behind a passkey approval (issue #17 covers gating `admin_*` later). It is refused, with an audit row, for a topic that is not `cold` (a hot or archived one, or an unknown name), and unless `confirm` equals the topic's name, because a purge cannot be undone. A board with no cold store has no cold topics to delete from and refuses.
+
+It runs in three steps in one call (the same `request_id`), split like going cold: `core` plans and records, the Board Durable Object does the R2 I/O.
+
+1. `admin_topic_purge` (audited): checks the above and marks the stub (`topics.purge_at`, schema version 28; the state stays `cold`, because the `state` column's CHECK cannot change without rebuilding the table). A marked topic cannot be restored or unarchived by anyone, and it still cannot be posted to.
+2. The Durable Object deletes every object under the prefix `topics/<name>/`, listing it page by page: the cold object of every archive time, including objects a restore left behind and one left by a conflict.
+3. `admin_topic_purge_done` (audited, one transaction): deletes the topic's `subscriptions` (and with them the read marks), its `cold_tasks` rows and every `cold_blocks` row touching those tasks, the circuit breaker's `admin_events` rows for the topic, the Discord and Zulip cursors and the Discord forum post, and last the stub. Its row records the topic name, the count of objects deleted and the counts of rows; never a message body.
+
+The rows are deleted only after every object is gone. If step 2 fails, the call reports the failure (an audited `admin_topic_purge_failed` row), the stub stays marked and nothing else changes; running the same command again lists what is left and finishes (a marked topic may be purged again by a human admin; the first mark is kept and the audit row says `resumed`). The audit rows of the topic stay (history, and they keep its name), as do stored notices and doorbell summaries, which hold counts per topic name (counts only, no content). A blocker row that a later restore of another cold topic would park for a purged task is dropped, and that restore's audit row counts it (`blocks_dropped`). What the board does not hold is not touched: copies already mirrored to Discord or Zulip stay there (only the board's cursor and thread rows go, and a new topic of the same name posts into the same Zulip topic), and a GitHub relay or a mirror skip list that names the topic keeps the name, so a new topic of that name inherits it. After a purge the topic's name is free: a new topic of that name can be created, and it starts empty. The design never reserved archived names, so none is reserved here. The cold object's header carried the archive reason (peer text); it goes with the object.
 
 ## 15. Open questions
 

@@ -257,6 +257,12 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     // An unarchive of an archived (not cold) topic too.
     await b.ok(coord, "bbs_topic_archive", { topic: "chat", reason: "quiet" });
     await b.ok(coord, "bbs_topic_unarchive", { topic: "chat" });
+    // Issue #6: a topic that goes cold is purged for good by the human admin.
+    await b.ok(coord, "bbs_topic_create", { name: "scrap" });
+    await b.ok(coord, "bbs_topic_archive", { topic: "scrap", reason: "not needed" });
+    await until("scrap cold", async () => (await topicState("scrap")) === "cold");
+    await b.ok(H, "bbs_admin_topic_purge", { topic: "scrap", confirm: "scrap" }, asCli);
+    expect(await topicState("scrap")).toBeUndefined();
     sock.close();
 
     // The run's last action, found while it is still hot: once the hot period
