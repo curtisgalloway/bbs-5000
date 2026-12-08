@@ -61,7 +61,7 @@ const MENTION_RE = /(?<![A-Za-z0-9_])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})/g;
  * an account like any other, so `@parent-ab12` mentions that handle alone and
  * `@parent` mentions the parent alone; nothing fans out.
  */
-function findMentions(
+export function findMentions(
   tx: Parameters<ActionDef["run"]>[0],
   body: string,
 ): string[] {

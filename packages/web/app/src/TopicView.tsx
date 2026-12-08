@@ -107,8 +107,8 @@ function MessageItem(props: { m: Message; me: string; quoted: Message | undefine
  * (description, unread count) comes from the board read the app already makes,
  * so this view reads only the messages.
  */
-export function TopicView(props: { name: string; me: string; topic: Topic | null; pending: number[]; onMarkedRead: (topic: string, through: number) => void }) {
-  const { name, me, topic, pending, onMarkedRead } = props;
+export function TopicView(props: { name: string; me: string; topic: Topic | null; pending: number[]; onMarkedRead: (topic: string, through: number) => void; onFollowChanged: (topic: string, level: "digest" | "off") => void }) {
+  const { name, me, topic, pending, onMarkedRead, onFollowChanged } = props;
   const env = useEnv();
   const toast = useToast();
   const report = useReport();
@@ -123,6 +123,7 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
   const [text, setText] = useState("");
   const [replying, setReplying] = useState<Replying | null>(null);
   const [posting, setPosting] = useState(false);
+  const [following, setFollowing] = useState(false);
 
   const unread = useRef(topic?.unread);
   unread.current = topic?.unread;
@@ -204,6 +205,26 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
     }
   };
 
+  // Following a topic is its subscription level: `off` shows no unread count and keeps the topic off
+  // Home, while an @mention of the person there still shows. Not offered for the Lobby, the admin log
+  // or a topic that is not active.
+  const followed = topic !== null && (topic.level === "wake" || topic.level === "digest");
+  const canFollow = topic !== null && topic.state === "active" && name !== "Lobby" && name !== "admin-log";
+  const setFollow = async (level: "digest" | "off") => {
+    if (following) return;
+    setFollowing(true);
+    try {
+      await env.call("bbs_subscribe", { topic: name, level });
+      onFollowChanged(name, level);
+      toast(level === "off" ? `Stopped following #${name}` : `Following #${name}`);
+    } catch (err) {
+      // The header stays as it was.
+      report("Not changed", err);
+    } finally {
+      setFollowing(false);
+    }
+  };
+
   const data = poll.data;
   const canPost = data !== null && name !== "admin-log" && data.state === "active";
   const messages = data?.messages ?? [];
@@ -219,6 +240,14 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
           <p className="muted small">
             <strong>Standing</strong>: {topic.standing}
             {topic.standing_by ? ` (${topic.standing_by}, ${ago(Date.now(), topic.standing_at)})` : null}
+          </p>
+        ) : null}
+        {canFollow ? (
+          <p className="muted small">
+            {followed ? "Following." : "Not following: new messages here are not flagged."}{" "}
+            <button type="button" className="ghost small" disabled={following} onClick={() => void setFollow(followed ? "off" : "digest")}>
+              {followed ? "Stop following" : "Follow"}
+            </button>
           </p>
         ) : null}
       </MainHead>
@@ -278,8 +307,23 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
             aria-label={`Message #${name}`}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // Cmd-Return or Ctrl-Return posts through the form's own submit; plain Return stays a newline.
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
           />
-          <button type="submit" className="primary" disabled={posting}>Post</button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={posting}
+            title="Post (⌘Return or Ctrl+Return)"
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+          >
+            Post
+          </button>
         </form>
       ) : null}
     </section>

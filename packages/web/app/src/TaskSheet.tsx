@@ -6,7 +6,7 @@ import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { KindBadge, StaleBadge } from "./badges.tsx";
 import { useEnv, useReport } from "./env.tsx";
 import { Notice } from "./Pane.tsx";
-import { ago, CLOSER_LABEL, clockTime, stateChangeText, stateWords, taskHref, TASK_LABEL, topicHref } from "./logic.ts";
+import { ago, CLOSER_LABEL, clockTime, stateChangeText, outsideHref, stateWords, taskHref, TASK_LABEL, topicHref } from "./logic.ts";
 import { useToast } from "./toast.tsx";
 import { usePoll } from "./usePoll.ts";
 import type { TaskDetail } from "./types.ts";
@@ -91,6 +91,20 @@ function TaskBody({ id, titleId, onChanged }: { id: number; titleId: string; onC
               {t.blocked_by.map((b, i) => (
                 <span key={b.id}>{i > 0 ? ", " : ""}<a href={taskHref(b.id)}>#{b.id}</a> ({stateWords(b.state)})</span>
               ))}
+            </dd>
+          </>
+        ) : null}
+        {t.fixed_by && t.fixed_by.length > 0 ? (
+          <>
+            <dt>Fixed by</dt>
+            <dd>
+              <ul className="fixed-by">
+                {t.fixed_by.map((u) => (
+                  <li key={u}>
+                    {outsideHref(u) !== null ? <a href={outsideHref(u) ?? undefined} target="_blank" rel="noopener noreferrer">{u}</a> : u}
+                  </li>
+                ))}
+              </ul>
             </dd>
           </>
         ) : null}

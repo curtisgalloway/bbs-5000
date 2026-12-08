@@ -28,7 +28,13 @@
  *     "mcp_servers": [{ "name": "app", "url": "https://app.example.com/mcp",
  *                       "token_env": "APP_AGENT_TOKEN" }] }
  *
- * The prompt path is relative to the profile file. Tokens never go in the file. What stays for a human admin: `bbs admin cloud enable <handle>`
+ * The prompt path is relative to the profile file. Tokens never go in the file.
+ * A profile may also set "model" and "budget_cents" for its handle (the
+ * per-handle environment variables still win, and a profile's values win over
+ * --model and --budget-cents). A handle other than coordinator with no --profile uses
+ * packages/claude-receiver/profiles/<handle>.json when that file exists, so a
+ * deploy launcher that passes only handles still gives each its own profile.
+ * What stays for a human admin: `bbs admin cloud enable <handle>`
  * and registering the receiver (printed at the end).
  */
 
@@ -165,6 +171,31 @@ function strong(v: string | undefined): v is string {
 export interface Profile {
   system: string;
   servers: { name: string; url: string; tokenEnv: string }[];
+  model?: string;
+  budgetCents?: number;
+}
+
+/** Where a handle's profile is found when no --profile names one. */
+export const PROFILE_DIR = "packages/claude-receiver/profiles";
+
+/**
+ * The profile file for each handle: its --profile, else PROFILE_DIR/<handle>.json
+ * when that file can be read. Handles are checked names, so the path stays in PROFILE_DIR.
+ */
+export function profilePaths(o: Options, readFile: Deps["readFile"]): Record<string, string> {
+  const out: Record<string, string> = { ...o.profiles };
+  for (const h of o.handles) {
+    // The coordinator's prompt is its own file; a stray profile never replaces it unasked.
+    if (Object.hasOwn(out, h) || h === "coordinator") continue;
+    const path = `${PROFILE_DIR}/${h}.json`;
+    try {
+      readFile(path);
+    } catch {
+      continue;
+    }
+    out[h] = path;
+  }
+  return out;
 }
 
 const COORDINATOR_PROMPT = "packages/claude-receiver/coordinator-system-prompt.md";
@@ -182,7 +213,7 @@ export function loadProfile(path: string, readFile: Deps["readFile"]): Profile {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad("must be a JSON object");
   const p = raw as Record<string, unknown>;
   for (const k of Object.keys(p)) {
-    if (k !== "system_prompt_file" && k !== "mcp_servers") throw bad(`unknown key "${k}"`);
+    if (!["system_prompt_file", "mcp_servers", "model", "budget_cents"].includes(k)) throw bad(`unknown key "${k}"`);
   }
   if (typeof p.system_prompt_file !== "string" || p.system_prompt_file === "") throw bad("system_prompt_file is required");
   // Kept inside the profile's folder, so a profile cannot upload another file as a prompt.
@@ -217,7 +248,18 @@ export function loadProfile(path: string, readFile: Deps["readFile"]): Profile {
   } catch (err) {
     throw bad((err as Error).message);
   }
-  return { system, servers };
+  const out: Profile = { system, servers };
+  if (p.model !== undefined) {
+    if (typeof p.model !== "string" || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(p.model)) throw bad("model must be a model id such as claude-sonnet-5-5");
+    out.model = p.model;
+  }
+  if (p.budget_cents !== undefined) {
+    if (typeof p.budget_cents !== "number" || !Number.isInteger(p.budget_cents) || p.budget_cents < 1 || p.budget_cents > 1000) {
+      throw bad("budget_cents must be a whole number from 1 to 1000");
+    }
+    out.budgetCents = p.budget_cents;
+  }
+  return out;
 }
 
 interface Inputs {
@@ -247,9 +289,10 @@ export function readInputs(o: Options, env: Deps["env"], profiles: Record<string
     const t = env[tokenVar(h)];
     if (!t) missing.push(tokenVar(h));
     else tokens[h] = t;
-    models[h] = env[modelVar(h)] || o.model;
+    const profile = Object.hasOwn(profiles, h) ? profiles[h] : undefined;
+    models[h] = env[modelVar(h)] || profile?.model || o.model;
     const b = env[budgetVar(h)];
-    if (b === undefined || b === "") budgets[h] = o.budgetCents;
+    if (b === undefined || b === "") budgets[h] = profile?.budgetCents ?? o.budgetCents;
     else {
       const n = Number(b);
       if (!Number.isInteger(n) || n < 1 || n > 1000) throw new StepError(EXIT.usage, `${budgetVar(h)} must be a whole number from 1 to 1000`);
@@ -306,7 +349,8 @@ const wrangler = (...args: string[]) => ["--no-install", "wrangler", ...args];
 export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const h = hosts(o.domain);
   const profiles: Record<string, Profile> = {};
-  for (const [handle, path] of Object.entries(o.profiles)) profiles[handle] = loadProfile(path, deps.readFile);
+  const paths = profilePaths(o, deps.readFile);
+  for (const [handle, path] of Object.entries(paths)) profiles[handle] = loadProfile(path, deps.readFile);
   const input = readInputs(o, deps.env, profiles);
   const own = <T>(r: Record<string, T>, k: string): T | undefined => (Object.hasOwn(r, k) ? r[k] : undefined);
   // Every profile against the real board URL, before anything changes.
@@ -326,7 +370,7 @@ export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
     deps.log(
       p === undefined
         ? `  ${handle}: coordinator prompt, board tools only`
-        : `  ${handle}: profile ${o.profiles[handle]}, board tools${p.servers.map((m) => ` + ${m.name} (${m.url})`).join("")}`,
+        : `  ${handle}: profile ${paths[handle]}, board tools${p.servers.map((m) => ` + ${m.name} (${m.url})`).join("")}`,
     );
   }
   if (o.dryRun) {

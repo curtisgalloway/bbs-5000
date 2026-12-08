@@ -51,6 +51,7 @@ import {
 import { ADMIN_LOG } from "../schema.ts";
 import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
 import { closerRefusal, closersOf, reviewOf } from "./review.ts";
+import { findMentions } from "./messages.ts";
 
 export type TaskState =
   | "open"
@@ -387,6 +388,35 @@ export function cancelForArchive(
  * cloud-woken coordinator starts. Nothing is recorded when there is no coordinator: unlike a stale lease,
  * a review with nobody to tell is not news. The assignee is skipped (it cannot close its own task).
  */
+/**
+ * Tell every user a task comment @mentions, as a post's @mention does: it rings an agent (an adapter
+ * doorbell or a cloud wake) and waits in a person's notices (Curtis, 2026-12-08: "a @mention in a task
+ * should also wake the agent"). The assignee already gets the comment as `task_comment`, and the
+ * author is never told.
+ */
+function mentionNotices(tx: Tx, task: TaskRow, body: string, notices: Notices): void {
+  if (body === "") return;
+  for (const handle of findMentions(tx, body)) {
+    if (handle === task.assignee) continue;
+    notices.add(handle, "mentioned", "task_mention", task, true);
+  }
+}
+
+/**
+ * Finished work on a task a person holds (Curtis, 2026-12-08). Agents file tasks for a person when a
+ * step needed them, then often do the step themselves; they could only comment "ready to close",
+ * because only the holder, the creator, a coordinator or a person could change the task, so it sat on
+ * the person's list. An agent in the topic may now send such a task for review: from `assigned` it
+ * passes through `in_progress`, so the agent is recorded as the submitter and cannot also close it.
+ * The coordinator is rung as for any review and checks the evidence; anyone may move it back.
+ */
+function isPersonsTaskForReview(tx: Tx, task: TaskRow, to: TaskState): boolean {
+  if (to !== "in_review" || tx.actor.kind !== "agent" || task.assignee === null) return false;
+  if (task.state !== "assigned" && task.state !== "in_progress") return false;
+  const holder = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", task.assignee);
+  return holder?.kind === "human" && inTopic(tx, tx.actor.handle, task.topic);
+}
+
 function askCoordinatorToReview(tx: Tx, task: TaskRow, notices: Notices): void {
   if (!closersOf(getTopic(tx, task.topic)).includes("coordinator")) return;
   if (!tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")) return;
@@ -507,6 +537,91 @@ function block(tx: Tx, p: Params): { value: unknown; audit: ReturnType<ActionDef
   };
 }
 
+/** At most this many `fixed_by` links on one task, and this many characters in one. */
+export const MAX_TASK_LINKS = 20;
+export const MAX_TASK_LINK_LENGTH = 1000;
+
+/**
+ * A `fixed_by` list from the call: absolute http(s) URLs, stored in the URL
+ * parser's form (so what is stored, shown and linked is the same text, and
+ * `HTTPS://Host/x` and `https://host/x` are one link), duplicates dropped. The board checks only that each is a URL; what it points at is for
+ * the agents that read it (no forge is special here).
+ */
+function optLinks(p: Params, key: string): string[] | undefined {
+  const raw = p[key];
+  if (raw === undefined) return undefined;
+  const list = typeof raw === "string" ? [raw] : raw;
+  if (!Array.isArray(list)) throw new BbsError("bad_request", `${key} must be a list of URLs`);
+  if (list.length > MAX_TASK_LINKS) throw new BbsError("bad_request", `at most ${MAX_TASK_LINKS} links in ${key}`);
+  const out: string[] = [];
+  for (const v of list) {
+    if (typeof v !== "string") throw new BbsError("bad_request", `${key} must be a list of URLs`);
+    const url = v.trim();
+    if (url === "" || url.length > MAX_TASK_LINK_LENGTH) {
+      throw new BbsError("bad_request", `each link in ${key} is 1 to ${MAX_TASK_LINK_LENGTH} characters`);
+    }
+    // No spaces, controls or bidirectional marks: a link is shown as written.
+    // Zero-width characters too: the parser drops them from a host, so the text would differ from the link.
+    if (/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u.test(url)) {
+      throw new BbsError("bad_request", `${key}: a link may not contain spaces or control characters`);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new BbsError("bad_request", `${key}: not a URL: ${url.slice(0, 80)}`);
+    }
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+      throw new BbsError("bad_request", `${key}: links must be http(s) URLs with no user name or password`);
+    }
+    const href = parsed.href;
+    if (href.length > MAX_TASK_LINK_LENGTH) {
+      throw new BbsError("bad_request", `each link in ${key} is 1 to ${MAX_TASK_LINK_LENGTH} characters`);
+    }
+    if (!out.includes(href)) out.push(href);
+  }
+  return out;
+}
+
+/** A task's `fixed_by` links, in the order they were added. */
+export function linksOf(tx: Pick<Tx, "sql">, task: number): string[] {
+  return tx.sql
+    .all<{ url: string }>(
+      "SELECT url FROM task_links WHERE task = ? AND kind = 'fixed_by' ORDER BY added_at, rowid",
+      task,
+    )
+    .map((r) => r.url);
+}
+
+/** Adds links a task does not have yet; returns the ones added. Refuses to pass MAX_TASK_LINKS. */
+function addLinks(tx: Tx, task: number, urls: readonly string[]): string[] {
+  const have = linksOf(tx, task);
+  const fresh = urls.filter((u) => !have.includes(u));
+  if (have.length + fresh.length > MAX_TASK_LINKS) {
+    throw new BbsError("conflict", `task ${task} would have more than ${MAX_TASK_LINKS} fixed_by links; remove some first`);
+  }
+  for (const url of fresh) {
+    tx.sql.exec(
+      "INSERT INTO task_links (task, kind, url, added_by, added_at) VALUES (?, 'fixed_by', ?, ?, ?)",
+      task,
+      url,
+      tx.actor.handle,
+      tx.now,
+    );
+  }
+  return fresh;
+}
+
+/** The task comment that records a change of links, kept within a comment's length. */
+function linkNote(tx: Tx, added: readonly string[], removed: readonly string[] = []): string {
+  const parts: string[] = [];
+  if (added.length) parts.push(`fixed by: ${added.join(" ")}`);
+  if (removed.length) parts.push(`no longer fixed by: ${removed.join(" ")}`);
+  const note = parts.join("; ");
+  const max = tx.config.maxTaskCommentLength;
+  return note.length <= max ? note : `${note.slice(0, max - 40)} … (full list: the task's fixed_by)`;
+}
+
 function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
   return {
     id: Number(t.id),
@@ -522,6 +637,7 @@ function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
     created_at: Number(t.created_at),
     updated_at: Number(t.updated_at),
     blocked_by: blockersOf(tx, Number(t.id)),
+    fixed_by: linksOf(tx, Number(t.id)),
   };
 }
 
@@ -562,6 +678,7 @@ export const taskCreate: ActionDef = {
     const title = reqLabel(p, "title", tx.config.maxTaskTitleLength).trim();
     if (title === "") throw new BbsError("bad_request", "title is empty");
     const description = optString(p, "description", tx.config.maxTaskCommentLength) ?? "";
+    const fixedBy = optLinks(p, "fixed_by") ?? [];
     if (topic === ADMIN_LOG) throw denied(`#${ADMIN_LOG} is written by the board only`);
     requireActiveTopic(getTopic(tx, topic));
     requireInTopic(tx, topic);
@@ -577,13 +694,15 @@ export const taskCreate: ActionDef = {
     );
     if (!row) throw new BbsError("internal", "task insert returned no row");
     const task = getTask(tx, Number(row.id));
+    const added = addLinks(tx, task.id, fixedBy);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
     return {
       value: { task: taskView(tx, task) },
       audit: {
         targetType: "task",
         targetId: String(task.id),
         topic,
-        detail: { to: "open", title_length: title.length },
+        detail: { to: "open", title_length: title.length, ...(added.length ? { fixed_by_added: added.length } : {}) },
       },
     };
   },
@@ -770,14 +889,36 @@ function requireMayClose(tx: Tx, task: TaskRow): void {
  * assignee or the agent that submitted it for review (the actor of its latest
  * `in_progress>in_review` move, read from the state-change comments), so
  * handing the task on cannot get round the rule. A coordinator agent gets no
- * exception. A past holder who did not submit it may approve. A person may
+ * exception for a task it holds. A past holder who did not submit it may approve. A person may
  * always approve, even their own task (decided by Curtis 2026-11-25: "a
- * person can close their own task, yes"). Compared by token (issue #98, the
+ * person can close their own task, yes"). A coordinator may close a person's
+ * task that it submitted and never held (2026-12-08, `coordinatorClosesPersonsTask`). Compared by token (issue #98, the
  * coordinator's choice): two handles of one token, a token's own handle and
  * its session handles, count as one agent, so they cannot approve each
  * other's work. Two connector chats of one connector are the exception
  * (`sameAgent`): each is its own conversation, so one may review another.
  */
+/**
+ * A coordinator that sent a person's task for review, on the strength of an agent's recorded result,
+ * did not do that work, so it may close it (Curtis, 2026-12-08: a person's task whose step is done
+ * must not sit on their list). Only when it submitted the task itself (not another handle of its
+ * token), a person holds the task, and the coordinator never held it, so handing a task on still
+ * cannot get round the rule.
+ */
+function coordinatorClosesPersonsTask(tx: Tx, task: TaskRow, submitter: string | undefined): boolean {
+  const me = tx.actor.handle;
+  if (!tx.actor.isCoordinator || submitter !== me || task.assignee === null) return false;
+  const holder = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", task.assignee);
+  if (holder?.kind !== "human") return false;
+  const held = tx.sql.one(
+    "SELECT 1 AS x FROM task_comments WHERE task = ? AND (body = ? OR body = ?)",
+    task.id,
+    `assigned to ${me}`,
+    `claimed by ${me}`,
+  );
+  return held === undefined;
+}
+
 function requireNotOwnReview(tx: Tx, task: TaskRow): void {
   if (tx.actor.kind === "human") return;
   const me = tx.actor.parent ?? tx.actor.handle;
@@ -792,7 +933,7 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
      ORDER BY id DESC LIMIT 1`,
     task.id,
   );
-  if (sameAgent(tx, submitter?.author, me)) {
+  if (sameAgent(tx, submitter?.author, me) && !coordinatorClosesPersonsTask(tx, task, submitter?.author)) {
     const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
     throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
   }
@@ -813,6 +954,7 @@ export const taskUpdate: ActionDef = {
       throw new BbsError("bad_request", `state is required (${TASK_STATES.join(", ")})`);
     }
     if (to === "blocked") {
+      if (p.fixed_by !== undefined) throw new BbsError("bad_request", "fixed_by does not go with state blocked; use bbs_task_fixed_by");
       const r = block(tx, p);
       return { value: r.value, audit: r.audit, notifications: r.notices.list };
     }
@@ -821,14 +963,26 @@ export const taskUpdate: ActionDef = {
     }
     const id = reqTaskId(p);
     const comment = optString(p, "comment", tx.config.maxTaskCommentLength) ?? "";
+    const fixedBy = optLinks(p, "fixed_by") ?? [];
     const task = getTask(tx, id);
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
     // Closing a reviewed task follows the topic's closers (coordinator, reviewer agent, person; all three by
     // default), not the manager rule: a reviewer need not hold or have made the task (issue #87, "Anyone but
     // assignee"). `requireNotOwnReview` below still refuses the assignee and the submitter.
+    const forPerson = isPersonsTaskForReview(tx, task, to);
     if (to === "done" && task.state === "in_review") requireMayClose(tx, task);
-    else requireManager(tx, task);
+    else if (!forPerson) requireManager(tx, task);
+    if (forPerson && task.state === "assigned") {
+      setState(tx, task, "in_progress", tx.actor.handle, "");
+      const started = getTask(tx, id);
+      const notices = new Notices(tx);
+      const after = setState(tx, started, "in_review", tx.actor.handle, comment);
+      notices.add(after.assignee, "assignee", "task_comment", after, true);
+      mentionNotices(tx, after, comment, notices);
+      askCoordinatorToReview(tx, after, notices);
+      return changed(tx, task, after, notices);
+    }
     if (to !== "cancelled" && !UPDATE_TRANSITIONS[task.state].includes(to)) {
       const hint =
         task.state === "blocked"
@@ -843,16 +997,72 @@ export const taskUpdate: ActionDef = {
     }
     if (to === "done") requireNotOwnReview(tx, task);
     const notices = new Notices(tx);
+    // Links first, so the coordinator rung below already sees them.
+    const added = addLinks(tx, task.id, fixedBy);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
     const after = setState(tx, task, to, tx.actor.handle, comment, {
       prior: to === "cancelled" ? task.prior_state : null,
     });
     notices.add(after.assignee, "assignee", "task_comment", after, true);
+    mentionNotices(tx, after, comment, notices);
     // A task sent for review rings the coordinator when the topic lets it close reviewed tasks, so it can
     // check the work and close it without anyone having to @mention it (Curtis, 2026-12-06: the cloud
     // coordinator should mark finished tasks done). The assignee is skipped: it cannot close its own task.
     if (to === "in_review") askCoordinatorToReview(tx, after, notices);
     if (to === "done" || to === "cancelled") afterFinished(tx, after, notices);
-    return changed(tx, task, after, notices);
+    return changed(tx, task, after, notices, {}, added.length ? { fixed_by_added: added.length } : {});
+  },
+};
+
+/**
+ * `bbs_task_fixed_by`: add or remove a task's `fixed_by` links (the changes
+ * that finish it, on any forge). Same people as a state change: the assignee,
+ * the creator, a coordinator or a person. Adding a link to a task in review
+ * rings the coordinator, as a comment does.
+ */
+export const taskFixedBy: ActionDef = {
+  name: "task_fixed_by",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const id = reqTaskId(p);
+    const add = optLinks(p, "add") ?? [];
+    const remove = optLinks(p, "remove") ?? [];
+    if (add.length === 0 && remove.length === 0) {
+      throw new BbsError("bad_request", "give add, remove or both");
+    }
+    const task = getTask(tx, id);
+    // A finished task's links are the record it was closed on: they stay as they are.
+    requireUnfinished(task);
+    requireActiveTopic(getTopic(tx, task.topic));
+    requireManager(tx, task);
+    const removed: string[] = [];
+    for (const url of remove) {
+      const gone = tx.sql.all(
+        "DELETE FROM task_links WHERE task = ? AND kind = 'fixed_by' AND url = ? RETURNING url",
+        id,
+        url,
+      );
+      if (gone.length) removed.push(url);
+    }
+    const added = addLinks(tx, id, add);
+    const notices = new Notices(tx);
+    if (added.length || removed.length) {
+      addComment(tx, id, tx.actor.handle, linkNote(tx, added, removed), null);
+      tx.sql.exec("UPDATE tasks SET updated_at = ? WHERE id = ?", tx.now, id);
+      notices.add(task.assignee, "assignee", "task_comment", task, true);
+      if (added.length && task.state === "in_review") askCoordinatorToReview(tx, task, notices);
+    }
+    return {
+      value: { task: taskView(tx, getTask(tx, id)), added, removed },
+      audit: {
+        targetType: "task",
+        targetId: String(id),
+        topic: task.topic,
+        detail: { added: added.length, removed: removed.length, notify: notices.summary() },
+      },
+      notifications: notices.list,
+    };
   },
 };
 
@@ -887,6 +1097,7 @@ export const taskComment: ActionDef = {
     }
     const notices = new Notices(tx);
     notices.add(task.assignee, "assignee", "task_comment", task, true);
+    mentionNotices(tx, task, body, notices);
     // News on a task in review (a PR merged, a deploy done) may make it ready to close: ring the
     // coordinator again, as the move to review did.
     if (task.state === "in_review") askCoordinatorToReview(tx, task, notices);

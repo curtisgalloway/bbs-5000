@@ -186,3 +186,7 @@ section:first-child > .group { margin-top: 4px; }
 }
 
 @media (prefers-reduced-motion: reduce) { .sheet, .toast { animation: none; } }
+
+/* A task's fixed_by links: one per line, long URLs wrap. */
+.fixed-by { margin: 0; padding: 0; list-style: none; }
+.fixed-by a { overflow-wrap: anywhere; }

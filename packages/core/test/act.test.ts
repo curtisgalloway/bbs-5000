@@ -125,6 +125,7 @@ function scenario(f: Fixture) {
     { as: "alice", action: "task_comment", params: { task: 1, body: "x" }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_block", params: { task: 1, blocked_by: [2] }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_unblock", params: { task: 1, blocked_by: 2 }, target: ["task", "1"], audited: true },
+    { as: "alice", action: "task_fixed_by", params: { task: 1, add: ["https://forge.test/pr/1"] }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_list", params: {}, target: ["task", null], audited: false },
     { as: ADMIN, action: "audit", params: {}, target: ["audit", "(none)"], audited: true },
     // M5: human admin powers, and whoami (a read).

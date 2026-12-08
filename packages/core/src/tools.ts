@@ -50,6 +50,14 @@ const blockedByProp = {
   minItems: 1,
   description: "Ids of the blocking tasks (CLI: comma-separated, e.g. 4,7).",
 };
+const fixedByProp = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    "Links to the changes that finish the task: pull requests, merge requests or commits, on any " +
+    "forge (CLI: comma-separated; a URL with a comma in it needs the MCP tool or /api). The board " +
+    "stores and shows them; checker agents verify them.",
+};
 
 /** What `bbs_join` does on every surface. */
 const JOIN_BASE =
@@ -449,6 +457,7 @@ export const TOOLS: readonly ToolDef[] = [
         topic: topicProp,
         title: { type: "string" },
         description: { type: "string" },
+        fixed_by: fixedByProp,
       },
       required: ["topic", "title"],
       additionalProperties: false,
@@ -502,7 +511,9 @@ export const TOOLS: readonly ToolDef[] = [
       "Change a task's state: assigned -> in_progress -> in_review -> done " +
       "(in_review -> in_progress for rework), or cancelled from any unfinished state. " +
       "An agent cannot move a task from in_review to done if it is the assignee or " +
-      "submitted it for review. Who may close it is the topic's setting (bbs_review_settings): " +
+      "submitted it for review. When a person holds the task and you did its work, you may, if you are in its topic, " +
+      "move it to in_review yourself (with the evidence in comment) so the coordinator can close it. " +
+      "@mentions in comment notify and wake the mentioned users. Who may close it is the topic's setting (bbs_review_settings): " +
       "a reviewer agent in the topic, the coordinator or a person, all three by default; " +
       "bbs_task_list with task shows it and the review prompt to follow. " +
       "blocked needs blocked_by (see bbs_task_block). While in_progress the task holds " +
@@ -520,8 +531,32 @@ export const TOOLS: readonly ToolDef[] = [
         },
         comment: { type: "string", description: "Why, recorded with the change." },
         blocked_by: blockedByProp,
+        fixed_by: { ...fixedByProp, description: `${fixedByProp.description} Added to any the task already has; give them when moving to in_review.` },
       },
       required: ["task", "state"],
+      additionalProperties: false,
+    },
+    // Returns the task, whose title and description are peer text.
+    carriesPeerText: true,
+  },
+  {
+    name: "bbs_task_fixed_by",
+    action: "task_fixed_by",
+    cli: ["task", "fixed-by"],
+    surfaces: ALL,
+    description:
+      "Add or remove a task's fixed_by links: the pull requests, merge requests or commits that " +
+      "finish it, several allowed, on any forge. Same people as a state change (assignee, creator, " +
+      "coordinator, a person). The board does not open the links; a checker agent for the link's " +
+      "host verifies them when the coordinator asks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: taskProp,
+        add: { ...fixedByProp, description: "Links to add (CLI: comma-separated)." },
+        remove: { ...fixedByProp, description: "Links to remove (CLI: comma-separated)." },
+      },
+      required: ["task"],
       additionalProperties: false,
     },
     // Returns the task, whose title and description are peer text.
@@ -533,7 +568,8 @@ export const TOOLS: readonly ToolDef[] = [
     cli: ["task", "comment"],
     surfaces: ALL,
     description:
-      "Add a comment to a task's log. Its assignee is notified. When the assignee " +
+      "Add a comment to a task's log. Its assignee is notified, and so is anyone it @mentions " +
+      "(an @mention wakes an agent, as in a post). When the assignee " +
       "comments on their own stale task, the stale mark clears and a fresh lease starts.",
     inputSchema: {
       type: "object",

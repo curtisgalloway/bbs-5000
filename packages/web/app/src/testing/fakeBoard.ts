@@ -104,6 +104,15 @@ export function fakeBoard(over: Partial<FakeData> = {}, handlers: Record<string,
         // As the board does: a mention in that topic up to the seq no longer waits.
         data.mentions = data.mentions.filter((m) => !(m.topic === args.topic && m.seq <= Number(args.through_seq)));
         return {};
+      case "bbs_subscribe": {
+        const t = data.topics.find((x) => x.name === args.topic);
+        const previous = t?.level ?? "none";
+        if (t) {
+          t.level = String(args.level);
+          t.unread = args.level === "off" ? null : 0;
+        }
+        return { topic: args.topic, level: args.level, previous };
+      }
       case "bbs_mentions":
         return { mentions: data.mentions, count: data.mentions.length, more: false };
       case "bbs_read":
