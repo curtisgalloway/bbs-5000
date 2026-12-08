@@ -47,7 +47,7 @@ import { BbsError, denied, type ActionDef, type ActionOutcome, type AdminNotific
 import { adminLog } from "./admin.ts";
 import { requestApproval } from "./approval.ts";
 import { humanAdmins } from "./users.ts";
-import { getTopic, insertMessage, LOBBY, topicMaxSeq, type TopicRow } from "./common.ts";
+import { getTopic, insertMessage, isTopicModerator, LOBBY, topicMaxSeq, type TopicRow } from "./common.ts";
 import { cancelForArchive, inTopic, Notices, type TaskRow } from "./tasks.ts";
 
 /** Task states that keep a topic from being archived (design §14). */
@@ -259,7 +259,7 @@ export const topicKeep: ActionDef = {
 
 /**
  * `bbs_topic_describe(topic, description)`: replace an active topic's
- * description. A coordinator, a human admin, or the topic's creator. Agents
+ * description. A coordinator, a human admin, the topic's moderator, or the topic's creator. Agents
  * pick a topic by its description (which repositories it covers), so it must
  * be possible to keep it current. The Lobby and `#admin-log` are the board's.
  */
@@ -274,8 +274,8 @@ export const topicDescribe: ActionDef = {
     const topic = getTopic(tx, name);
     if (NEVER_ARCHIVED.has(topic.name)) throw denied(`#${topic.name} is the board's own; its description is fixed`);
     const a = tx.actor;
-    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle)) {
-      throw denied("only the topic's creator, a coordinator or a human admin can change its description");
+    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle || isTopicModerator(tx, topic))) {
+      throw denied("only the topic's creator, a coordinator, its moderator or a human admin can change its description");
     }
     if (topic.state !== "active") {
       throw new BbsError("conflict", `#${topic.name} is ${topic.state}; unarchive it first`);
@@ -331,7 +331,7 @@ export const topicStanding: ActionDef = {
     const topic = getTopic(tx, name);
     if (NEVER_ARCHIVED.has(topic.name)) throw denied(`#${topic.name} is the board's own; it has no standing`);
     const a = tx.actor;
-    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle || inTopic(tx, a.handle, topic.name))) {
+    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle || isTopicModerator(tx, topic) || inTopic(tx, a.handle, topic.name))) {
       throw denied(`you are not in #${topic.name}; subscribe to it first`);
     }
     if (topic.state !== "active") {

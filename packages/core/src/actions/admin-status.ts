@@ -32,7 +32,7 @@ import { userStatusSql } from "../schema.ts";
 import { asParams } from "../params.ts";
 import { denied, type ActionDef, type Tx } from "../types.ts";
 import { exportState, oldestUnexportedAt } from "./audit-export.ts";
-import { currentWakeBudget } from "../notify.ts";
+import { currentWakeBudget, wakeBudgetLimit } from "../notify.ts";
 
 /** A span as words: "under a minute", "12 min", "3 h 5 min", "2 d 4 h". */
 export function formatSpan(ms: number): string {
@@ -252,7 +252,7 @@ export const adminStatus: ActionDef = {
         wake_budget: isAgent
           ? {
               used: budget?.rung ?? 0,
-              limit: cfg.wakeBudgetPerHour,
+              limit: wakeBudgetLimit(tx, u.handle),
               window_ends_at: budget ? budget.start + cfg.wakeBudgetWindowMs : null,
             }
           : null,

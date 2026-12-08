@@ -485,7 +485,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Assign a task to a user who is in its topic (subscribed at wake or digest). " +
       "The assignee is notified whatever their subscription level, and so is the " +
       "previous assignee, if any. A task someone else holds (assigned, in_progress, " +
-      "blocked or in_review) can be reassigned only by a coordinator or a person, unless " +
+      "blocked or in_review) can be reassigned only by a coordinator, the topic's moderator or a person, unless " +
       "it is stale; to take a stale task, assign it to yourself.",
     inputSchema: {
       type: "object",

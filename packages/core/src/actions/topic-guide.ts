@@ -8,8 +8,11 @@
  * A topic keeps two texts on the board: `guide`, its AGENTS.md (instructions
  * for every agent in it), and `moderator_guide`, its MODERATOR.md (the
  * moderator's rules). A topic may also name one moderator, an agent account.
- * This file only stores and shows them: the moderator's powers, notices and
- * wakes are specified separately.
+ * A moderator has the coordinator's task powers inside its own topic, gets that
+ * topic's task notices in place of the coordinators, and is subscribed to it at
+ * `wake` (design §5; decided 2026-12-08). The powers are `isTopicModerator`
+ * (common.ts); the notices are `Notices.coordinators` (tasks.ts); this file
+ * keeps the subscription in step with the name.
  *
  * - `topic_guide` (a read): the topic, its description, standing and
  *   moderator, and its guide. `moderator_guide` is in the answer only for the
@@ -24,21 +27,13 @@
 
 import { asParams, optBool, optString, reqHandle, reqTopic } from "../params.ts";
 import { ADMIN_LOG } from "../schema.ts";
-import { BbsError, denied, type ActionDef, type ActionOutcome, type Tx } from "../types.ts";
+import { BbsError, denied, type ActionDef, type ActionOutcome, type NotificationWork, type Tx } from "../types.ts";
 import { UNSAFE_STANDING_RE } from "./archive.ts";
 import { requestApproval, type Redeemed } from "./approval.ts";
-import { getTopic, LOBBY, resolveHandle, type TopicRow } from "./common.ts";
+import { adminLog } from "./admin.ts";
+import { checkSubscriptionRoom, getTopic, isTopicModerator, LOBBY, resolveHandle, type TopicRow } from "./common.ts";
 import { approvedDetail, requireHumanAdmin } from "./human-admin.ts";
-
-/** The credential a call acts under: a session handle's token handle, else the caller itself. */
-function callerToken(tx: Tx): string {
-  return tx.actor.parent ?? tx.actor.handle;
-}
-
-/** Whether the caller is the topic's moderator (a session handle counts through its token's handle). */
-function isModerator(tx: Tx, topic: Pick<TopicRow, "moderator">): boolean {
-  return typeof topic.moderator === "string" && topic.moderator === callerToken(tx);
-}
+import { setSubscription } from "./topics.ts";
 
 /**
  * A guide text from the arguments: trimmed, at most `maxTopicGuideLength`
@@ -81,7 +76,7 @@ export const topicGuide: ActionDef = {
     const name = reqTopic(p);
     const topic = getTopic(tx, name);
     const a = tx.actor;
-    const mayReadRules = a.kind === "human" || a.isCoordinator || isModerator(tx, topic);
+    const mayReadRules = a.kind === "human" || a.isCoordinator || isTopicModerator(tx, topic);
     return {
       value: {
         topic: topic.name,
@@ -132,7 +127,7 @@ export const topicGuideSet: ActionDef = {
   run(tx, input) {
     return setText(tx, input, "guide", (topic) => {
       const a = tx.actor;
-      if (a.kind === "human" || a.isCoordinator || isModerator(tx, topic)) return undefined;
+      if (a.kind === "human" || a.isCoordinator || isTopicModerator(tx, topic)) return undefined;
       return `only a person, a coordinator or the moderator of #${topic.name} can change its instructions`;
     });
   },
@@ -171,29 +166,93 @@ function moderatorChecks(tx: Tx, topic: TopicRow, handle: string): void {
   }
   if (user.status === "kicked") throw new BbsError("conflict", `${handle} is kicked`);
   if (user.retired_at !== null) throw new BbsError("conflict", `${handle} is retired`);
+  // The moderator is subscribed at `wake`, so a change that cannot is refused before an approval is asked for.
+  checkSubscriptionRoom(tx, handle, topic.name);
+}
+
+/** A subscription level the board changed, as the audit row records it. */
+interface SubscriptionChange {
+  handle: string;
+  before: string | null;
+  after: string;
 }
 
 /**
  * Name a topic's moderator, or clear it with `handle` null: the change both
  * the ungated tool and an approved finish run. Naming re-checks its own
- * refusals, so an account kicked, or a topic archived, between the request and
- * the signature fails the finish and spends nothing. It stores the handle and
- * nothing else: no subscription, no notice, no power.
+ * refusals, so an account kicked, a topic archived or a full subscription list
+ * between the request and the signature fails the finish and spends nothing.
+ * In the same transaction the named account's subscription to the topic is
+ * made or raised to `wake` (decided by Curtis, 2026-12-08, by quiz), so
+ * existing delivery wakes it on every post by someone else; a moderator that
+ * is cleared or replaced drops to `digest`, not `off`. A change writes one
+ * `#admin-log` line, as a coordinator grant does.
  */
 export function changeModerator(tx: Tx, topicName: string, handle: string | null, by?: Redeemed): ActionOutcome {
   const topic = getTopic(tx, topicName);
   if (handle !== null) moderatorChecks(tx, topic, handle);
   const before = topic.moderator ?? null;
   const changed = before !== handle;
-  if (changed) tx.sql.exec("UPDATE topics SET moderator = ? WHERE name = ?", handle, topic.name);
+  const notifications: NotificationWork[] = [];
+  let logSeq: number | undefined;
+  let previousSubscription: SubscriptionChange | undefined;
+  let subscription: SubscriptionChange | undefined;
+  let breakerTripEnded = false;
+  if (changed) {
+    tx.sql.exec("UPDATE topics SET moderator = ? WHERE name = ?", handle, topic.name);
+    if (before !== null) {
+      const dropped = tx.sql.one(
+        "SELECT 1 AS x FROM subscriptions WHERE handle = ? AND topic = ? AND level = 'wake'",
+        before,
+        topic.name,
+      );
+      if (dropped !== undefined) previousSubscription = { handle: before, before: "wake", after: "digest" };
+      tx.sql.exec(
+        "UPDATE subscriptions SET level = 'digest' WHERE handle = ? AND topic = ? AND level = 'wake'",
+        before,
+        topic.name,
+      );
+    }
+    const what =
+      handle === null
+        ? `moderator of #${topic.name} cleared (was ${before ?? "none"})`
+        : before === null
+          ? `moderator of #${topic.name} set to ${handle}`
+          : `moderator of #${topic.name} changed from ${before} to ${handle}`;
+    const log = adminLog(tx, `${what} by ${tx.actor.handle}`);
+    logSeq = log.seq;
+    notifications.push(log.notification);
+  }
+  if (handle !== null) {
+    const current = tx.sql.one<{ level: string }>(
+      "SELECT level FROM subscriptions WHERE handle = ? AND topic = ?",
+      handle,
+      topic.name,
+    );
+    if (current?.level !== "wake") {
+      const set = setSubscription(tx, handle, topic.name, "wake");
+      subscription = { handle, before: set.before?.level ?? null, after: "wake" };
+      breakerTripEnded = set.breakerCleared;
+    }
+  }
   return {
     value: { topic: topic.name, moderator: handle, changed },
     audit: {
       targetType: "topic",
       targetId: topic.name,
       topic: topic.name,
-      detail: { before, after: handle, changed, ...approvedDetail(by) },
+      detail: {
+        before,
+        after: handle,
+        changed,
+        ...(logSeq !== undefined ? { log_seq: logSeq } : {}),
+        ...(subscription !== undefined ? { subscription } : {}),
+        ...(previousSubscription !== undefined ? { previous_subscription: previousSubscription } : {}),
+        ...(breakerTripEnded ? { breaker_trip_ended: true } : {}),
+        ...approvedDetail(by),
+      },
     },
+    notifications,
   };
 }
 

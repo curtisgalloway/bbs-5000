@@ -28,7 +28,7 @@
  *   adapter is attached; a held or waiting doorbell rings when the session
  *   reports idle or attaches.
  *
- * - Wake budget (design §6, M4b): at most `wakeBudgetPerHour` rings per user
+ * - Wake budget (design §6, M4b): at most `wakeBudgetPerHour` (`wakeBudgetLimit`: per role) rings per user
  *   per `wakeBudgetWindowMs`. Past it, a due doorbell is not rung: it stays
  *   pending and unsent (digest) with a timer at the window's end, when it
  *   rings once and opens the next window. Agent @mentions and always-wake
@@ -176,7 +176,8 @@ function deliverTask(tx: Tx, n: TaskNotification, d: Delivery): void {
   // notices ring the assignee (B47, decided by Curtis 2026-11-20: "follow
   // your recommendation for B44", numbered B47 since the rebase onto M6a); in the doorbell it is "N task notices".
   // People get no doorbell, so a human coordinator's copy is stored only.
-  const coordinator = n.as === "coordinator";
+  // A topic's moderator's copy replaces the coordinators' and rings the same way (design §5, 2026-12-08).
+  const coordinator = n.as === "coordinator" || n.as === "moderator";
   // A task-comment @mention follows a post's mention rules (2026-12-08): a tripped pair's mentions of
   // each other only wait for the next inbox read (B32), and a person's mention clears a budget deferral
   // (B52).
@@ -515,9 +516,10 @@ const TASK_PHRASES: Readonly<Record<TaskNoticeReason, [string, string]>> = {
   review_requested: ["task ready for review", "tasks ready for review"],
   assignee_kicked: ["assignee removed", "assignees removed"],
   assignee_retired: ["assignee retired", "assignees retired"],
+  task_created: ["new task in your topic", "new tasks in your topics"],
 };
 
-/** Doorbell key for task notices sent to the coordinator (B47). */
+/** Doorbell key for task notices sent to the coordinator (B47) or a topic's moderator. */
 const COORDINATOR_NOTICE = "coordinator_task_notice";
 
 /** Phrases for every notice that can ring: task notices, and the Lobby unmute (review m9). */
@@ -570,6 +572,30 @@ export interface WakeBudget {
 }
 
 const budgetKey = (handle: string): string => `wake_budget:${handle}`;
+
+/**
+ * The wake budget that applies to `handle`, counted by token (design §6,
+ * decided by Curtis, 2026-12-08, by quiz): `wakeBudgetPerHourModerator` when
+ * the token handle moderates at least one active topic, else
+ * `wakeBudgetPerHourCoordinator` when it holds the coordinator flag, else
+ * `wakeBudgetPerHour`; a token that is both gets the larger of the two role
+ * values. The base is a floor for the role values (a deployment that raised
+ * it does not leave a coordinator or moderator below an ordinary agent). A
+ * session handle follows its parent.
+ */
+export function wakeBudgetLimit(tx: Tx, handle: string): number {
+  const c = tx.config;
+  const user = tx.sql.one<{ parent: string | null }>("SELECT parent FROM users WHERE handle = ?", handle);
+  const token = user?.parent ?? handle;
+  const roles: number[] = [];
+  if (tx.sql.one("SELECT 1 AS x FROM topics WHERE moderator = ? AND state = 'active' LIMIT 1", token)) {
+    roles.push(c.wakeBudgetPerHourModerator);
+  }
+  if (tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND is_coordinator = 1", token)) {
+    roles.push(c.wakeBudgetPerHourCoordinator);
+  }
+  return Math.max(c.wakeBudgetPerHour, ...roles);
+}
 
 /**
  * The user's current budget window, or undefined when none is running (no
@@ -679,7 +705,7 @@ export function tryRing(tx: Tx, handle: string): RingAttempt {
   // by Curtis) and still counts.
   const summary = parseSummary(bell.summary);
   const budget = currentWakeBudget(tx, handle);
-  const over = budget !== undefined && budget.rung >= tx.config.wakeBudgetPerHour;
+  const over = budget !== undefined && budget.rung >= wakeBudgetLimit(tx, handle);
   if (budget && over && !(summary.humanMentions ?? 0)) {
     const until = budget.start + tx.config.wakeBudgetWindowMs;
     armDoorbellTimer(tx, handle, until);

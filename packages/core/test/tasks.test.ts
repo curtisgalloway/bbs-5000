@@ -255,7 +255,7 @@ describe("assignment notices (A3.2)", () => {
       step();
       expect(row(f, id)).toMatchObject({ state, assignee: "carol" });
       const r = f.board.act(f.ctx("bob"), "task_assign", { task: id, assignee: "bob" });
-      fails(r, "forbidden", new RegExp(`task ${id} is held by carol \\(${state}\\); only a coordinator or a person can reassign it`));
+      fails(r, "forbidden", new RegExp(`task ${id} is held by carol \\(${state}\\); only a coordinator, the topic's moderator or a person can reassign it`));
       fails(f.board.act(f.ctx("bob"), "task_assign", { task: id, assignee: "dave" }), "forbidden");
       const audit = f.sql.one<{ result: string; action: string }>("SELECT result, action FROM audit ORDER BY seq DESC LIMIT 1");
       expect(audit).toEqual({ result: "denied", action: "task_assign" });

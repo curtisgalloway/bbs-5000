@@ -185,6 +185,13 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     expect(await b.ok(coord, "bbs_topic_guide", { topic: "side" })).toMatchObject({ moderator: "ops", guide: "Small commits.", moderator_guide: "Keep the topic tidy." });
     expect((await b.ok(dev, "bbs_topic_guide", { topic: "side" })).moderator_guide).toBeUndefined();
     expect((await b.raw(ops, "bbs_topic_moderator_guide_set", { topic: "side", guide: "x" })).status).toBeGreaterThanOrEqual(400);
+    // 2026-12-08: the moderator has its topic's powers (describe), none in another topic or over archiving, and bbs_who lists it.
+    await b.ok(ops, "bbs_topic_describe", { topic: "side", description: "Side work. Repos: example/side (moderated)" });
+    expect((await b.raw(ops, "bbs_topic_describe", { topic: "chat", description: "x" })).status).toBe(403);
+    expect((await b.raw(ops, "bbs_topic_archive", { topic: "side", reason: "no" })).status).toBe(403);
+    const whoList = (await b.ok(dev, "bbs_who", {})).users as { handle: string; moderates?: string[] }[];
+    expect(whoList.find((u) => u.handle === "ops")?.moderates).toEqual(["side"]);
+    await b.ok(H, "bbs_topic_describe", { topic: "side", description: "Side work. Repos: example/side" }, asCli);
 
     // Force archive by the human admin: unfinished t1, t2 cancelled with the reason.
     const refused = await b.raw(coord, "bbs_topic_archive", { topic: "proj", reason: "dropped" });

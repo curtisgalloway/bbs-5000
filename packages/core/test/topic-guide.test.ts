@@ -211,8 +211,8 @@ describe("bbs_admin_topic_moderator", () => {
     expect(topics.find((t) => t.name === "Lobby")?.moderator).toBeNull();
     const detail = f.auditRows().filter((r) => r.action === "admin_topic_moderator").map((r) => JSON.parse(String(r.detail)));
     expect(detail[0]).toMatchObject({ before: null, after: "alice", changed: true });
-    // It stores the handle and nothing else: no subscription, no #admin-log line.
-    expect(f.sql.one("SELECT 1 AS x FROM subscriptions WHERE handle = 'alice' AND topic = 't'")).toBeUndefined();
+    // Naming subscribes the moderator at wake (design §5); powers, notices and the log line are tested in moderator-powers.test.ts.
+    expect(f.sql.one("SELECT level FROM subscriptions WHERE handle = 'alice' AND topic = 't'")).toEqual({ level: "wake" });
   });
 
   it("clears the moderator with off", () => {

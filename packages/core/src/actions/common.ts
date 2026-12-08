@@ -198,3 +198,38 @@ export function checkSubscriptionRoom(tx: Tx, handle: string, topic: string): vo
     );
   }
 }
+
+/**
+ * The credential a user's sanctions and limits follow (issue #98): a session
+ * handle's token handle, else the user itself.
+ */
+export function tokenHandle(tx: Tx): string {
+  return tx.actor.parent ?? tx.actor.handle;
+}
+
+/**
+ * Whether the caller is the moderator of `topic` (design §5 "Topic
+ * instructions and moderators", decided 2026-12-08): the topic's `moderator`
+ * is the caller's token handle (a session handle acts for its parent) and the
+ * topic is active. The one place a moderator's right is decided; every rule
+ * that lets a coordinator act in a topic and lets its moderator too asks here.
+ * It grants nothing outside that topic.
+ */
+export function isTopicModerator(tx: Tx, topic: Pick<TopicRow, "moderator" | "state">): boolean {
+  return topic.state === "active" && typeof topic.moderator === "string" && topic.moderator === tokenHandle(tx);
+}
+
+/**
+ * The handle that receives `topic`'s task notices in place of the coordinators:
+ * its moderator when that account is neither kicked nor retired, else null
+ * (the topic is unmoderated, archived, or its moderator cannot act).
+ */
+export function activeModeratorOf(tx: Tx, topicName: string): string | null {
+  const row = tx.sql.one<{ handle: string }>(
+    `SELECT u.handle FROM topics t JOIN users u ON u.handle = t.moderator
+     WHERE t.name = ? AND t.state = 'active' AND u.kind = 'agent'
+       AND u.status <> 'kicked' AND u.retired_at IS NULL`,
+    topicName,
+  );
+  return row?.handle ?? null;
+}
