@@ -267,6 +267,7 @@ function kick(tx: Tx, handle: string): {
   sessions: string[];
   sessionHandles: string[];
   passkeys: string[];
+  moderatorCleared: string[];
   staleTasks: number[];
   notifications: NotificationWork[];
 } {
@@ -291,6 +292,12 @@ function kick(tx: Tx, handle: string): {
   revokeWebSessions(tx, handle);
   // Its passkeys go with its credential (issue #54), so one can never sign in again.
   const passkeys = revokePasskeys(tx, handle);
+  // A kicked agent stops being a topic's moderator. Reinstating it must not give
+  // the role back without an approval that names it (design §5).
+  const moderatorCleared = tx.sql
+    .all<{ name: string }>("SELECT name FROM topics WHERE moderator = ? ORDER BY name", handle)
+    .map((r) => r.name);
+  if (moderatorCleared.length > 0) tx.sql.exec("UPDATE topics SET moderator = NULL WHERE moderator = ?", handle);
   const sessions = tx.sql
     .all<{ id: string }>(
       "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
@@ -312,6 +319,7 @@ function kick(tx: Tx, handle: string): {
     sessions: [...sessions, ...handles.sessions],
     sessionHandles: handles.handles,
     passkeys,
+    moderatorCleared,
     staleTasks: [...stale.staleTasks, ...handles.staleTasks].sort((a, b) => a - b),
     notifications: [disconnect, ...stale.notifications, ...handles.notifications],
   };
@@ -421,6 +429,7 @@ export const lobbyOffense: ActionDef = {
         stale_tasks: k.staleTasks,
         ...(k.sessionHandles.length > 0 ? { session_handles: k.sessionHandles } : {}),
         ...(k.passkeys.length > 0 ? { removed_passkeys: k.passkeys } : {}),
+        ...(k.moderatorCleared.length > 0 ? { moderator_cleared: k.moderatorCleared } : {}),
       };
     }
     // An offense a session handle earned is the token's (issue #98); the audit row says which handle posted.

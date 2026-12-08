@@ -126,6 +126,15 @@ describe("bbs_topic_guide_set", () => {
     expect(row(f).guide).toBe("");
   });
 
+  it("normalizes line endings to a newline, and still refuses another control character", () => {
+    const { f } = world();
+    const r = ok(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "a\r\nb\rc\n" }));
+    expect(row(f).guide).toBe("a\nb\nc");
+    expect(r.value).toMatchObject({ length: 5 });
+    expect(err(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "a\r\nb\u0007" })).code).toBe("bad_request");
+    expect(row(f).guide).toBe("a\nb\nc");
+  });
+
   it("refuses a text over the limit, one with control characters, and an archived topic", () => {
     const { f } = world({ config: { maxTopicGuideLength: 20 } });
     expect(err(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "x".repeat(21) })).message).toContain("20 characters");
@@ -134,6 +143,19 @@ describe("bbs_topic_guide_set", () => {
     expect(err(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t" })).code).toBe("bad_request");
     ok(f.board.act(f.ctx(ADMIN), "topic_archive", { topic: "t", reason: "done" }));
     expect(err(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "y" })).code).toBe("conflict");
+  });
+
+  it("refuses the board's own topics for both texts, whoever asks", () => {
+    const { f } = world();
+    for (const topic of ["Lobby", "admin-log"]) {
+      for (const action of ["topic_guide_set", "topic_moderator_guide_set"] as const) {
+        const e = err(f.board.act(f.ctx("pat"), action, { topic, guide: "x" }));
+        expect(e.code).toBe("forbidden");
+        expect(e.message).toContain("the board's own");
+      }
+      const t = f.sql.one<Record<string, unknown>>("SELECT guide, moderator_guide FROM topics WHERE name = ?", topic)!;
+      expect([t.guide, t.moderator_guide]).toEqual(["", ""]);
+    }
   });
 
   it("defaults the limit to 8000 characters", () => {
@@ -229,8 +251,57 @@ describe("bbs_admin_topic_moderator", () => {
     expect(row(f).moderator).toBeNull();
   });
 
-  it("can be called by an agent session handle only through its refusal: never on /mcp", () => {
+  it("is offered on api and cli only, never on /mcp", () => {
     expect(TOOLS.filter((t) => t.surfaces.includes("mcp")).map((t) => t.action)).not.toContain("admin_topic_moderator");
+  });
+});
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+/** Drive `who` through the Lobby offense steps until the auto-administrator kicks it. */
+function kickByOffenses(f: Fixture, who: CallContext): void {
+  const flood = (): void => {
+    for (let i = 0; i < 50; i++) {
+      if (!f.board.act({ ...who, requestId: `r-${f.clock.t}-${i}` }, "post", { topic: "Lobby", body: `m${i}` }).ok) return;
+    }
+    throw new Error("never refused");
+  };
+  flood();
+  f.clock.advance(11 * MIN);
+  flood();
+  f.clock.advance(HOUR + MIN);
+  f.board.runDueTimers();
+  for (let i = 0; i < 50; i++) {
+    if (!f.board.act({ ...who, requestId: `k-${f.clock.t}-${i}` }, "post", { topic: "Lobby", body: `k${i}` }).ok) return;
+  }
+  throw new Error("never kicked");
+}
+
+describe("a kick of a moderator", () => {
+  const detailOfKick = (f: Fixture): Record<string, unknown> =>
+    JSON.parse(String(f.sql.one<{ detail: string }>("SELECT detail FROM audit WHERE action = 'lobby_offense' ORDER BY seq DESC")?.detail));
+
+  it("clears every topic it moderates, records them, and a reinstate does not restore the role", () => {
+    const { f } = world();
+    ok(f.board.act(f.ctx("bob"), "topic_create", { name: "u" }));
+    ok(f.board.act(f.ctx("bob"), "topic_create", { name: "v" }));
+    setMod(f, "alice");
+    ok(f.board.act(f.ctx(ADMIN), "admin_topic_moderator", { topic: "v", handle: "alice" }));
+    kickByOffenses(f, f.ctx("alice"));
+    expect(f.sql.one("SELECT status FROM users WHERE handle = 'alice'")).toEqual({ status: "kicked" });
+    expect(f.sql.all("SELECT name FROM topics WHERE moderator IS NOT NULL")).toEqual([]);
+    expect(detailOfKick(f)).toMatchObject({ outcome: "kicked", moderator_cleared: ["t", "v"] });
+    ok(f.board.act(f.ctx(ADMIN), "admin_reinstate", { handle: "alice" }));
+    expect(f.sql.all("SELECT name FROM topics WHERE moderator IS NOT NULL")).toEqual([]);
+    expect(err(f.board.act(f.ctx("alice"), "topic_guide_set", { topic: "t", guide: "x" })).code).toBe("forbidden");
+  });
+
+  it("leaves no moderator_cleared key when the account moderated nothing", () => {
+    const { f } = world();
+    kickByOffenses(f, f.ctx("alice"));
+    expect(detailOfKick(f)).toMatchObject({ outcome: "kicked" });
+    expect(detailOfKick(f)).not.toHaveProperty("moderator_cleared");
   });
 });
 
@@ -296,6 +367,15 @@ describe("a board that requires approval", () => {
     const w = await gated();
     const req = asked(w.b.act(cli(), "admin_topic_moderator", { topic: "t", handle: "bob" }));
     w.f.sql.exec("UPDATE users SET status = 'kicked', token_hash = NULL WHERE handle = 'bob'");
+    expect((await sign(w.b, w.auth, req.approval)).ok).toBe(false);
+    expect(w.f.sql.one("SELECT state FROM approvals WHERE target = 'admin_topic_moderator:t'")).toEqual({ state: "pending" });
+    expect(row(w.f).moderator).toBeNull();
+  });
+
+  it("a change that can no longer run spends nothing: the topic archived before the signature", async () => {
+    const w = await gated();
+    const req = asked(w.b.act(cli(), "admin_topic_moderator", { topic: "t", handle: "alice" }));
+    ok(w.b.act(cli(), "topic_archive", { topic: "t", reason: "done" }));
     expect((await sign(w.b, w.auth, req.approval)).ok).toBe(false);
     expect(w.f.sql.one("SELECT state FROM approvals WHERE target = 'admin_topic_moderator:t'")).toEqual({ state: "pending" });
     expect(row(w.f).moderator).toBeNull();

@@ -38,15 +38,16 @@ import { setSubscription } from "./topics.ts";
 /**
  * A guide text from the arguments: trimmed, at most `maxTopicGuideLength`
  * characters, and free of control, line-separator and bidirectional
- * characters (tab and newline are fine, as in a standing). The empty string
- * clears it. What is read before trimming is capped more loosely, so a huge
+ * characters (tab and newline are fine, as in a standing). Line endings are
+ * normalized to `\n` first (a file with Windows endings is accepted). The empty
+ * string clears it. What is read before trimming is capped more loosely, so a huge
  * string is refused cheaply, and the refusal names the real limit.
  */
 function guideText(tx: Tx, p: Record<string, unknown>, key: string): string {
   const max = tx.config.maxTopicGuideLength;
   const raw = optString(p, key, Number.POSITIVE_INFINITY);
   if (raw === undefined) throw new BbsError("bad_request", `${key} is required`);
-  const text = raw.length > max * 4 ? undefined : raw.trim();
+  const text = raw.length > max * 4 ? undefined : raw.replace(/\r\n?/g, "\n").trim();
   if (text === undefined || text.length > max) {
     throw new BbsError("bad_request", `${key} is longer than ${max} characters`);
   }
@@ -98,6 +99,10 @@ function setText(tx: Tx, input: unknown, column: "guide" | "moderator_guide", wh
   const name = reqTopic(p);
   const text = guideText(tx, p, "guide");
   const topic = getTopic(tx, name);
+  // The Lobby and `#admin-log` are the board's own, as for a description or a standing.
+  if (topic.name === LOBBY || topic.name === ADMIN_LOG) {
+    throw denied(`#${topic.name} is the board's own; it has no instructions`);
+  }
   const refusal = who(topic);
   if (refusal !== undefined) throw denied(refusal);
   requireActive(topic);
