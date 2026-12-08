@@ -359,7 +359,7 @@ try {
   check(whoText.includes("workstation-1, Linux") && whoText.includes("claude-code, claude-opus-5-5"), "who: a session's machine, os, harness and model are shown as text");
   check(whoText.includes("cannot be rung"), "who: a session with no adapter is shown as text as one that cannot be rung");
   check(!/Invalid Date|NaN/.test(whoText), "who: last seen times are formatted from ISO text");
-  check(whoText.includes("token for 2 sessions") && /erin-[a-z2-7]{4}/.test(whoText) && whoText.split("a session of erin").length === 3, "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
+  check(whoText.includes("token for 2 sessions") && whoText.includes("erin-first") && whoText.split("a session of erin").length === 3, "who: a token with only session handles reads as their token, with its sessions under it (issue #27)");
   check((await page.$$(".who-row.dim")).length === 1 && (await page.$$(".who-row.nested")).length === 2, "who: the token row is dimmed and its sessions indented");
   await page.screenshot({ path: join(outDir, "M5-web-who.png") });
   await page.screenshot({ path: join(outDir, "board-who.png") });
@@ -421,10 +421,10 @@ try {
   await page.waitForSelector("#admin-needs .all-clear");
   check((await page.textContent("#admin-needs")).includes("All clear: nothing needs you."), "healthy board: All clear");
   const cardOrder = await page.$$eval("#admin-users li.card", (els) => els.map((e) => e.getAttribute("data-handle")));
-  // erin and its two session handles (issue #27's Who check) have random suffixes: matched by shape.
+  // erin and its two session handles (issue #27's Who check), named from their roles.
   check(
-    JSON.stringify(cardOrder.map((h) => (/^erin-[a-z2-7]{4}$/.test(h) ? "erin-*" : h))) ===
-      JSON.stringify(["alice", "bob", "dave", "erin", "erin-*", "erin-*", "owner", "pat"]),
+    JSON.stringify(cardOrder) ===
+      JSON.stringify(["alice", "bob", "dave", "erin", "erin-first", "erin-second", "owner", "pat"]),
     `one card per user in handle order (${cardOrder.join(",")})`,
   );
   check((await page.$$("#admin-users .card.flagged, #admin-users .badge")).length === 0, "healthy cards carry no indicator (dark cockpit)");
