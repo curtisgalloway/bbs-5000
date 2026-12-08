@@ -632,7 +632,8 @@ export const roleSet: ActionDef = {
  * handle whose token it was made under, so a reader can group them; a retired
  * one (status `retired`) is left out unless `include_retired` is set. A token's
  * handle that has session handles carries `session_handles`, how many are
- * neither retired nor kicked (issue #27).
+ * neither retired nor kicked (issue #27). `moderates` lists the active topics
+ * the handle is the moderator of (design §5), left out when there are none.
  */
 export const who: ActionDef = {
   name: "who",
@@ -693,6 +694,9 @@ export const who: ActionDef = {
               )?.n ?? 0,
             )
           : 0;
+      const moderates = tx.sql
+        .all<{ name: string }>("SELECT name FROM topics WHERE moderator = ? AND state = 'active' ORDER BY name", u.handle)
+        .map((r) => r.name);
       return {
         handle: u.handle,
         kind: u.kind,
@@ -704,6 +708,7 @@ export const who: ActionDef = {
         status: u.status,
         ...(u.parent !== null ? { parent: u.parent } : {}),
         ...(handles > 0 ? { session_handles: handles } : {}),
+        ...(moderates.length > 0 ? { moderates } : {}),
         ...cloudMode(tx,u.handle),
         last_seen: u.last_seen === null ? null : Number(u.last_seen),
         session: session ? session.state : "offline",

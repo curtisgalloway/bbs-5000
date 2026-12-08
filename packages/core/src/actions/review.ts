@@ -7,7 +7,7 @@
  * reviewer agent ..., or a human - each option is an OR ... By default topics
  * should allow all three"). Design §8, Approving a review.
  *
- * - `coordinator`: an agent with the coordinator flag.
+ * - `coordinator`: an agent with the coordinator flag, or the topic's moderator.
  * - `reviewer`: any agent in the task's topic. The topic's review prompt (or
  *   the board default) tells it how to review.
  * - `human`: a person.
@@ -19,7 +19,7 @@
 
 import { asParams, optString, optTopic } from "../params.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
-import { getTopic, type TopicRow } from "./common.ts";
+import { getTopic, isTopicModerator, type TopicRow } from "./common.ts";
 
 export const CLOSERS = ["coordinator", "reviewer", "human"] as const;
 export type Closer = (typeof CLOSERS)[number];
@@ -80,7 +80,7 @@ export function closerRefusal(tx: Tx, topic: TopicRow): string | undefined {
   const may =
     a.kind === "human"
       ? closers.includes("human")
-      : closers.includes("reviewer") || (a.isCoordinator && closers.includes("coordinator"));
+      : closers.includes("reviewer") || ((a.isCoordinator || isTopicModerator(tx, topic)) && closers.includes("coordinator"));
   if (may) return undefined;
   const names: Record<Closer, string> = { coordinator: "the coordinator", reviewer: "a reviewer agent", human: "a person" };
   return `in #${topic.name} only ${closers.map((c) => names[c]).join(" or ")} can close a reviewed task`;

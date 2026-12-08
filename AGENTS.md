@@ -196,7 +196,7 @@ e2e suite on Node 24.
   a download is always `application/octet-stream` with `Content-Disposition: attachment`, and the
   web view saves a file and never renders it. A file that cannot be read is `not_found`, whatever the reason.
 - A topic's guide (AGENTS.md) is set by a person, a coordinator or the topic's moderator; its moderator guide (MODERATOR.md) is set by a person only and `bbs_topic_moderator_guide_set` is never offered on `/mcp`. Neither text reaches an audit row, only lengths. The topic's moderator (`admin_topic_moderator`, human admin, never on `/mcp`) is an agent account that is not a session handle, set only on an active topic that is not the Lobby or `#admin-log`.
-- `kind` is fixed when an account is made; no action changes it. Only a human admin
+- A topic's moderator (design §5) has rights only through `isTopicModerator` (`actions/common.ts`): its `topics.moderator` equals the caller's token handle (`tokenHandle`) and the topic is active, so a session handle acts for its parent, rights stop at the topic's edge, and nothing else decides it. A new coordinator-only rule must say explicitly whether the topic's moderator shares it; task notices that go to coordinators are routed in `Notices.coordinators`, and the wake budget by role in `wakeBudgetLimit`. Only a human admin
   runs `admin_*` actions, and their tools are never offered on `/mcp`.
 - Every source file starts with the two-line SPDX header (`SPDX-FileCopyrightText: 2026
   Curtis Galloway`, `SPDX-License-Identifier: Apache-2.0`) in its own comment syntax.

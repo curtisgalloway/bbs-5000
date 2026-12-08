@@ -43,8 +43,8 @@ import {
   type NotificationWork,
   type Tx,
 } from "../types.ts";
-import { currentWakeBudget, markWakeBudgetLogged } from "../notify.ts";
-import { insertMessage, LOBBY } from "./common.ts";
+import { currentWakeBudget, markWakeBudgetLogged, wakeBudgetLimit } from "../notify.ts";
+import { insertMessage, LOBBY, tokenHandle } from "./common.ts";
 import { Notices, type TaskRow } from "./tasks.ts";
 import { revokeOAuthGrants } from "./oauth.ts";
 import { revokePasskeys, revokeWebSessions } from "./web-session.ts";
@@ -200,14 +200,12 @@ function lobbyRefusalText(tx: Tx, s: LobbyStep, kind: "agent" | "human"): string
 }
 
 /**
- * The credential a user's sanctions and limits follow (issue #98): a session
- * handle's token handle, else the user itself. A Lobby limit, offense, mute or
- * kick that restrained a handle alone would let one token mint a fresh session
- * handle to escape it, so they are counted and applied per token.
+ * The credential a user's sanctions and limits follow (issue #98): see
+ * `tokenHandle` in common.ts. A Lobby limit, offense, mute or kick that
+ * restrained a handle alone would let one token mint a fresh session handle to
+ * escape it, so they are counted and applied per token.
  */
-export function tokenHandle(tx: Tx): string {
-  return tx.actor.parent ?? tx.actor.handle;
-}
+export { tokenHandle };
 
 /**
  * Called by `post` for a Lobby post by a user: throws when the user is muted
@@ -484,8 +482,9 @@ export const wakeBudgetExceeded: ActionDef = {
     const handle = reqHandle(p, "handle");
     const c = tx.config;
     const b = currentWakeBudget(tx, handle);
+    const limit = wakeBudgetLimit(tx, handle);
     const base = { targetType: "user", targetId: handle };
-    if (!b || b.rung < c.wakeBudgetPerHour || b.logged) {
+    if (!b || b.rung < limit || b.logged) {
       return {
         value: { handle, outcome: "none" },
         audit: { ...base, detail: { outcome: "none", rung: b?.rung ?? 0, logged: b?.logged ?? false } },
@@ -495,7 +494,7 @@ export const wakeBudgetExceeded: ActionDef = {
     const until = b.start + c.wakeBudgetWindowMs;
     const log = adminLog(
       tx,
-      `wake budget: ${handle} reached ${c.wakeBudgetPerHour} doorbells in ${formatSpan(c.wakeBudgetWindowMs)}; ` +
+      `wake budget: ${handle} reached ${limit} doorbells in ${formatSpan(c.wakeBudgetWindowMs)}; ` +
         `further events fall back to digest until ${new Date(until).toISOString()}`,
     );
     return {

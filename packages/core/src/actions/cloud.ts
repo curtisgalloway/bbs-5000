@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Durable explicit-ack inbox ownership and transport-neutral cloud attempts. */
 import type { Sha256 } from "../audit.ts";
-import { countRing, currentWakeBudget, rearmDoorbell } from "../notify.ts";
+import { countRing, currentWakeBudget, rearmDoorbell, wakeBudgetLimit } from "../notify.ts";
 import { asParams, optBool, optInt, reqLabel, reqString } from "../params.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type ActionOutcome, type AuditTarget, type CallContext, type Tx } from "../types.ts";
@@ -259,7 +259,7 @@ function reserve(tx: Tx, transport: string): void {
             continue;
         }
         const budget = currentWakeBudget(tx, h.handle);
-        if (budget && budget.rung >= tx.config.wakeBudgetPerHour) {
+        if (budget && budget.rung >= wakeBudgetLimit(tx, h.handle)) {
             const mention = tx.sql.one<{
                 seq: number;
             }>(`SELECT m.seq FROM message_mentions mm JOIN messages m ON m.seq=mm.seq WHERE mm.handle=? AND m.seq>MAX(?,COALESCE((SELECT seq FROM mention_cursors WHERE handle=mm.handle),0)) AND m.author_kind='human' ORDER BY m.seq LIMIT 1`, h.handle, h.human_cursor);

@@ -182,7 +182,9 @@ export type TaskNoticeReason =
   /** The task's assignee was kicked; the task is now stale (to the coordinator). */
   | "assignee_kicked"
   /** The task's assignee, a human admin, was retired (B17); the task is now stale. */
-  | "assignee_retired";
+  | "assignee_retired"
+  /** A task was made in a topic the recipient moderates, by someone else (to the moderator). */
+  | "task_created";
 
 /**
  * One task notice for one recipient, already resolved by `core`: M2 rings
@@ -196,8 +198,11 @@ export interface TaskNotification {
   reason: TaskNoticeReason;
   /** The user to tell, or null when there is nobody (see `undelivered`). */
   recipient: string | null;
-  /** Why the recipient is told: they hold the task, or hold the coordinator flag. */
-  as: "assignee" | "coordinator" | "mentioned";
+  /**
+   * Why the recipient is told: they hold the task, hold the coordinator flag, or
+   * moderate the task's topic (a moderator's copy replaces the coordinators', design §5).
+   */
+  as: "assignee" | "coordinator" | "moderator" | "mentioned";
   /** The task the notice is about (for `blocks_your_task`: the recipient's task). */
   task: number;
   topic: string;
@@ -409,6 +414,14 @@ export interface BoardConfig {
    * keeps the design's unit; the window is the hour (M4b).
    */
   wakeBudgetPerHour: number;
+  /**
+   * The wake budget of a topic's moderator (design §6, decided by Curtis,
+   * 2026-12-08, by quiz: 60 an hour): a moderator is woken on every post in
+   * its topics, so it needs more than an ordinary agent.
+   */
+  wakeBudgetPerHourModerator: number;
+  /** The wake budget of a coordinator (design §6: the 20 an hour every agent had before roles). */
+  wakeBudgetPerHourCoordinator: number;
   /**
    * The wake budget's window (design §6: one hour). A fixed window that
    * starts at the user's first ring after the previous one ended (M4b).
@@ -741,6 +754,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
   breakerWindowMs: 5 * 60_000,
   breakerScanLimit: 200,
   wakeBudgetPerHour: 20,
+  wakeBudgetPerHourModerator: 60,
+  wakeBudgetPerHourCoordinator: 20,
   wakeBudgetWindowMs: 60 * 60_000,
   authFailureLimit: 20,
   authFailureWindowMs: 60_000,
@@ -875,6 +890,12 @@ export function validateConfig(c: BoardConfig): string | undefined {
   if (c.auditHotMs > MAX_AUDIT_HOT_MS) return "auditHotMs must be at most 366 days";
   if (c.wakeBudgetWindowMs > MAX_WAKE_BUDGET_WINDOW_MS) return "wakeBudgetWindowMs must be at most 1 day";
   if (c.wakeBudgetPerHour > MAX_WAKE_BUDGET) return `wakeBudgetPerHour must be at most ${MAX_WAKE_BUDGET}`;
+  if (c.wakeBudgetPerHourModerator > MAX_WAKE_BUDGET) {
+    return `wakeBudgetPerHourModerator must be at most ${MAX_WAKE_BUDGET}`;
+  }
+  if (c.wakeBudgetPerHourCoordinator > MAX_WAKE_BUDGET) {
+    return `wakeBudgetPerHourCoordinator must be at most ${MAX_WAKE_BUDGET}`;
+  }
   if (c.topicAnnounceWindowMs > MAX_TOPIC_ANNOUNCE_WINDOW_MS) return "topicAnnounceWindowMs must be at most 1 day";
   if (c.topicAnnounceMaxListed > MAX_TOPIC_ANNOUNCE_LISTED) {
     return `topicAnnounceMaxListed must be at most ${MAX_TOPIC_ANNOUNCE_LISTED}`;

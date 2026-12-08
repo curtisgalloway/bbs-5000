@@ -127,8 +127,7 @@ export const topics: ActionDef = {
  * independent review m2). Reads the caller's `message_mentions` range after
  * the mention cursor (an index range).
  */
-function startSeq(tx: Tx, topic: string): number {
-  const me = tx.actor.handle;
+function startSeq(tx: Tx, topic: string, me: string): number {
   const cursor = Number(
     tx.sql.one<{ seq: number }>("SELECT seq FROM mention_cursors WHERE handle = ?", me)?.seq ?? 0,
   );
@@ -142,6 +141,44 @@ function startSeq(tx: Tx, topic: string): number {
     me,
   );
   return first?.seq != null ? Number(first.seq) - 1 : topicMaxSeq(tx, topic);
+}
+
+/**
+ * Set `handle`'s subscription to `topic` to `level`: the write `bbs_subscribe`
+ * makes, shared with the board's own change of a moderator's subscription.
+ * Past `maxSubscriptionsPerUser` a level other than `off` throws.
+ */
+export function setSubscription(
+  tx: Tx,
+  handle: string,
+  topic: string,
+  level: Level,
+): { before: { level: Level; last_read_seq: number } | undefined; breakerCleared: boolean } {
+  const before = tx.sql.one<{ level: Level; last_read_seq: number }>(
+    "SELECT level, last_read_seq FROM subscriptions WHERE handle = ? AND topic = ?",
+    handle,
+    topic,
+  );
+  const starting = level !== "off" && (!before || before.level === "off");
+  if (level !== "off") checkSubscriptionRoom(tx, handle, topic);
+  // A start from an `off` row keeps a mark the person already moved by viewing the topic, so a
+  // mention they cleared does not come back; a mention above that mark still counts as unread.
+  const lastRead = starting
+    ? Math.max(startSeq(tx, topic, handle), Number(before?.last_read_seq ?? 0))
+    : Number(before?.last_read_seq ?? 0);
+  tx.sql.exec(
+    `INSERT INTO subscriptions (handle, topic, level, last_read_seq)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (handle, topic) DO UPDATE SET level = excluded.level,
+       last_read_seq = excluded.last_read_seq`,
+    handle,
+    topic,
+    level,
+    lastRead,
+  );
+  // Back to wake ends this user's circuit-breaker trips in the topic (B32).
+  const breakerCleared = level === "wake" && clearBreakerTrips(tx, handle, topic);
+  return { before, breakerCleared };
 }
 
 /**
@@ -161,30 +198,7 @@ export const subscribe: ActionDef = {
       throw new BbsError("bad_request", `level is required (${LEVELS.join(", ")})`);
     }
     getTopic(tx, topic);
-    const before = tx.sql.one<{ level: Level; last_read_seq: number }>(
-      "SELECT level, last_read_seq FROM subscriptions WHERE handle = ? AND topic = ?",
-      tx.actor.handle,
-      topic,
-    );
-    const starting = level !== "off" && (!before || before.level === "off");
-    if (level !== "off") checkSubscriptionRoom(tx, tx.actor.handle, topic);
-    // A start from an `off` row keeps a mark the person already moved by viewing the topic, so a
-    // mention they cleared does not come back; a mention above that mark still counts as unread.
-    const lastRead = starting
-      ? Math.max(startSeq(tx, topic), Number(before?.last_read_seq ?? 0))
-      : Number(before?.last_read_seq ?? 0);
-    tx.sql.exec(
-      `INSERT INTO subscriptions (handle, topic, level, last_read_seq)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (handle, topic) DO UPDATE SET level = excluded.level,
-         last_read_seq = excluded.last_read_seq`,
-      tx.actor.handle,
-      topic,
-      level,
-      lastRead,
-    );
-    // Back to wake ends this user's circuit-breaker trips in the topic (B32).
-    const breakerCleared = level === "wake" && clearBreakerTrips(tx, tx.actor.handle, topic);
+    const { before, breakerCleared } = setSubscription(tx, tx.actor.handle, topic, level);
     return {
       value: { topic, level, previous: before?.level ?? "none" },
       audit: {

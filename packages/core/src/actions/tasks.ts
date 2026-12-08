@@ -49,7 +49,7 @@ import {
   type Tx,
 } from "../types.ts";
 import { ADMIN_LOG } from "../schema.ts";
-import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
+import { activeModeratorOf, getTopic, isTopicModerator, requireActiveTopic, resolveHandle, tokenHandle } from "./common.ts";
 import { closerRefusal, closersOf, reviewOf } from "./review.ts";
 import { findMentions } from "./messages.ts";
 
@@ -150,7 +150,7 @@ function requireUnfinished(task: TaskRow): void {
 
 /**
  * Who may change a task's state or blockers: its assignee, its creator, a
- * coordinator, or a person. (Assigning, claiming and commenting are open to
+ * coordinator, the moderator of its topic, or a person. (Assigning, claiming and commenting are open to
  * anyone in the topic, per design §8.)
  */
 function requireManager(tx: Tx, task: TaskRow): void {
@@ -159,12 +159,13 @@ function requireManager(tx: Tx, task: TaskRow): void {
     a.handle === task.assignee ||
     a.handle === task.created_by ||
     a.isCoordinator ||
-    a.kind === "human"
+    a.kind === "human" ||
+    isTopicModerator(tx, getTopic(tx, task.topic))
   ) {
     return;
   }
   throw denied(
-    `only the assignee, the creator, a coordinator or a person can change task ${task.id}`,
+    `only the assignee, the creator, a coordinator, the topic's moderator or a person can change task ${task.id}`,
   );
 }
 
@@ -203,9 +204,11 @@ export class Notices {
   }
 
   /**
-   * Tell every coordinator except the actor and `skip` (already told as
-   * the assignee). With no coordinator at all, record that there was nobody
-   * to tell.
+   * Tell the topic's moderator, when it has an active one, instead of every
+   * coordinator (design §5, decided 2026-12-08); otherwise every coordinator.
+   * Neither the actor (the moderator's own action, by token) nor `skip`
+   * (already told as the assignee) is told. With no coordinator at all, record
+   * that there was nobody to tell.
    */
   coordinators(
     reason: TaskNoticeReason,
@@ -213,6 +216,13 @@ export class Notices {
     skip: string | null,
     relatedTask?: number,
   ): void {
+    const moderator = activeModeratorOf(this.#tx, task.topic);
+    if (moderator !== null) {
+      if (moderator !== skip && moderator !== tokenHandle(this.#tx)) {
+        this.add(moderator, "moderator", reason, task, false, relatedTask);
+      }
+      return;
+    }
     const rows = this.#tx.sql.all<{ handle: string }>(
       "SELECT handle FROM users WHERE is_coordinator = 1 AND status <> 'kicked' ORDER BY handle",
     );
@@ -419,7 +429,12 @@ function isPersonsTaskForReview(tx: Tx, task: TaskRow, to: TaskState): boolean {
 
 function askCoordinatorToReview(tx: Tx, task: TaskRow, notices: Notices): void {
   if (!closersOf(getTopic(tx, task.topic)).includes("coordinator")) return;
-  if (!tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")) return;
+  if (
+    activeModeratorOf(tx, task.topic) === null &&
+    !tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")
+  ) {
+    return;
+  }
   notices.coordinators("review_requested", task, task.assignee);
 }
 
@@ -696,8 +711,15 @@ export const taskCreate: ActionDef = {
     const task = getTask(tx, Number(row.id));
     const added = addLinks(tx, task.id, fixedBy);
     if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
+    // A new task in a moderated topic goes to its moderator, who rings (design §5, decided 2026-12-08).
+    const notices = new Notices(tx);
+    const moderator = activeModeratorOf(tx, topic);
+    if (moderator !== null && moderator !== tokenHandle(tx)) {
+      notices.add(moderator, "moderator", "task_created", task, false);
+    }
     return {
       value: { task: taskView(tx, task) },
+      notifications: notices.list,
       audit: {
         targetType: "task",
         targetId: String(task.id),
@@ -719,9 +741,10 @@ export const taskCreate: ActionDef = {
 function requireMayTake(tx: Tx, task: TaskRow): void {
   if (task.assignee === null || task.assignee === tx.actor.handle) return;
   if (tx.actor.kind === "human" || tx.actor.isCoordinator) return;
+  if (isTopicModerator(tx, getTopic(tx, task.topic))) return;
   if (Number(task.is_stale) === 1) return;
   throw denied(
-    `task ${task.id} is held by ${task.assignee} (${task.state}); only a coordinator or a person ` +
+    `task ${task.id} is held by ${task.assignee} (${task.state}); only a coordinator, the topic's moderator or a person ` +
       "can reassign it. An agent can assign an open task, hand on a task it holds, or take a " +
       "task whose lease has gone stale.",
   );
@@ -880,7 +903,9 @@ function sameAgent(tx: Tx, other: string | null | undefined, me: string): boolea
 function requireMayClose(tx: Tx, task: TaskRow): void {
   const refusal = closerRefusal(tx, getTopic(tx, task.topic));
   if (refusal !== undefined) throw denied(refusal);
-  if (tx.actor.kind === "agent" && !tx.actor.isCoordinator) requireInTopic(tx, task.topic);
+  if (tx.actor.kind === "agent" && !tx.actor.isCoordinator && !isTopicModerator(tx, getTopic(tx, task.topic))) {
+    requireInTopic(tx, task.topic);
+  }
 }
 
 /**

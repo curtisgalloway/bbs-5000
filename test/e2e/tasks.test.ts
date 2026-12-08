@@ -111,7 +111,7 @@ describe("tasks over /api", () => {
     const refused = await api(server.url, other, "bbs_task_assign", { task: id, assignee: "oth26" });
     expect(refused.status).toBe(403);
     expect(refused.body.error.message).toBe(
-      `task ${id} is held by hold26 (in_progress); only a coordinator or a person can reassign it. ` +
+      `task ${id} is held by hold26 (in_progress); only a coordinator, the topic's moderator or a person can reassign it. ` +
         "An agent can assign an open task, hand on a task it holds, or take a task whose lease has gone stale.",
     );
     const audit = await api(server.url, human, "bbs_audit", { actor: "oth26", action: "task_assign" }, asCli);
