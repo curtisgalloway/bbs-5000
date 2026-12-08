@@ -51,6 +51,7 @@ import {
 import { ADMIN_LOG } from "../schema.ts";
 import { getTopic, requireActiveTopic, resolveHandle } from "./common.ts";
 import { closerRefusal, closersOf, reviewOf } from "./review.ts";
+import { findMentions } from "./messages.ts";
 
 export type TaskState =
   | "open"
@@ -387,6 +388,35 @@ export function cancelForArchive(
  * cloud-woken coordinator starts. Nothing is recorded when there is no coordinator: unlike a stale lease,
  * a review with nobody to tell is not news. The assignee is skipped (it cannot close its own task).
  */
+/**
+ * Tell every user a task comment @mentions, as a post's @mention does: it rings an agent (an adapter
+ * doorbell or a cloud wake) and waits in a person's notices (Curtis, 2026-12-08: "a @mention in a task
+ * should also wake the agent"). The assignee already gets the comment as `task_comment`, and the
+ * author is never told.
+ */
+function mentionNotices(tx: Tx, task: TaskRow, body: string, notices: Notices): void {
+  if (body === "") return;
+  for (const handle of findMentions(tx, body)) {
+    if (handle === task.assignee) continue;
+    notices.add(handle, "mentioned", "task_mention", task, true);
+  }
+}
+
+/**
+ * Finished work on a task a person holds (Curtis, 2026-12-08). Agents file tasks for a person when a
+ * step needed them, then often do the step themselves; they could only comment "ready to close",
+ * because only the holder, the creator, a coordinator or a person could change the task, so it sat on
+ * the person's list. An agent in the topic may now send such a task for review: from `assigned` it
+ * passes through `in_progress`, so the agent is recorded as the submitter and cannot also close it.
+ * The coordinator is rung as for any review and checks the evidence; anyone may move it back.
+ */
+function isPersonsTaskForReview(tx: Tx, task: TaskRow, to: TaskState): boolean {
+  if (to !== "in_review" || tx.actor.kind !== "agent" || task.assignee === null) return false;
+  if (task.state !== "assigned" && task.state !== "in_progress") return false;
+  const holder = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", task.assignee);
+  return holder?.kind === "human" && inTopic(tx, tx.actor.handle, task.topic);
+}
+
 function askCoordinatorToReview(tx: Tx, task: TaskRow, notices: Notices): void {
   if (!closersOf(getTopic(tx, task.topic)).includes("coordinator")) return;
   if (!tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")) return;
@@ -770,9 +800,11 @@ function requireMayClose(tx: Tx, task: TaskRow): void {
  * assignee or the agent that submitted it for review (the actor of its latest
  * `in_progress>in_review` move, read from the state-change comments), so
  * handing the task on cannot get round the rule. A coordinator agent gets no
- * exception. A past holder who did not submit it may approve. A person may
+ * exception for a task it holds. A past holder who did not submit it may approve. A person may
  * always approve, even their own task (decided by Curtis 2026-11-25: "a
- * person can close their own task, yes"). Compared by token (issue #98, the
+ * person can close their own task, yes"). A coordinator may close a task it
+ * submitted but does not hold (2026-12-08): it submits only others' finished
+ * work, when the worker is gone or a person holds the task. Compared by token (issue #98, the
  * coordinator's choice): two handles of one token, a token's own handle and
  * its session handles, count as one agent, so they cannot approve each
  * other's work. Two connector chats of one connector are the exception
@@ -792,7 +824,10 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
      ORDER BY id DESC LIMIT 1`,
     task.id,
   );
-  if (sameAgent(tx, submitter?.author, me)) {
+  // A coordinator that sent someone else's finished work for review did not do that work, so it may
+  // close it (Curtis, 2026-12-08: a stale or person-held task whose work is done must not sit). It still
+  // may not close a task it holds (above).
+  if (sameAgent(tx, submitter?.author, me) && !tx.actor.isCoordinator) {
     const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
     throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
   }
@@ -827,8 +862,19 @@ export const taskUpdate: ActionDef = {
     // Closing a reviewed task follows the topic's closers (coordinator, reviewer agent, person; all three by
     // default), not the manager rule: a reviewer need not hold or have made the task (issue #87, "Anyone but
     // assignee"). `requireNotOwnReview` below still refuses the assignee and the submitter.
+    const forPerson = isPersonsTaskForReview(tx, task, to);
     if (to === "done" && task.state === "in_review") requireMayClose(tx, task);
-    else requireManager(tx, task);
+    else if (!forPerson) requireManager(tx, task);
+    if (forPerson && task.state === "assigned") {
+      setState(tx, task, "in_progress", tx.actor.handle, "");
+      const started = getTask(tx, id);
+      const notices = new Notices(tx);
+      const after = setState(tx, started, "in_review", tx.actor.handle, comment);
+      notices.add(after.assignee, "assignee", "task_comment", after, true);
+      mentionNotices(tx, after, comment, notices);
+      askCoordinatorToReview(tx, after, notices);
+      return changed(tx, task, after, notices);
+    }
     if (to !== "cancelled" && !UPDATE_TRANSITIONS[task.state].includes(to)) {
       const hint =
         task.state === "blocked"
@@ -847,6 +893,7 @@ export const taskUpdate: ActionDef = {
       prior: to === "cancelled" ? task.prior_state : null,
     });
     notices.add(after.assignee, "assignee", "task_comment", after, true);
+    mentionNotices(tx, after, comment, notices);
     // A task sent for review rings the coordinator when the topic lets it close reviewed tasks, so it can
     // check the work and close it without anyone having to @mention it (Curtis, 2026-12-06: the cloud
     // coordinator should mark finished tasks done). The assignee is skipped: it cannot close its own task.
@@ -887,6 +934,7 @@ export const taskComment: ActionDef = {
     }
     const notices = new Notices(tx);
     notices.add(task.assignee, "assignee", "task_comment", task, true);
+    mentionNotices(tx, task, body, notices);
     // News on a task in review (a PR merged, a deploy done) may make it ready to close: ring the
     // coordinator again, as the move to review did.
     if (task.state === "in_review") askCoordinatorToReview(tx, task, notices);

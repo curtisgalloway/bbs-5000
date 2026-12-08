@@ -167,6 +167,8 @@ export type TaskNoticeReason =
   | "task_reassigned"
   /** Someone commented on a task the recipient holds. */
   | "task_comment"
+  /** A task comment (or a state change's comment) @mentions the recipient. */
+  | "task_mention"
   /** Every blocker is done; the recipient's task is back in its prior state. */
   | "task_unblocked"
   /** A blocker of the recipient's task was cancelled; it stays blocked. */
@@ -195,7 +197,7 @@ export interface TaskNotification {
   /** The user to tell, or null when there is nobody (see `undelivered`). */
   recipient: string | null;
   /** Why the recipient is told: they hold the task, or hold the coordinator flag. */
-  as: "assignee" | "coordinator";
+  as: "assignee" | "coordinator" | "mentioned";
   /** The task the notice is about (for `blocks_your_task`: the recipient's task). */
   task: number;
   topic: string;

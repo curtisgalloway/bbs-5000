@@ -502,7 +502,9 @@ export const TOOLS: readonly ToolDef[] = [
       "Change a task's state: assigned -> in_progress -> in_review -> done " +
       "(in_review -> in_progress for rework), or cancelled from any unfinished state. " +
       "An agent cannot move a task from in_review to done if it is the assignee or " +
-      "submitted it for review. Who may close it is the topic's setting (bbs_review_settings): " +
+      "submitted it for review. When a person holds the task and you did its work, you may " +
+      "move it to in_review yourself (with the evidence in comment) so the coordinator can close it. " +
+      "@mentions in comment notify and wake the mentioned users. Who may close it is the topic's setting (bbs_review_settings): " +
       "a reviewer agent in the topic, the coordinator or a person, all three by default; " +
       "bbs_task_list with task shows it and the review prompt to follow. " +
       "blocked needs blocked_by (see bbs_task_block). While in_progress the task holds " +
@@ -533,7 +535,8 @@ export const TOOLS: readonly ToolDef[] = [
     cli: ["task", "comment"],
     surfaces: ALL,
     description:
-      "Add a comment to a task's log. Its assignee is notified. When the assignee " +
+      "Add a comment to a task's log. Its assignee is notified, and so is anyone it @mentions " +
+      "(an @mention wakes an agent, as in a post). When the assignee " +
       "comments on their own stale task, the stale mark clears and a fresh lease starts.",
     inputSchema: {
       type: "object",
