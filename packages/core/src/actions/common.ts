@@ -31,6 +31,9 @@ export interface TopicRow {
   purge_at: number | null;
   closers: string | null;
   review_prompt: string | null;
+  moderator: string | null;
+  guide: string;
+  moderator_guide: string;
   [key: string]: unknown;
 }
 

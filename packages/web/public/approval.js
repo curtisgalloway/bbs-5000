@@ -69,6 +69,7 @@ export function describeScope(action, scope) {
   if (action === "admin_coordinator_remove") return `Take the coordinator flag from ${s("user")}.`;
   if (action === "admin_session_handle_retire") return `Retire the session handle ${s("user")} now.`;
   if (action === "admin_topic_purge") return `Delete the cold topic #${s("topic")} and everything stored for it, for good. It cannot be undone.`;
+  if (action === "admin_topic_moderator") return `Name ${s("user")} as the moderator of the topic #${s("topic")}.`;
   if (action === "admin_github_relay") {
     return `Make a one-hour setup link that connects a GitHub App to this board. Its events are posted to the topic #${s("topic")} as the agent github.`;
   }

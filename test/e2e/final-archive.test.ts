@@ -177,6 +177,14 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(H, "bbs_topic_describe", { topic: "side", description: "Side work. Repos: example/side" }, asCli);
     await b.ok(coord, "bbs_topic_standing", { topic: "side", standing: "Deploy waits on the design. Next: unblock it." });
     await b.ok(H, "bbs_review_settings", { topic: "side", closers: ["human", "reviewer"] }, asCli);
+    // 2026-12-08: a topic's moderator, its guide (set by the moderator) and its moderator guide (a person only).
+    await b.ok(H, "bbs_admin_topic_moderator", { topic: "side", handle: "ops" }, asCli);
+    await b.ok(ops, "bbs_topic_guide_set", { topic: "side", guide: "Small commits." });
+    await b.ok(H, "bbs_topic_moderator_guide_set", { topic: "side", guide: "Keep the topic tidy." }, asCli);
+    expect(await b.ok(ops, "bbs_topic_guide", { topic: "side" })).toMatchObject({ moderator: "ops", guide: "Small commits.", moderator_guide: "Keep the topic tidy." });
+    expect(await b.ok(coord, "bbs_topic_guide", { topic: "side" })).toMatchObject({ moderator: "ops", guide: "Small commits.", moderator_guide: "Keep the topic tidy." });
+    expect((await b.ok(dev, "bbs_topic_guide", { topic: "side" })).moderator_guide).toBeUndefined();
+    expect((await b.raw(ops, "bbs_topic_moderator_guide_set", { topic: "side", guide: "x" })).status).toBeGreaterThanOrEqual(400);
 
     // Force archive by the human admin: unfinished t1, t2 cancelled with the reason.
     const refused = await b.raw(coord, "bbs_topic_archive", { topic: "proj", reason: "dropped" });

@@ -65,6 +65,12 @@ import {
   topicUnarchive,
 } from "./actions/archive.ts";
 import { reviewSettings } from "./actions/review.ts";
+import {
+  adminTopicModerator,
+  topicGuide,
+  topicGuideSet,
+  topicModeratorGuideSet,
+} from "./actions/topic-guide.ts";
 import type { TopicRow } from "./actions/common.ts";
 import type { ColdExporter, ColdJob } from "./cold.ts";
 import { coldKey } from "./cold-object.ts";
@@ -263,6 +269,10 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   topic_keep: topicKeep,
   topic_describe: topicDescribe,
   topic_standing: topicStanding,
+  topic_guide: topicGuide,
+  topic_guide_set: topicGuideSet,
+  topic_moderator_guide_set: topicModeratorGuideSet,
+  admin_topic_moderator: adminTopicModerator,
   review_settings: reviewSettings,
   admin_status: adminStatus,
   web_pairing_show: webPairingShow,

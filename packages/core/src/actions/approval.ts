@@ -65,7 +65,8 @@ export type GatedAction =
   | "admin_topic_purge"
   | "admin_github_relay"
   | "admin_discord_mirror"
-  | "admin_zulip_mirror";
+  | "admin_zulip_mirror"
+  | "admin_topic_moderator";
 
 /** Length of the match code shown beside a request and on the approving page. */
 export const MATCH_CODE_LENGTH = 6;

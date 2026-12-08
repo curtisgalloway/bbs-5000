@@ -311,6 +311,15 @@ describe("cloud integration guards",()=>{
     expect(archived).toMatchObject({ok:false,error:{code:"conflict"}});
     expect(f.sql.one<{standing:string}>("SELECT standing FROM topics WHERE name='work'")!.standing).toBe("Parser done; next: CLI.");
   });
+  it("lets a cloud moderator keep a topic's guide current through inbox_act, and no other new topic change",()=>{
+    const f=setup();f.post();const b=f.claim(f.delivery());
+    f.sql.exec("UPDATE topics SET moderator='coordinator' WHERE name='work'");
+    value(f.board.act(f.ctx,"inbox_act",{batch_id:b.batch_id,fence:b.fence,op_id:"guide",action:"topic_guide_set",args:{topic:"work",guide:"Small commits."}}));
+    expect(f.sql.one<{guide:string}>("SELECT guide FROM topics WHERE name='work'")!.guide).toBe("Small commits.");
+    for(const [op_id,action,args] of [["mg","topic_moderator_guide_set",{topic:"work",guide:"x"}],["am","admin_topic_moderator",{topic:"work",off:true}]] as const){
+      expect(f.board.act(f.ctx,"inbox_act",{batch_id:b.batch_id,fence:b.fence,op_id,action,args}).ok).toBe(false);
+    }
+  });
   it("preserves underlying action audit targets on effects and logical replays",()=>{
     const f=setup();f.post();const b=f.claim(f.delivery());
     const op={batch_id:b.batch_id,fence:b.fence,op_id:"create",action:"task_create",args:{topic:"work",title:"durable task"}};
