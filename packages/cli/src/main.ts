@@ -156,9 +156,15 @@ const HELP = () =>
     "        terminal; --yes skips the question and is required when stdin is not a terminal.",
     "passkeys lists your web view passkeys; passkey remove <id> removes one (the last one",
     "        only from this CLI).",
-    "When the board requires a passkey's approval (deployed with --require-approval), web-login",
-    "        and passkey remove print a match code and a link, then wait for you to approve with",
-    "        your security key in the browser; approval status <id> shows where a request stands;",
+    "When the board requires a passkey's approval (deployed with --require-approval), web-login,",
+    "        passkey remove, the access-changing admin commands (admin user add, reinstate,",
+    "        coordinator grant and remove, session-handle retire, topic purge) and the setup forms",
+    "        of admin github (--setup) and admin discord and zulip (any change; --off and the",
+    "        state are not gated) print a match code and a link, then wait for you to approve with",
+    "        your security key in the browser. The ones that print a token (user add, reinstate),",
+    "        make a setup link or carry a webhook or key (github, discord, zulip) make the change",
+    "        after the approval, from a repeated call with the approval id, and print its result",
+    "        once; the purge deletes after it. approval status <id> shows where a request stands;",
     "        approvals lists your requests that are still waiting.",
     "post --attach uploads each file, then posts with them; a retry of the same post makes one message.",
     "attachment save writes a posted file (to its own name in this directory unless --out is given),",
@@ -222,6 +228,40 @@ interface PlannedCall {
 }
 
 const APPROVAL_INPUT = "[from board response]";
+
+/**
+ * The tools a board that requires a passkey's approval may answer with
+ * `approval_required` (design §12). What the command does once the person has
+ * approved: nothing more (`done`: the approved change was made by the
+ * signature itself), repeat the call with the secret approval id as `approval`
+ * (`redeem`: the new token is answered to that call only, never stored), or
+ * repeat the same call (`again`: the purge's mark was made by the signature,
+ * and the repeated call deletes the objects).
+ */
+const AFTER_APPROVAL: Readonly<Record<string, "done" | "redeem" | "again">> = {
+  bbs_web_pairing_approve: "done",
+  bbs_passkey_remove: "done",
+  bbs_admin_coordinator_grant: "done",
+  bbs_admin_coordinator_remove: "done",
+  bbs_admin_session_handle_retire: "done",
+  bbs_admin_user_add: "redeem",
+  bbs_admin_reinstate: "redeem",
+  bbs_admin_github_relay: "redeem",
+  bbs_admin_discord_mirror: "redeem",
+  bbs_admin_zulip_mirror: "redeem",
+  bbs_admin_topic_purge: "again",
+};
+
+/** The relay and the mirrors: only their setting forms are gated; off and show never are. */
+const MIRROR_TOOLS: ReadonlySet<string> = new Set(["bbs_admin_github_relay", "bbs_admin_discord_mirror", "bbs_admin_zulip_mirror"]);
+
+/** Whether a call to the relay or a mirror is the setting form: the one a board that requires approval asks about. */
+function gatesRelayOrMirror(tool: string, args: Record<string, unknown>): boolean {
+  if (args.off === true) return false;
+  if (tool === "bbs_admin_github_relay") return args.setup === true;
+  return Object.keys(args).some((k) => k !== "approval");
+}
+
 const APPROVAL_POLL: PlannedCall = {
   tool: "bbs_approval_status",
   args: { approval: APPROVAL_INPUT },
@@ -406,8 +446,14 @@ export async function run(
   }
   if (!config) {
     const steps: PlannedCall[] = [{ tool: matched.tool.name, args }];
-    if (matched.tool.name === "bbs_passkey_remove" || matched.tool.name === "bbs_web_pairing_approve") {
-      steps.push(APPROVAL_POLL);
+    // A mirror's or the relay's off and show forms are never gated, so a dry run of one has no approval steps.
+    const ungatedForm = MIRROR_TOOLS.has(matched.tool.name) && !gatesRelayOrMirror(matched.tool.name, args);
+    const after = ungatedForm ? undefined : AFTER_APPROVAL[matched.tool.name];
+    if (after !== undefined) steps.push(APPROVAL_POLL);
+    if (after === "redeem") {
+      steps.push({ tool: matched.tool.name, args: { ...args, approval: APPROVAL_INPUT }, when: MIRROR_TOOLS.has(matched.tool.name) ? "the approval is given: makes the change and prints the result" : "the approval is given: makes the change and prints the token once" });
+    } else if (after === "again") {
+      steps.push({ tool: matched.tool.name, args, when: "the approval is given: deletes the topic's objects and rows" });
     }
     return showDryRun(io, steps);
   }
@@ -432,12 +478,27 @@ export async function run(
   }
   if (typeof r.body.peer_content_notice === "string") io.err(r.body.peer_content_notice);
   if (isApprovalRequired(r.body.value)) {
-    // The board wants a passkey's approval before it does this: wait for it, then say what was done.
+    // The board wants a passkey's approval before it does this: wait for it, then finish as the tool needs.
     try {
-      const waited = await waitForApproval(config, session, r.body.value, io, clock, "in the browser, at the link");
+      const pending = r.body.value;
+      const waited = await waitForApproval(config, session, pending, io, clock, "in the browser, at the link");
       if (!waited.ok) return waited.code;
-      io.out(JSON.stringify(approvedResult(matched.tool.name, args, waited.action), null, 2));
-      return EXIT.ok;
+      const after = AFTER_APPROVAL[matched.tool.name] ?? "done";
+      if (after === "done") {
+        io.out(JSON.stringify(approvedResult(matched.tool.name, args, waited.action), null, 2));
+        return EXIT.ok;
+      }
+      io.err("bbs: approved; making the change now.");
+      r = await call(config, matched.tool.name, after === "redeem" ? { ...args, approval: pending.approval } : args, session);
+      if (r.body.ok !== true) {
+        const error = (r.body.error ?? {}) as { code?: string; message?: string };
+        io.err(`bbs: ${error.code ?? "error"}: ${error.message ?? `HTTP ${r.status}`}`);
+        return exitFor(error.code);
+      }
+      if (isApprovalRequired(r.body.value)) {
+        io.err("bbs: the board asked for another approval after this one; nothing more done");
+        return EXIT.nothingDone;
+      }
     } catch (err) {
       return networkExit(err, io);
     }
@@ -481,6 +542,7 @@ function isApprovalRequired(v: unknown): v is ApprovalRequired {
 /** What the person sees on stdout once an approved action is done: the normal result's shape where the CLI knows it. */
 function approvedResult(tool: string, args: Record<string, unknown>, action: string): Record<string, unknown> {
   if (tool === "bbs_passkey_remove") return { removed: args.id, approved: true };
+  if (typeof args.handle === "string") return { approved: true, action, handle: args.handle };
   return { approved: true, action };
 }
 

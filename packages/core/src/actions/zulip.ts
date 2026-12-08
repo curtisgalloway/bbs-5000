@@ -14,7 +14,11 @@
  *   account of its own (a person, not a bot: Zulip lets only people make
  *   bots), which owns the bots it makes. Turning it on starts at the
  *   board's newest message unless `backfill` is given. API keys are
- *   credentials: no answer or audit row carries one.
+ *   credentials: no answer or audit row carries one. On a board that requires
+ *   a passkey's approval (design §12 item 16) a set, which decides where
+ *   message bodies go, asks first and is redeemed by the repeated call; off
+ *   and show are never gated. The bots' keys are made by the Worker's run
+ *   (`zulip_mirror_finish`), not given by the admin, so they are not a form.
  * - `zulipMirrorPending` (a read): the setting, the bots known so far and the
  *   messages past each topic's cursor, in board order.
  * - `zulip_mirror_finish` (system): after a run, moves cursors and records
@@ -26,6 +30,7 @@ import { asParams, optBool, optString } from "../params.ts";
 import { wrapMessage, type MessageRow, type PeerMessage } from "../peer.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
+import { APPROVAL_ARG_LENGTH, redeemApproval, requestApproval, type Redeemed } from "./approval.ts";
 import { highWater } from "./discord.ts";
 
 const TOPIC_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -136,6 +141,48 @@ function requireAdmin(tx: Tx): void {
   }
 }
 
+/**
+ * What the person signs for a set: the form, the server's origin, the mirror
+ * account's email and the channel (the given values, or the stored ones when
+ * only other parts change), and the other parts as they will be, in a fixed
+ * key order. Never an API key: a key is a credential and an approval row must
+ * not hold one, so `api_key_set` only says one is being given.
+ */
+function setScope(tx: Tx, row: SettingRow | undefined, given: {
+  url: string | undefined;
+  email: string | undefined;
+  apiKey: string | undefined;
+  channel: string | undefined;
+  skip: string[] | undefined;
+  includeSystem: boolean | undefined;
+  backfill: boolean;
+}): Record<string, unknown> {
+  return {
+    action: "admin_zulip_mirror",
+    handle: tx.actor.handle,
+    form: row ? "change" : "start",
+    url: given.url ?? row?.url ?? null,
+    email: given.email ?? row?.email ?? null,
+    channel: given.channel ?? row?.channel ?? ZULIP_DEFAULT_CHANNEL,
+    api_key_set: given.apiKey !== undefined,
+    skip: given.skip ?? null,
+    include_system: given.includeSystem ?? null,
+    backfill: given.backfill,
+  };
+}
+
+/**
+ * The finish of a set's approval re-checks what would make the change
+ * impossible without the credential: the form still matches the stored state
+ * (a mirror turned on or off in between makes the signed form wrong).
+ */
+export function zulipSetStillApplies(tx: Tx, scope: Record<string, unknown>): void {
+  const on = settingRow(tx.sql) !== undefined;
+  if ((scope["form"] === "change") !== on) {
+    throw new BbsError("conflict", `the Zulip mirror is now ${on ? "on" : "off"}, so this request no longer fits; ask again`);
+  }
+}
+
 function parseSkip(v: string | undefined): string[] | undefined {
   if (v === undefined) return undefined;
   const list = v.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
@@ -195,6 +242,18 @@ export const adminZulipMirror: ActionDef = {
     if (!row && (url === undefined || email === undefined || apiKey === undefined)) {
       throw new BbsError("bad_request", "the mirror is off: give url, email and api_key to turn it on");
     }
+    let by: Redeemed | undefined;
+    if (tx.approval.required) {
+      // The API key stays out of the request: the scope says only that one is given, and the repeated call carries it.
+      const spec = {
+        action: "admin_zulip_mirror" as const,
+        ref: "set",
+        scope: setScope(tx, row, { url, email, apiKey, channel, skip, includeSystem, backfill }),
+      };
+      const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
+      if (secret === undefined) return requestApproval(tx, spec);
+      by = redeemApproval(tx, secret, spec);
+    }
     if (!row) {
       // Start at the board's newest message (no history is copied), or at the very start for a backfill.
       const start = backfill ? 0 : highWater(tx.sql);
@@ -242,6 +301,7 @@ export const adminZulipMirror: ActionDef = {
           ...(apiKey !== undefined ? { api_key_set: true } : {}),
           ...(row ? {} : { started: true }),
           ...(backfill ? { backfill: true } : {}),
+          ...(by ? { approval: by.approval, passkey: by.passkey } : {}),
         },
       },
     };

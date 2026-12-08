@@ -11,7 +11,10 @@
  * - `admin_discord_mirror` (human admin, `/api` or the CLI, never `/mcp`):
  *   show, set or turn off the mirror. Turning it on starts at the board's
  *   newest message: no history is copied. The webhook URL is a credential;
- *   no answer or audit row carries more of it than its numeric id.
+ *   no answer or audit row carries more of it than its numeric id. On a board
+ *   that requires a passkey's approval (design §12 item 16) a set, which
+ *   decides where message bodies go, asks first and is redeemed by the
+ *   repeated call; off and show are never gated.
  * - `discordMirrorPending` (a read, no transaction): the setting and the
  *   messages past each topic's cursor, in board order (seq is board-wide).
  * - `discord_mirror_finish` (system): after a run, moves cursors (and the
@@ -25,6 +28,7 @@ import { asParams, optBool, optEnum, optString } from "../params.ts";
 import { wrapMessage, type MessageRow, type PeerMessage } from "../peer.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
+import { APPROVAL_ARG_LENGTH, redeemApproval, requestApproval, type Redeemed } from "./approval.ts";
 
 export const DISCORD_MODES = ["forum", "channel"] as const;
 export type DiscordMode = (typeof DISCORD_MODES)[number];
@@ -137,6 +141,44 @@ function requireAdmin(tx: Tx): void {
   }
 }
 
+/**
+ * What the person signs for a set: the form, the webhook's numeric id (the
+ * given one, or the stored one when only other parts change) and the other
+ * parts as they will be, in a fixed key order. Never the webhook URL: it is a
+ * credential and an approval row must not hold one.
+ */
+function setScope(tx: Tx, row: SettingRow | undefined, given: {
+  webhook: string | undefined;
+  mode: DiscordMode | undefined;
+  skip: string[] | undefined;
+  includeSystem: boolean | undefined;
+  backfill: boolean;
+}): Record<string, unknown> {
+  const url = given.webhook ?? row?.webhook;
+  return {
+    action: "admin_discord_mirror",
+    handle: tx.actor.handle,
+    form: row ? "change" : "start",
+    webhook_id: url === undefined ? null : (webhookId(url) ?? null),
+    mode: given.mode ?? row?.mode ?? "forum",
+    skip: given.skip ?? null,
+    include_system: given.includeSystem ?? null,
+    backfill: given.backfill,
+  };
+}
+
+/**
+ * The finish of a set's approval re-checks what would make the change
+ * impossible without the credential: the form still matches the stored state
+ * (a mirror turned on or off in between makes the signed form wrong).
+ */
+export function discordSetStillApplies(tx: Tx, scope: Record<string, unknown>): void {
+  const on = settingRow(tx.sql) !== undefined;
+  if ((scope["form"] === "change") !== on) {
+    throw new BbsError("conflict", `the Discord mirror is now ${on ? "on" : "off"}, so this request no longer fits; ask again`);
+  }
+}
+
 function parseSkip(v: string | undefined): string[] | undefined {
   if (v === undefined) return undefined;
   const list = v.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
@@ -189,6 +231,18 @@ export const adminDiscordMirror: ActionDef = {
       throw new BbsError("bad_request", "webhook must be a Discord webhook URL: https://discord.com/api/webhooks/<id>/<token>");
     }
     if (!row && webhook === undefined) throw new BbsError("bad_request", "the mirror is off: give webhook to turn it on");
+    let by: Redeemed | undefined;
+    if (tx.approval.required) {
+      // The webhook URL stays out of the request: the scope names its numeric id only, and the repeated call carries the URL.
+      const spec = {
+        action: "admin_discord_mirror" as const,
+        ref: "set",
+        scope: setScope(tx, row, { webhook, mode, skip, includeSystem, backfill }),
+      };
+      const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
+      if (secret === undefined) return requestApproval(tx, spec);
+      by = redeemApproval(tx, secret, spec);
+    }
     if (!row) {
       // Start at the board's newest message (no history is copied), or at the very start for a backfill.
       const start = backfill ? 0 : highWater(tx.sql);
@@ -230,6 +284,7 @@ export const adminDiscordMirror: ActionDef = {
           include_system: value["include_system"],
           ...(row ? {} : { started: true }),
           ...(backfill ? { backfill: true } : {}),
+          ...(by ? { approval: by.approval, passkey: by.passkey } : {}),
         },
       },
     };

@@ -151,6 +151,8 @@ export async function callToolWithCold(
     // deletes the rows. A failed delete leaves the mark and the rows, and the same call finishes it.
     const begun = board.beginTopicPurge(ctx, args);
     if (!begun.ok) return toToolResult(tool, begun);
+    // A board that requires approval answers a passkey's request first (design §12 item 16); the objects wait for the repeated call.
+    if ("status" in begun.value) return toToolResult(tool, begun);
     const { topic, prefix } = begun.value;
     let objects: number;
     try {

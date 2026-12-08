@@ -68,6 +68,22 @@ function post(path: string, body: unknown, headers: Record<string, string> = { o
   return fetch(`${server.url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 }
 
+/** The browser's two calls: read the request, sign its challenge, finish. */
+async function approve(secret: string): Promise<Response> {
+  const begin = (await (await post("/api/web/approval/start", { approval: secret })).json()) as { value: { publicKey: { challenge: string } } };
+  const credential = await (auth.current as SoftwareAuthenticator).assert({ challenge: begin.value.publicKey.challenge, rpId, origin });
+  return post("/api/web/approval/finish", { approval: secret, credential });
+}
+
+/** Add an account on the board that requires approval: ask, sign, then repeat the call with the approval id. */
+async function addUser(args: Record<string, unknown>): Promise<string> {
+  const asked = await api(server.url, run.humanToken, "bbs_admin_user_add", args, asCli);
+  const secret = (asked.body.value as { approval: string }).approval;
+  expect((await approve(secret)).status).toBe(200);
+  const made = await api(server.url, run.humanToken, "bbs_admin_user_add", { ...args, approval: secret }, asCli);
+  return (made.body.value as { token: string }).token;
+}
+
 describe("a pairing approved by a passkey, over HTTP", () => {
   it("the CLI's approve asks for an approval with a link; the browser's poll and two web calls approve it", async () => {
     const started = (await (await post("/api/web/pair/start", {})).json()) as { value: { code: string; poll_secret: string } };
@@ -141,6 +157,76 @@ describe("a pairing approved by a passkey, over HTTP", () => {
   });
 });
 
+describe("an access-changing admin action approved by a passkey, over HTTP (issue #17)", () => {
+  it("user add asks, makes nothing until signed, and the repeated call with the approval id makes the account once and answers the token", async () => {
+    const asked = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie" }, asCli);
+    expect(asked.status).toBe(200);
+    const v = asked.body.value as { status: string; approval: string; url: string };
+    expect(v.status).toBe("approval_required");
+    expect(v.url).toBe(`${origin}/approve#${v.approval}`);
+    // Nothing made, and the repeated call before the signature is refused.
+    const early = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(early.status).toBe(403);
+    const begin = (await (await post("/api/web/approval/start", { approval: v.approval })).json()) as { value: { action: string; scope: Record<string, unknown> } };
+    expect(begin.value).toMatchObject({ action: "admin_user_add", scope: { user: "e2e-newbie", kind: "agent", harness: null, role: "" } });
+
+    const finished = await approve(v.approval);
+    expect(finished.status).toBe(200);
+    expect(JSON.stringify(await finished.json())).not.toContain("bbs_");
+    expect((await api(server.url, run.humanToken, "bbs_approval_status", { approval: v.approval }, asCli)).body.value.status).toBe("approved");
+
+    const made = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(made.status).toBe(200);
+    expect(made.body.value).toMatchObject({ handle: "e2e-newbie", kind: "agent", token: expect.stringMatching(/^bbs_/) });
+    const again = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "e2e-newbie", approval: v.approval }, asCli);
+    expect(again.body.ok).toBe(false);
+
+    const audit = await api(server.url, run.humanToken, "bbs_audit", { limit: 500 }, asCli);
+    expect(JSON.stringify(audit.body.value)).not.toContain((made.body.value as { token: string }).token);
+  });
+});
+
+describe("the relay's and the mirrors' setup forms approved by a passkey, over HTTP (issue #17)", () => {
+  const HOOK = "https://discord.com/api/webhooks/424242/e2e-webhook-token";
+
+  it("a Discord set asks with the webhook's numeric id only, is made by the repeated call, and off needs no approval", async () => {
+    const asked = await api(server.url, run.humanToken, "bbs_admin_discord_mirror", { webhook: HOOK }, asCli);
+    expect(asked.status).toBe(200);
+    const v = asked.body.value as { status: string; approval: string };
+    expect(v.status).toBe("approval_required");
+    const begin = (await (await post("/api/web/approval/start", { approval: v.approval })).json()) as { value: { action: string; scope: Record<string, unknown> } };
+    expect(begin.value).toMatchObject({ action: "admin_discord_mirror", scope: { form: "start", webhook_id: "424242", mode: "forum" } });
+    expect(JSON.stringify(begin) + JSON.stringify(asked.body)).not.toContain("e2e-webhook-token");
+    expect((await api(server.url, run.humanToken, "bbs_admin_discord_mirror", {}, asCli)).body.value).toEqual({ enabled: false });
+    const early = await api(server.url, run.humanToken, "bbs_admin_discord_mirror", { webhook: HOOK, approval: v.approval }, asCli);
+    expect(early.status).toBe(403);
+    expect((await approve(v.approval)).status).toBe(200);
+    const other = await api(server.url, run.humanToken, "bbs_admin_discord_mirror", { webhook: "https://discord.com/api/webhooks/1/x", approval: v.approval }, asCli);
+    expect(other.status).toBe(403);
+    const made = await api(server.url, run.humanToken, "bbs_admin_discord_mirror", { webhook: HOOK, approval: v.approval }, asCli);
+    expect(made.body.value).toMatchObject({ enabled: true, webhook_id: "424242" });
+    expect(JSON.stringify(made.body)).not.toContain("e2e-webhook-token");
+    const off = await api(server.url, run.humanToken, "bbs_admin_discord_mirror", { off: true }, asCli);
+    expect(off.body.value).toEqual({ enabled: false });
+    const audit = await api(server.url, run.humanToken, "bbs_audit", { limit: 500 }, asCli);
+    expect(JSON.stringify(audit.body.value)).not.toContain("e2e-webhook-token");
+  });
+
+  it("a GitHub setup makes no link until the approval is redeemed", async () => {
+    expect((await api(server.url, run.humanToken, "bbs_topic_create", { name: "github-activity" }, asCli)).body.ok).toBe(true);
+    const asked = await api(server.url, run.humanToken, "bbs_admin_github_relay", { setup: true }, asCli);
+    const v = asked.body.value as { status: string; approval: string; setup_path?: string };
+    expect(v.status).toBe("approval_required");
+    expect(v.setup_path).toBeUndefined();
+    expect((await api(server.url, run.humanToken, "bbs_admin_github_relay", {}, asCli)).body.value).toMatchObject({ pending_setup_links: 0 });
+    expect((await approve(v.approval)).status).toBe(200);
+    expect((await api(server.url, run.humanToken, "bbs_admin_github_relay", {}, asCli)).body.value).toMatchObject({ pending_setup_links: 0 });
+    const made = await api(server.url, run.humanToken, "bbs_admin_github_relay", { setup: true, approval: v.approval }, asCli);
+    expect(made.body.value).toMatchObject({ setup_path: expect.stringMatching(/^\/github\/setup\?state=[0-9a-f]{64}$/), pending_setup_links: 1 });
+    expect((await api(server.url, run.humanToken, "bbs_admin_github_relay", { off: true }, asCli)).body.ok).toBe(true);
+  });
+});
+
 describe("the routes and the tool", () => {
   it("answer on the web host (a refusal about the approval) and 404 as no route on the API host", async () => {
     expect((await post("/api/web/approval/start", { approval: "nope" })).status).toBe(404);
@@ -165,8 +251,7 @@ describe("the routes and the tool", () => {
   });
 
   it("bbs_approval_status is for a person: an agent token is refused and /mcp does not list it", async () => {
-    const agent = await api(server.url, run.humanToken, "bbs_admin_user_add", { handle: "alice", kind: "agent", harness: "claude-code" }, asCli);
-    const token = agent.body.value.token as string;
+    const token = await addUser({ handle: "alice", kind: "agent", harness: "claude-code" });
     expect((await api(server.url, token, "bbs_approval_status", { approval: "x" })).status).toBe(403);
     const mcp = await fetch(`${server.url}/mcp`, {
       method: "POST",

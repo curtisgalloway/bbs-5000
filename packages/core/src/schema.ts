@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 30;
+export const SCHEMA_VERSION = 31;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1033,6 +1033,58 @@ export const V30_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 31 (issue #17, 2026-12-04, widened 2026-12-07): the access-changing
+ * `admin_*` actions are gated like the first three, and so are the setup forms
+ * of the GitHub relay and the Discord and Zulip mirrors. `approvals.action`
+ * gains the nine admin action names, and `approvals.redeemed_at` is the time
+ * an approved request was redeemed by the repeated call of an action whose
+ * answer or change must not be stored with the approval (`admin_user_add`,
+ * `admin_reinstate`, and the three setup forms, which carry a webhook URL, API
+ * keys or a setup link): the approval authorizes the change and the admin's own
+ * CLI, repeating the call with the secret approval id, makes it, so no token or
+ * credential is ever stored in the approval. NULL until then, and for every
+ * other action. SQLite cannot change a CHECK in place, so the table is rebuilt
+ * with the same rows and indexes.
+ */
+export const V31_STATEMENTS: readonly string[] = [
+  `CREATE TABLE approvals_v31 (
+    id            TEXT PRIMARY KEY,
+    id_hash       TEXT NOT NULL UNIQUE,
+    handle        TEXT NOT NULL REFERENCES users(handle),
+    action        TEXT NOT NULL
+                  CHECK (action IN ('web_pairing_approve','oauth_decide','passkey_remove',
+                                    'admin_user_add','admin_reinstate','admin_coordinator_grant',
+                                    'admin_coordinator_remove','admin_session_handle_retire',
+                                    'admin_topic_purge','admin_github_relay',
+                                    'admin_discord_mirror','admin_zulip_mirror')),
+    ref           TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    scope         TEXT NOT NULL,
+    nonce         TEXT NOT NULL,
+    match_code    TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','approved','expired','declined')),
+    requested_via TEXT NOT NULL,
+    pairing       INTEGER,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    decided_at    INTEGER,
+    passkey       TEXT,
+    redeemed_at   INTEGER
+  )`,
+  `INSERT INTO approvals_v31
+     (id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey)
+   SELECT id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey
+   FROM approvals`,
+  `DROP TABLE approvals`,
+  `ALTER TABLE approvals_v31 RENAME TO approvals`,
+  `CREATE INDEX approvals_handle ON approvals(handle, state, expires_at)`,
+  `CREATE INDEX approvals_target ON approvals(handle, target)`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1066,6 +1118,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   27: V28_STATEMENTS,
   28: V29_STATEMENTS,
   29: V30_STATEMENTS,
+  30: V31_STATEMENTS,
 };
 
 /**
@@ -1117,6 +1170,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V28_STATEMENTS,
   ...V29_STATEMENTS,
   ...V30_STATEMENTS,
+  ...V31_STATEMENTS,
 ];
 
 /**

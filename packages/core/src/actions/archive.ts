@@ -43,8 +43,9 @@ import {
 } from "../cold-object.ts";
 import { asParams, optBool, optString, reqString, reqTopic, UNSAFE_LABEL_RE } from "../params.ts";
 import { ADMIN_LOG } from "../schema.ts";
-import { BbsError, denied, type ActionDef, type AdminNotification, type Tx } from "../types.ts";
+import { BbsError, denied, type ActionDef, type ActionOutcome, type AdminNotification, type Tx } from "../types.ts";
 import { adminLog } from "./admin.ts";
+import { requestApproval } from "./approval.ts";
 import { humanAdmins } from "./users.ts";
 import { getTopic, insertMessage, LOBBY, topicMaxSeq, type TopicRow } from "./common.ts";
 import { cancelForArchive, inTopic, Notices, type TaskRow } from "./tasks.ts";
@@ -983,11 +984,50 @@ export const adminTopicPurge: ActionDef = {
   },
 };
 
+/** Mark a cold topic as being purged: a condition of the UPDATE, judged by the rows changed. */
+function markPurge(tx: Tx, name: string): void {
+  const done = tx.sql.all(
+    "UPDATE topics SET purge_at = ? WHERE name = ? AND state = 'cold' AND purge_at IS NULL RETURNING name",
+    tx.now,
+    name,
+  );
+  if (done.length === 0) throw new BbsError("conflict", `#${name} changed while the purge was being started; look again`);
+}
+
+/**
+ * What an approved purge runs (`approval-finish.ts`, as the approving person
+ * through the web view): the mark of step 1 and nothing else. The objects are
+ * the store's to delete, which no synchronous transaction can do, so the
+ * admin's own CLI repeats the call; it finds the mark, answers `resumed` and
+ * runs steps 2 and 3 as for a purge that failed half way.
+ */
+export function approvePurge(tx: Tx, name: string): ActionOutcome {
+  const topic = getTopic(tx, name);
+  if (topic.state !== "cold") {
+    throw new BbsError("conflict", `#${name} is ${topic.state}, not cold; only a topic in cold storage can be purged`);
+  }
+  markPurge(tx, name);
+  const prefix = coldPrefix(name);
+  return {
+    value: { topic: name, marked: true },
+    audit: {
+      targetType: "topic",
+      targetId: name,
+      topic: name,
+      detail: { phase: "started", prefix, cold_key: topic.cold_key, cold_bytes: topic.cold_bytes },
+    },
+  };
+}
+
 /**
  * Step 1 (audited as `admin_topic_purge`): mark the cold topic as being purged
  * (`purge_at`), which makes it unrestorable from here on, and name the prefix
  * the Board DO is to empty. Running it again for a marked topic keeps the
- * first mark and answers `resumed`.
+ * first mark and answers `resumed`. On a board that requires approval, a topic
+ * not yet marked is not marked by this call: it asks for a passkey's approval
+ * (the approved finish marks it, `approvePurge`) and answers
+ * `approval_required`; a marked topic resumes without a new approval, since the
+ * mark was the decision (design §12 item 16).
  */
 export const adminTopicPurgeBegin: ActionDef = {
   name: "admin_topic_purge",
@@ -995,14 +1035,14 @@ export const adminTopicPurgeBegin: ActionDef = {
   run(tx, input) {
     const topic = purgeTarget(tx, input);
     const resumed = topic.purge_at !== null;
-    if (!resumed) {
-      const done = tx.sql.all(
-        "UPDATE topics SET purge_at = ? WHERE name = ? AND state = 'cold' AND purge_at IS NULL RETURNING name",
-        tx.now,
-        topic.name,
-      );
-      if (done.length === 0) throw new BbsError("conflict", `#${topic.name} changed while the purge was being started; look again`);
+    if (!resumed && tx.approval.required) {
+      return requestApproval(tx, {
+        action: "admin_topic_purge",
+        ref: topic.name,
+        scope: { action: "admin_topic_purge", handle: tx.actor.handle, topic: topic.name },
+      });
     }
+    if (!resumed) markPurge(tx, topic.name);
     const prefix = coldPrefix(topic.name);
     return {
       value: { topic: topic.name, prefix, resumed },

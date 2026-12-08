@@ -28,6 +28,7 @@ import {
 } from "../types.ts";
 import { formatSpan } from "./admin-status.ts";
 import { staleHeldTasks } from "./admin.ts";
+import { APPROVAL_ARG_LENGTH, redeemApproval, requestApproval, type Redeemed } from "./approval.ts";
 import { revokePasskeys, revokeWebSessions } from "./web-session.ts";
 import { userStatusSql } from "../schema.ts";
 import { renewLeases } from "./tasks.ts";
@@ -731,7 +732,11 @@ export const who: ActionDef = {
 
 /**
  * `bbs admin user add` (Q1): a human admin creates a user and receives its
- * token once. The board stores only the token's SHA-256.
+ * token once. The board stores only the token's SHA-256. On a board that
+ * requires approval the first call asks for a passkey's approval and makes
+ * nothing; the repeated call with the secret approval id as `approval` redeems
+ * it, makes the account and answers the token (see `redeemApproval`), so the
+ * token is never stored before the admin's own call receives it.
  */
 export const adminUserAdd: ActionDef = {
   name: "admin_user_add",
@@ -745,6 +750,22 @@ export const adminUserAdd: ActionDef = {
     const kind = optEnum<UserKind>(p, "kind", ["agent", "human"]) ?? "agent";
     const harness = optLabel(p, "harness", 64);
     const role = optLabel(p, "role", tx.config.maxRoleLength) ?? "";
+    let by: Redeemed | undefined;
+    if (tx.approval.required) {
+      const spec = {
+        action: "admin_user_add" as const,
+        ref: handle.toLowerCase(),
+        scope: { action: "admin_user_add", handle: tx.actor.handle, user: handle, kind, harness: harness ?? null, role },
+      };
+      const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
+      if (secret === undefined) {
+        // A taken handle is refused as it always was, before anyone is asked to approve it; the INSERT below stays the condition.
+        const clash = canonicalHandle(tx.sql, handle);
+        if (clash !== undefined) throw new BbsError("exists", `a user named ${clash} already exists`);
+        return requestApproval(tx, spec);
+      }
+      by = redeemApproval(tx, secret, spec);
+    }
     const token = `bbs_${base64url(tx.randomBytes(32))}`;
     insertUserOnce(
       tx,
@@ -756,7 +777,7 @@ export const adminUserAdd: ActionDef = {
       audit: {
         targetType: "user",
         targetId: handle,
-        detail: { kind, harness: harness ?? null, role },
+        detail: { kind, harness: harness ?? null, role, ...(by ? { approval: by.approval, passkey: by.passkey } : {}) },
       },
     };
   },

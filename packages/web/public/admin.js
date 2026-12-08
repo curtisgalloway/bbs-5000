@@ -50,6 +50,8 @@ let passkeyConfirm;
 let passkeyBusy = false;
 /** The approval panel of a passkey removal that waits for a passkey (issue #54), while one is open. @type {ReturnType<typeof startApproval> | null} */
 let removalApproval = null;
+/** The approval panel of a gated admin action (issue #17), while one waits for a passkey. @type {ReturnType<typeof startApproval> | null} */
+let adminApproval = null;
 
 /**
  * Call one board tool on `/api`.
@@ -58,6 +60,33 @@ let removalApproval = null;
  */
 function call(tool, args = {}) {
   return post(`/api/${tool}`, args);
+}
+
+/**
+ * Call a gated admin tool (issue #17). On a board that requires a passkey's
+ * approval the board answers `approval_required`: the approving panel shows
+ * here and the call waits for the signature. A tool that answers a token
+ * (`redeem`) is then repeated with the secret approval id, which makes the
+ * change and answers the token to this call alone (the approval id lives in
+ * this function's variable and a request body, nowhere else); the others were
+ * made by the signature itself, so its result is the answer. A board that does
+ * not require approval answers the tool's own result at once.
+ * @param {string} tool @param {Record<string, unknown>} args @param {boolean} redeem
+ * @returns {Promise<Record<string, any>>}
+ */
+async function callGated(tool, args, redeem) {
+  const r = await call(tool, args);
+  if (r.status !== "approval_required") return r;
+  showError("");
+  const panel = el("admin-approval-panel");
+  const run = startApproval(String(r.approval), panel);
+  adminApproval = run;
+  const value = await run.done;
+  if (adminApproval !== run) throw new Error("the approval was dropped");
+  adminApproval = null;
+  panel.replaceChildren();
+  if (!value) throw new Error("the approval did not go through, so nothing was done");
+  return redeem ? call(tool, { ...args, approval: String(r.approval) }) : value.result;
 }
 
 /** @param {string} text */
@@ -84,6 +113,9 @@ function signOut() {
   passkeyConfirm = undefined;
   removalApproval?.stop();
   removalApproval = null;
+  adminApproval?.stop();
+  adminApproval = null;
+  el("admin-approval-panel").replaceChildren();
   el("passkey-approval").textContent = "";
   el("passkey-pending").replaceChildren();
   el("passkey-list").textContent = "";
@@ -291,12 +323,12 @@ async function runAdminAction(action, handle) {
   adminBusy = true;
   try {
     if (action === "reinstate") {
-      const r = await call("bbs_admin_reinstate", { handle });
+      const r = await callGated("bbs_admin_reinstate", { handle }, true);
       showToken(r.handle, r.token, `${r.handle} reinstated: new token`);
     } else if (action === "grant") {
-      await call("bbs_admin_coordinator_grant", { handle });
+      await callGated("bbs_admin_coordinator_grant", { handle }, false);
     } else if (action === "remove") {
-      await call("bbs_admin_coordinator_remove", { handle });
+      await callGated("bbs_admin_coordinator_remove", { handle }, false);
     }
     pendingConfirm = null;
     showError("");
@@ -499,7 +531,7 @@ function wire() {
     if (harness) args.harness = harness;
     if (role) args.role = role;
     adminBusy = true;
-    call("bbs_admin_user_add", args)
+    callGated("bbs_admin_user_add", args, true)
       .then((r) => {
         form.reset();
         showToken(r.handle, r.token, `${r.handle} added: token`);

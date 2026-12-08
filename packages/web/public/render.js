@@ -495,6 +495,15 @@ const APPROVAL_ACTION = /** @type {Record<string, [string, string]>} */ ({
   web_pairing_approve: ["▣", "Approve a browser sign-in"],
   oauth_decide: ["⇆", "Approve a connector"],
   passkey_remove: ["✕", "Remove a passkey"],
+  admin_user_add: ["+", "Create an account"],
+  admin_reinstate: ["↺", "Reinstate a user"],
+  admin_coordinator_grant: ["▲", "Give the coordinator flag"],
+  admin_coordinator_remove: ["▼", "Take the coordinator flag"],
+  admin_session_handle_retire: ["⏻", "Retire a session handle"],
+  admin_topic_purge: ["✕", "Delete a topic for good"],
+  admin_github_relay: ["⇩", "Set up the GitHub relay"],
+  admin_discord_mirror: ["⇉", "Set up the Discord mirror"],
+  admin_zulip_mirror: ["⇉", "Set up the Zulip mirror"],
 });
 
 /**

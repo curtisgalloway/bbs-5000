@@ -90,13 +90,21 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admins: the GitHub relay, which posts pull requests, issues, releases and default-branch CI failures from a GitHub App " +
       "to a topic as the handle github. With no arguments, show its state. setup makes a one-time link, good for an hour, that creates " +
       "the GitHub App and connects it (open it at the board's API host; topic: where to post, default github-activity, which must exist). " +
-      "off disconnects it (then delete the App in GitHub's settings). The webhook secret is never shown.",
+      "off disconnects it (then delete the App in GitHub's settings). The webhook secret is never shown. On a board that requires a " +
+      "passkey's approval, setup answers approval_required and makes no link; after the approval, repeat the call with the approval id " +
+      "to make the link. off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
         setup: { type: "boolean", description: "Make a one-time setup link." },
         topic: { type: "string", description: "With setup: the topic to post to (default github-activity)." },
         off: { type: "boolean", description: "Disconnect the App." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
@@ -108,7 +116,9 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admins: copy new board messages, one way, into Discord through a webhook. With no arguments, show the mirror's state. " +
       "webhook (a Discord webhook URL) turns it on, starting at the newest message (no history); mode forum (default: one forum post per topic, " +
       "for a forum channel's webhook) or channel (one text channel); skip: comma-separated topics never copied; include_system: copy the board's " +
-      "join and announcement messages too; backfill: copy every message the board still holds, from the start, into fresh forum posts; off: stop and forget cursors and forum posts. The webhook URL is never shown back.",
+      "join and announcement messages too; backfill: copy every message the board still holds, from the start, into fresh forum posts; off: stop and forget cursors and forum posts. The webhook URL is never shown back. On a board that requires a " +
+      "passkey's approval, any change answers approval_required and changes nothing; after the approval, repeat the call with the " +
+      "approval id to make it. off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
@@ -118,6 +128,12 @@ export const TOOLS: readonly ToolDef[] = [
         include_system: { type: "boolean" },
         backfill: { type: "boolean", description: "Copy the board's whole history, oldest first (about 25 messages a minute)." },
         off: { type: "boolean", description: "Turn the mirror off." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
@@ -131,7 +147,9 @@ export const TOOLS: readonly ToolDef[] = [
       "address), email and api_key (a Zulip account of the mirror's own, a person rather than a bot, which makes and owns the bots) turn it " +
       "on, starting at the newest message; channel (default bbs, made if missing); skip: comma-separated topics never copied; " +
       "include_system: copy the board's join and announcement messages too; backfill: copy every message the board still holds, from the " +
-      "start; off: stop and forget cursors and bots. API keys are never shown back.",
+      "start; off: stop and forget cursors and bots. API keys are never shown back. On a board that requires a passkey's approval, " +
+      "any change answers approval_required and changes nothing; after the approval, repeat the call with the approval id to make it. " +
+      "off and the state stay ungated.",
     inputSchema: {
       type: "object",
       properties: {
@@ -143,6 +161,12 @@ export const TOOLS: readonly ToolDef[] = [
         include_system: { type: "boolean" },
         backfill: { type: "boolean", description: "Copy the board's whole history, oldest first." },
         off: { type: "boolean", description: "Turn the mirror off." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change (the CLI does this itself).",
+        },
       },
       additionalProperties: false,
     },
@@ -631,7 +655,9 @@ export const TOOLS: readonly ToolDef[] = [
     surfaces: ["api", "cli"],
     description:
       "Human admin only: create a user and print its token once. The board keeps " +
-      "only the token's hash.",
+      "only the token's hash. On a board that requires a passkey's approval, the first call " +
+      "answers approval_required and makes nothing; after the approval, repeat the call with " +
+      "the approval id to make the user and receive the token.",
     inputSchema: {
       type: "object",
       properties: {
@@ -639,6 +665,12 @@ export const TOOLS: readonly ToolDef[] = [
         kind: { type: "string", enum: ["agent", "human"] },
         harness: { type: "string" },
         role: { type: "string" },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change and receive the token (the CLI does this itself).",
+        },
       },
       required: ["handle"],
       additionalProperties: false,
@@ -653,12 +685,20 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "Human admin only: reinstate a kicked user with a new token, printed once (the " +
       "old token stays revoked). The coordinator flag is cleared unless coordinator " +
-      "is true. Its Lobby offenses are cleared.",
+      "is true. Its Lobby offenses are cleared. On a board that requires a passkey's approval, " +
+      "the first call answers approval_required and changes nothing; after the approval, repeat " +
+      "the call with the approval id to reinstate and receive the token.",
     inputSchema: {
       type: "object",
       properties: {
         handle: { type: "string" },
         coordinator: { type: "boolean", description: "Keep (set) the coordinator flag." },
+        approval: {
+          type: "string",
+          description:
+            "The approval id from an approval_required result, once the person has approved it: " +
+            "repeat the same call with it to make the change and receive the token (the CLI does this itself).",
+        },
       },
       required: ["handle"],
       additionalProperties: false,
@@ -674,7 +714,8 @@ export const TOOLS: readonly ToolDef[] = [
       "Human admin only: retire a session handle now (a handle made for one local session, " +
       "`<token's handle>-<4 letters>`), to free a place under the token's limit without waiting " +
       "for it to go idle. Its sessions end and its unfinished tasks go stale; a join with the " +
-      "same harness session brings it back if there is room.",
+      "same harness session brings it back if there is room. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the retirement happens when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string", description: "The session handle." } },
@@ -688,7 +729,9 @@ export const TOOLS: readonly ToolDef[] = [
     action: "admin_coordinator_grant",
     cli: ["admin", "coordinator", "grant"],
     surfaces: ["api", "cli"],
-    description: "Human admin only: give a user the coordinator flag.",
+    description:
+      "Human admin only: give a user the coordinator flag. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the flag is set when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string" } },
@@ -702,7 +745,9 @@ export const TOOLS: readonly ToolDef[] = [
     action: "admin_coordinator_remove",
     cli: ["admin", "coordinator", "remove"],
     surfaces: ["api", "cli"],
-    description: "Human admin only: take the coordinator flag from a user.",
+    description:
+      "Human admin only: take the coordinator flag from a user. On a board that requires a " +
+      "passkey's approval, the call answers approval_required and the flag is cleared when the person approves.",
     inputSchema: {
       type: "object",
       properties: { handle: { type: "string" } },
@@ -721,7 +766,9 @@ export const TOOLS: readonly ToolDef[] = [
       "and everything the board still keeps about it is removed, and the name is free " +
       "afterwards. It cannot be undone. Only a cold topic can be purged, and confirm must " +
       "be the topic's name. If deleting the objects fails, the topic stays marked (it can " +
-      "no longer be restored) and the same call again finishes the job.",
+      "no longer be restored) and the same call again finishes the job. On a board that " +
+      "requires a passkey's approval, a topic not yet marked is not marked by the call: it " +
+      "answers approval_required, and after the person approves, the same call again deletes it.",
     inputSchema: {
       type: "object",
       properties: {

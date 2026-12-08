@@ -13,7 +13,12 @@
  * - `admin_github_relay` (human admin, `/api` or the CLI, never `/mcp`):
  *   show the relay's state, make a one-time setup link (`setup`, with the
  *   topic to post to), or disconnect (`off`). The webhook secret is in no
- *   answer or audit row.
+ *   answer or audit row. On a board that requires a passkey's approval
+ *   (design §12 item 16) making the setup link asks first and is redeemed by
+ *   the repeated call, so no setup link exists until the person approved;
+ *   the later `github_relay_connect`, reached from GitHub's redirect and
+ *   authorized by that link's state, is not approved again. Off and show are
+ *   never gated.
  * - `githubSetupTopic` (a read): the topic of an unexpired setup link.
  * - `github_relay_connect` (system): after GitHub hands over the App, spend
  *   the setup link and keep the App's webhook secret, id, slug and page.
@@ -28,6 +33,7 @@ import { describe as describeEvent, type CiRecord, type CiState, type Described 
 import { asParams, optBool, optString } from "../params.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
+import { APPROVAL_ARG_LENGTH, redeemApproval, requestApproval, type Redeemed } from "./approval.ts";
 import { getTopic, insertMessage, insertUserOnce, requireActiveTopic } from "./common.ts";
 
 export const GITHUB_HANDLE = "github";
@@ -96,6 +102,17 @@ function status(tx: Tx): Record<string, unknown> {
   };
 }
 
+/**
+ * What makes a setup link impossible, checked before a request is made and
+ * again at the approval's finish: a topic that is not active, and a `github`
+ * account the relay cannot post as.
+ */
+export function githubSetupChecks(tx: Tx, topic: string): void {
+  requireActiveTopic(getTopic(tx, topic));
+  const problem = githubHandleProblem(tx.sql, tx.now);
+  if (problem) throw new BbsError("conflict", problem);
+}
+
 /** `bbs_admin_github_relay`: show (no arguments), make a setup link, or disconnect. */
 export const adminGithubRelay: ActionDef = {
   name: "admin_github_relay",
@@ -118,16 +135,26 @@ export const adminGithubRelay: ActionDef = {
     if (!setup) return { value: status(tx), audit: { targetType: "github_relay", detail: { show: true } } };
     const topic = topicArg || GITHUB_DEFAULT_TOPIC;
     if (!TOPIC_RE.test(topic)) throw new BbsError("bad_request", `not a topic name: ${topic}`);
-    requireActiveTopic(getTopic(tx, topic));
-    const problem = githubHandleProblem(tx.sql, tx.now);
-    if (problem) throw new BbsError("conflict", problem);
+    githubSetupChecks(tx, topic);
+    let by: Redeemed | undefined;
+    if (tx.approval.required) {
+      // No setup link (a one-time credential) exists until the repeated call: the scope names the topic only.
+      const spec = {
+        action: "admin_github_relay" as const,
+        ref: topic,
+        scope: { action: "admin_github_relay", handle: tx.actor.handle, form: "setup", topic },
+      };
+      const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
+      if (secret === undefined) return requestApproval(tx, spec);
+      by = redeemApproval(tx, secret, spec);
+    }
     const state = hex(tx.randomBytes(32));
     tx.sql.exec("DELETE FROM github_setup WHERE expires_at <= ?", tx.now);
     tx.sql.exec("INSERT INTO github_setup (state, topic, expires_at) VALUES (?, ?, ?)", state, topic, tx.now + GITHUB_SETUP_MS);
     return {
       value: { ...status(tx), setup_path: `/github/setup?state=${state}`, setup_expires_at: tx.now + GITHUB_SETUP_MS, setup_topic: topic },
       // The state is a one-time credential for the next hour: the audit row names the topic only.
-      audit: { targetType: "github_relay", detail: { setup: true, topic } },
+      audit: { targetType: "github_relay", detail: { setup: true, topic, ...(by ? { approval: by.approval, passkey: by.passkey } : {}) } },
     };
   },
 };
