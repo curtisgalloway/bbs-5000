@@ -437,6 +437,11 @@ describe("profiles found in the repository", () => {
     expect(loadProfile("/p/x.json", withProfile({ model: "claude-sonnet-5-5", budget_cents: 20 }))).toMatchObject({ model: "claude-sonnet-5-5", budgetCents: 20 });
   });
 
+  it("never picks up a repository profile for the coordinator", () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "coordinator"]);
+    expect(profilePaths(o, () => "{}")).toEqual({});
+  });
+
   it("uses no repository profile for a handle that has none", () => {
     const o = parseArgs(["--domain", "example.com", "--handle", "coordinator"]);
     expect(profilePaths(o, (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"))).toEqual({});

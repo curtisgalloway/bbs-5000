@@ -38,6 +38,8 @@ export interface ColdCounts {
   tasks: number;
   comments: number;
   blocks: number;
+  /** Task `fixed_by` links (schema 32); absent from an object written before them. */
+  links?: number;
 }
 
 export interface ColdHeader {
@@ -108,12 +110,23 @@ export interface ColdBlock {
   created_at: number;
 }
 
+/** A task's `fixed_by` link (schema 32). */
+export interface ColdLink {
+  type: "link";
+  task: number;
+  kind: string;
+  url: string;
+  added_by: string;
+  added_at: number;
+}
+
 export interface ColdContent {
   header: ColdHeader;
   messages: ColdMessage[];
   tasks: ColdTask[];
   comments: ColdComment[];
   blocks: ColdBlock[];
+  links: ColdLink[];
 }
 
 const num = (v: unknown): number => Number(v);
@@ -196,6 +209,22 @@ export function readColdContent(sql: Sql, topic: string): ColdContent {
         created_at: num(b.created_at),
       }),
     );
+  const links = sql
+    .all<Record<string, unknown>>(
+      `SELECT l.* FROM task_links l JOIN tasks t ON t.id = l.task
+       WHERE t.topic = ? ORDER BY l.task, l.added_at, l.rowid`,
+      topic,
+    )
+    .map(
+      (l): ColdLink => ({
+        type: "link",
+        task: num(l.task),
+        kind: String(l.kind),
+        url: String(l.url),
+        added_by: String(l.added_by),
+        added_at: num(l.added_at),
+      }),
+    );
   const header: ColdHeader = {
     type: "topic",
     format: COLD_FORMAT,
@@ -211,14 +240,14 @@ export function readColdContent(sql: Sql, topic: string): ColdContent {
     archived_at: num(t.archived_at),
     archived_by: strOrNull(t.archived_by),
     archive_reason: strOrNull(t.archive_reason),
-    counts: { messages: messages.length, tasks: tasks.length, comments: comments.length, blocks: blocks.length },
+    counts: { messages: messages.length, tasks: tasks.length, comments: comments.length, blocks: blocks.length, links: links.length },
   };
-  return { header, messages, tasks, comments, blocks };
+  return { header, messages, tasks, comments, blocks, links };
 }
 
-/** The NDJSON body: the header line, then messages, tasks, comments, blocks; each line ends in `\n`. */
+/** The NDJSON body: the header line, then messages, tasks, comments, blocks, links; each line ends in `\n`. */
 export function coldBody(c: ColdContent): string {
-  const lines = [c.header, ...c.messages, ...c.tasks, ...c.comments, ...c.blocks].map((r) => JSON.stringify(r));
+  const lines = [c.header, ...c.messages, ...c.tasks, ...c.comments, ...c.blocks, ...c.links].map((r) => JSON.stringify(r));
   return lines.join("\n") + "\n";
 }
 
@@ -270,7 +299,7 @@ export function parseColdBody(body: string): ColdContent {
   need(isObj(h) && h.type === "topic" && h.format === COLD_FORMAT, `first line must be a ${COLD_FORMAT} header`, 1);
   const header = h as unknown as ColdHeader;
   need(isStr(header.name) && isInt(header.archived_at) && isObj(header.counts), "header fields", 1);
-  const out: ColdContent = { header, messages: [], tasks: [], comments: [], blocks: [] };
+  const out: ColdContent = { header, messages: [], tasks: [], comments: [], blocks: [], links: [] };
   const taskIds = new Set<number>();
   parsed.slice(1).forEach((r, i) => {
     const n = i + 2;
@@ -311,6 +340,10 @@ export function parseColdBody(body: string): ColdContent {
         need(isInt(o.task) && isInt(o.blocked_by) && isStr(o.created_by) && isInt(o.created_at), "block fields", n);
         out.blocks.push(o as unknown as ColdBlock);
         break;
+      case "link":
+        need(isInt(o.task) && isStr(o.kind) && isStr(o.url) && isStr(o.added_by) && isInt(o.added_at), "link fields", n);
+        out.links.push(o as unknown as ColdLink);
+        break;
       default:
         need(false, `unknown type ${JSON.stringify(o.type)}`, n);
     }
@@ -321,10 +354,13 @@ export function parseColdBody(body: string): ColdContent {
   for (const b of out.blocks) {
     need(taskIds.has(b.task) || taskIds.has(b.blocked_by), `block ${b.task}<-${b.blocked_by} touches no task here`, 0);
   }
+  for (const l of out.links) {
+    need(taskIds.has(l.task), `link on task ${l.task}, not in this topic`, 0);
+  }
   const c = header.counts;
   need(
     c.messages === out.messages.length && c.tasks === out.tasks.length && c.comments === out.comments.length &&
-      c.blocks === out.blocks.length,
+      c.blocks === out.blocks.length && (c.links ?? 0) === out.links.length,
     "row counts differ from the header",
     1,
   );

@@ -55,7 +55,8 @@ const fixedByProp = {
   items: { type: "string" },
   description:
     "Links to the changes that finish the task: pull requests, merge requests or commits, on any " +
-    "forge (CLI: comma-separated). The board stores and shows them; checker agents verify them.",
+    "forge (CLI: comma-separated; a URL with a comma in it needs the MCP tool or /api). The board " +
+    "stores and shows them; checker agents verify them.",
 };
 
 /** What `bbs_join` does on every surface. */

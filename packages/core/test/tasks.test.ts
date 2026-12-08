@@ -1080,11 +1080,38 @@ describe("fixed_by links (any forge; the board does not interpret them)", () => 
   it("refuses what is not an http(s) URL", () => {
     const f = setup();
     const id = started(f, "bob");
-    for (const bad of ["not a url", "javascript:alert(1)", "ftp://x.test/a", "https://u:p@x.test/", "https://x.test/a‮"]) {
+    for (const bad of ["not a url", "javascript:alert(1)", "ftp://x.test/a", "https://u:p@x.test/", "https://x.test/a\u202e", "https://git\u200bhub.com/a"]) {
       fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: [bad] }), "bad_request");
     }
     fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: "x" }), "bad_request");
     fails(task(f, "bob", { task: id, state: "blocked", blocked_by: [id], fixed_by: [PR] }), "bad_request");
+  });
+
+  it("stores the parsed form, so case and a missing slash do not make a second link", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: ["HTTPS://Forge.TEST", "https://forge.test/"] }));
+    expect(links(f, id)).toEqual(["https://forge.test/"]);
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, remove: ["https://FORGE.test"] }));
+    expect(links(f, id)).toEqual([]);
+  });
+
+  it("leaves a finished task's links as they were closed on", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: [PR] }));
+    ok(task(f, "bob", { task: id, state: "cancelled" }));
+    fails(f.board.act(f.ctx("alice"), "task_fixed_by", { task: id, remove: [PR] }), "conflict");
+  });
+
+  it("keeps the comment for many long links within a comment's length", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    const long = Array.from({ length: 20 }, (_, i) => `https://x.test/${"p".repeat(950)}/${i}`);
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: long }));
+    const note = f.sql.one<{ body: string }>("SELECT body FROM task_comments WHERE task = ? ORDER BY id DESC LIMIT 1", id)!.body;
+    expect(note.length).toBeLessThanOrEqual(DEFAULT_CONFIG.maxTaskCommentLength);
+    expect(links(f, id)).toHaveLength(20);
   });
 
   it("caps a task at the link limit", () => {

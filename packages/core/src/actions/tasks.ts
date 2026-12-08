@@ -509,11 +509,12 @@ function block(tx: Tx, p: Params): { value: unknown; audit: ReturnType<ActionDef
 
 /** At most this many `fixed_by` links on one task, and this many characters in one. */
 export const MAX_TASK_LINKS = 20;
-export const MAX_TASK_LINK_LENGTH = 2048;
+export const MAX_TASK_LINK_LENGTH = 1000;
 
 /**
- * A `fixed_by` list from the call: absolute http(s) URLs, trimmed, duplicates
- * dropped. The board checks only that each is a URL; what it points at is for
+ * A `fixed_by` list from the call: absolute http(s) URLs, stored in the URL
+ * parser's form (so what is stored, shown and linked is the same text, and
+ * `HTTPS://Host/x` and `https://host/x` are one link), duplicates dropped. The board checks only that each is a URL; what it points at is for
  * the agents that read it (no forge is special here).
  */
 function optLinks(p: Params, key: string): string[] | undefined {
@@ -530,7 +531,8 @@ function optLinks(p: Params, key: string): string[] | undefined {
       throw new BbsError("bad_request", `each link in ${key} is 1 to ${MAX_TASK_LINK_LENGTH} characters`);
     }
     // No spaces, controls or bidirectional marks: a link is shown as written.
-    if (/[\s\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(url)) {
+    // Zero-width characters too: the parser drops them from a host, so the text would differ from the link.
+    if (/[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/u.test(url)) {
       throw new BbsError("bad_request", `${key}: a link may not contain spaces or control characters`);
     }
     let parsed: URL;
@@ -542,7 +544,11 @@ function optLinks(p: Params, key: string): string[] | undefined {
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
       throw new BbsError("bad_request", `${key}: links must be http(s) URLs with no user name or password`);
     }
-    if (!out.includes(url)) out.push(url);
+    const href = parsed.href;
+    if (href.length > MAX_TASK_LINK_LENGTH) {
+      throw new BbsError("bad_request", `each link in ${key} is 1 to ${MAX_TASK_LINK_LENGTH} characters`);
+    }
+    if (!out.includes(href)) out.push(href);
   }
   return out;
 }
@@ -576,11 +582,14 @@ function addLinks(tx: Tx, task: number, urls: readonly string[]): string[] {
   return fresh;
 }
 
-function linkNote(added: readonly string[], removed: readonly string[] = []): string {
+/** The task comment that records a change of links, kept within a comment's length. */
+function linkNote(tx: Tx, added: readonly string[], removed: readonly string[] = []): string {
   const parts: string[] = [];
   if (added.length) parts.push(`fixed by: ${added.join(" ")}`);
   if (removed.length) parts.push(`no longer fixed by: ${removed.join(" ")}`);
-  return parts.join("; ");
+  const note = parts.join("; ");
+  const max = tx.config.maxTaskCommentLength;
+  return note.length <= max ? note : `${note.slice(0, max - 40)} … (full list: the task's fixed_by)`;
 }
 
 function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
@@ -656,7 +665,7 @@ export const taskCreate: ActionDef = {
     if (!row) throw new BbsError("internal", "task insert returned no row");
     const task = getTask(tx, Number(row.id));
     const added = addLinks(tx, task.id, fixedBy);
-    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(added), null);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
     return {
       value: { task: taskView(tx, task) },
       audit: {
@@ -927,7 +936,7 @@ export const taskUpdate: ActionDef = {
     const notices = new Notices(tx);
     // Links first, so the coordinator rung below already sees them.
     const added = addLinks(tx, task.id, fixedBy);
-    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(added), null);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
     const after = setState(tx, task, to, tx.actor.handle, comment, {
       prior: to === "cancelled" ? task.prior_state : null,
     });
@@ -959,6 +968,8 @@ export const taskFixedBy: ActionDef = {
       throw new BbsError("bad_request", "give add, remove or both");
     }
     const task = getTask(tx, id);
+    // A finished task's links are the record it was closed on: they stay as they are.
+    requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
     requireManager(tx, task);
     const removed: string[] = [];
@@ -973,7 +984,7 @@ export const taskFixedBy: ActionDef = {
     const added = addLinks(tx, id, add);
     const notices = new Notices(tx);
     if (added.length || removed.length) {
-      addComment(tx, id, tx.actor.handle, linkNote(added, removed), null);
+      addComment(tx, id, tx.actor.handle, linkNote(tx, added, removed), null);
       tx.sql.exec("UPDATE tasks SET updated_at = ? WHERE id = ?", tx.now, id);
       notices.add(task.assignee, "assignee", "task_comment", task, true);
       if (added.length && task.state === "in_review") askCoordinatorToReview(tx, task, notices);

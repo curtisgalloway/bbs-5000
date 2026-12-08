@@ -353,6 +353,7 @@ describe("cold storage (design §14 cold, R2)", () => {
     ok(f.board.act(f.ctx("alice"), "task_create", { topic: "t", title: "b" })); // 2
     ok(f.board.act(f.ctx("alice"), "task_create", { topic: "other", title: "o" })); // 3
     ok(f.board.act(f.ctx("bob"), "task_claim", { task: 1 }));
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: 1, add: ["https://forge.example.com/a/b/pull/1"] }));
     ok(f.board.act(f.ctx("bob"), "task_block", { task: 1, blocked_by: [2] }));
     ok(f.board.act(f.ctx("alice"), "task_claim", { task: 3 }));
     ok(f.board.act(f.ctx("alice"), "task_block", { task: 3, blocked_by: [2] }));
@@ -370,7 +371,7 @@ describe("cold storage (design §14 cold, R2)", () => {
     const { f, store, archivedAt, before } = coldWorld();
     const noticesBefore = count(f, "SELECT COUNT(*) AS n FROM notices WHERE json_extract(detail, '$.topic') = 't'");
     expect(noticesBefore).toBeGreaterThan(0);
-    expect(before.header.counts).toEqual({ messages: 2, tasks: 2, comments: before.comments.length, blocks: 2 });
+    expect(before.header.counts).toEqual({ messages: 2, tasks: 2, comments: before.comments.length, blocks: 2, links: 1 });
     expect(f.board.nextColdExportDue()).toBe(archivedAt + 90 * DAY);
     f.clock.advance(90 * DAY - 1);
     expect(await exportColdTopics(f.board, store)).toEqual({ done: [], failed: [] });
@@ -477,7 +478,7 @@ describe("cold storage (design §14 cold, R2)", () => {
     expect(count(f, "SELECT COUNT(*) AS n FROM audit WHERE action = 'topic_cold_begin'")).toBe(0);
   });
 
-  it("restore round-trips messages, tasks, comments and blocks; same roles as unarchive", async () => {
+  it("restore round-trips messages, tasks, comments, blocks and fixed_by links; same roles as unarchive", async () => {
     const { f, store, before } = coldWorld();
     f.clock.advance(90 * DAY);
     await exportColdTopics(f.board, store);
@@ -508,6 +509,8 @@ describe("cold storage (design §14 cold, R2)", () => {
     expect(after.tasks).toEqual(before.tasks);
     expect(after.comments).toEqual(before.comments);
     expect(after.blocks).toEqual(before.blocks);
+    expect(before.links).toHaveLength(1);
+    expect(after.links).toEqual(before.links);
     expect(count(f, "SELECT COUNT(*) AS n FROM message_mentions WHERE handle = 'alice'")).toBe(1);
     expect(topicRow(f)).toMatchObject({ state: "active", cold_key: null, archived_at: null, last_activity_at: f.clock.t });
     // Usable again: post, task list with comments; new ids do not collide.

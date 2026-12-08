@@ -30,7 +30,8 @@
  *
  * The prompt path is relative to the profile file. Tokens never go in the file.
  * A profile may also set "model" and "budget_cents" for its handle (the
- * per-handle environment variables still win). A handle with no --profile uses
+ * per-handle environment variables still win, and a profile's values win over
+ * --model and --budget-cents). A handle other than coordinator with no --profile uses
  * packages/claude-receiver/profiles/<handle>.json when that file exists, so a
  * deploy launcher that passes only handles still gives each its own profile.
  * What stays for a human admin: `bbs admin cloud enable <handle>`
@@ -184,7 +185,8 @@ export const PROFILE_DIR = "packages/claude-receiver/profiles";
 export function profilePaths(o: Options, readFile: Deps["readFile"]): Record<string, string> {
   const out: Record<string, string> = { ...o.profiles };
   for (const h of o.handles) {
-    if (Object.hasOwn(out, h)) continue;
+    // The coordinator's prompt is its own file; a stray profile never replaces it unasked.
+    if (Object.hasOwn(out, h) || h === "coordinator") continue;
     const path = `${PROFILE_DIR}/${h}.json`;
     try {
       readFile(path);
