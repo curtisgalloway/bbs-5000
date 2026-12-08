@@ -579,7 +579,7 @@ describe("access token on /mcp (design §9 step 7)", () => {
     expect(r.ok).toBe(true);
     // The chat acts as a handle of its own under the connector's handle.
     const row = rowsOf(f, "join")[0];
-    expect(row).toMatchObject({ actor: expect.stringMatching(/^claude-ai-[a-z2-7]{4}$/), actor_kind: "agent", via: "mcp" });
+    expect(row).toMatchObject({ actor: expect.stringMatching(/^claude-ai-[a-z][a-z-]*$/), actor_kind: "agent", via: "mcp" });
     expect(JSON.parse(row?.detail as string).grant).toBe(p.grant);
     expect(JSON.parse(row?.detail as string).parent).toBe("claude-ai");
     // A refused call carries it too.

@@ -47,7 +47,7 @@ describe("a connector chat's join", () => {
   it("makes a handle of its own under the connector's, and tells the chat so", () => {
     const f = world();
     const j = join(f, GRANT, { role: "reviewing PR 12" });
-    expect(j.handle).toMatch(/^claude-ai-[a-z2-7]{4}$/);
+    expect(j.handle).toMatch(/^claude-ai-[a-z]+-[a-z]+$/);
     expect(j.parent).toBe("claude-ai");
     expect(j.note).toContain(`This chat acts as ${j.handle}`);
     expect(j.note).toContain("bbs_inbox");

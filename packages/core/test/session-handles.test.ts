@@ -3,7 +3,7 @@
 
 /**
  * Issue #98: a handle per local session. Several sessions on one token each get
- * a handle of their own (`<parent>-<4 letters>`), made by a join that carries a
+ * a handle of their own (`<parent>-<name>`), made by a join that carries a
  * `harness_session`; a call that names the handle's session acts as it. Covers
  * the join rules, the actor resolution matrix, the flags a session handle can
  * never hold, the per-parent cap as a condition of the INSERT, kick and
@@ -98,7 +98,7 @@ describe("a handle per local session: joins", () => {
     const two = joinHs(f, "p", "hs-two");
     expect(one.handle).not.toBe(two.handle);
     for (const h of [one.handle, two.handle]) {
-      expect(h).toMatch(/^p-[a-z2-7]{4}$/);
+      expect(h).toMatch(/^p-[a-z]+-[a-z]+$/);
       expect(HANDLE_RE.test(h)).toBe(true);
     }
     expect(one.parent).toBe("p");
@@ -199,7 +199,7 @@ describe("a handle per local session: joins", () => {
     f.addUser("claude-ai");
     const ctx: CallContext = { handle: "claude-ai", via: "mcp", oauthGrant: "og_test" };
     const j = ok(f.board.act<Joined>(ctx, "join", { harness_session: "chat-1" })).value;
-    expect(j.handle).toMatch(/^claude-ai-[a-z2-7]{4}$/);
+    expect(j.handle).toMatch(/^claude-ai-[a-z]+-[a-z]+$/);
     expect(j.parent).toBe("claude-ai");
     const again = ok(f.board.act<Joined>(ctx, "join", { harness_session: "chat-1" })).value;
     expect(again.handle).toBe(j.handle);
@@ -235,16 +235,17 @@ describe("a handle per local session: joins", () => {
   });
 
   it("a name that is taken (in any case) is skipped inside the write, and a name that is always taken refuses the join", () => {
-    // Suffix bytes 0,1,2,3 spell "abcd"; the next try, 1,2,3,4, spells "bcde".
+    // Word bytes are always 0,1 ("amber-beaver"); suffix bytes 0,1,2,3 spell "abcd", the next try "bcde".
     let tries = 0;
-    const f = makeBoard({
-      randomBytes: (n) => {
-        if (n !== 4) return Uint8Array.from({ length: n }, (_, i) => i);
-        tries += 1;
-        return Uint8Array.from([0, 1, 2, 3], (b) => b + (tries - 1));
-      },
-    });
+    const bytes = (n: number) => {
+      if (n === 2) return Uint8Array.from([0, 1]);
+      if (n !== 4) return Uint8Array.from({ length: n }, (_, i) => i);
+      tries += 1;
+      return Uint8Array.from([0, 1, 2, 3], (b) => b + (tries - 1));
+    };
+    const f = makeBoard({ randomBytes: bytes });
     f.addUser("p");
+    f.sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('P-AMBER-BEAVER', 'agent', 0)");
     f.sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('P-ABCD', 'agent', 0)");
     const j = ok(f.board.act<Joined>(as("p"), "join", { harness_session: "hs" })).value;
     expect(j.handle).toBe("p-bcde");
@@ -252,6 +253,7 @@ describe("a handle per local session: joins", () => {
 
     const g = makeBoard({ randomBytes: (n) => Uint8Array.from({ length: n }, (_, i) => i) });
     g.addUser("p");
+    g.sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('P-AMBER-BEAVER', 'agent', 0)");
     g.sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('P-ABCD', 'agent', 0)");
     fails(g.board.act(as("p"), "join", { harness_session: "hs" }), "conflict", /no free session handle name/);
     expect(g.sql.one("SELECT COUNT(*) AS n FROM users WHERE parent IS NOT NULL")).toEqual({ n: 0 });
