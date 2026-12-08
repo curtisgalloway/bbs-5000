@@ -587,6 +587,7 @@ try {
     await p.goto(localUrl + "/admin/#passkeys");
     await p.waitForSelector("#passkey-add-form:not([hidden])");
     check((await p.textContent("#passkey-list")).includes("No passkeys yet."), "passkeys: none yet, and Add a passkey is offered in a pairing session");
+    check((await p.$$("#passkey-pending *")).length === 0, "passkeys: nothing waits for approval, so no section is in the document (issue #19)");
     const syncedUsb = await addAuthenticator(true);
     await addPasskey("Sole synced key", true);
     const expectedSelection = { residentKey: "required", requireResidentKey: true, userVerification: "required" };

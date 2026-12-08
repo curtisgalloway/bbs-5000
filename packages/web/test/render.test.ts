@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ago,
+  approvalList,
   auditTable,
   exportSummary,
   flagBadge,
@@ -498,5 +499,73 @@ describe("approval panel sentences (issue #54)", () => {
       describeScope("oauth_decide", { client: "https://c.example/c.json", client_name: "A Client", agent: "bot", redirect_origin: "https://c.example" }),
     ).toBe("Let A Client (https://c.example/c.json) act as the agent bot; it returns to https://c.example.");
     expect(describeScope("passkey_remove", { handle: "owner", label: "Old key" })).toBe('Remove the passkey "Old key" from owner.');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #19: the approval requests waiting for the person, above the passkeys.
+
+describe("pending approval list", () => {
+  const MIN_MS = 60_000;
+  const now = Date.parse("2026-12-04T12:00:00.000Z");
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const req = (id: string, action: string, scope: Record<string, unknown>, asked = 3, left = 7) => ({
+    id,
+    action,
+    scope,
+    match_code: "4821",
+    requested_at: iso(now - asked * MIN_MS),
+    expires_at: iso(now + left * MIN_MS),
+  });
+
+  it("is absent, not an empty box, when nothing waits", () => {
+    expect(approvalList(doc, [], now)).toBeNull();
+  });
+
+  it("shows one item per request: what it is, what it does, the match code, how long ago and how much time is left", () => {
+    const section = tree(
+      approvalList(
+        doc,
+        [
+          req("ap_1", "web_pairing_approve", { action: "web_pairing_approve", handle: "alice", label: "Kitchen laptop" }),
+          req("ap_2", "oauth_decide", { client_name: "Some App", client: "https://app.example.com/c", agent: "bot", redirect_origin: "https://app.example.com" }, 12, 3),
+          req("ap_3", "passkey_remove", { handle: "alice", label: "Old phone" }),
+          req("ap_4", "something_new", {}),
+        ],
+        now,
+      ),
+    );
+    expect(section.text).toContain("Waiting for your approval (4)");
+    expect([...section.all()].filter((e) => e.tagName === "LI").map((e) => e.attributes.get("data-approval"))).toEqual(["ap_1", "ap_2", "ap_3", "ap_4"]);
+    for (const words of [
+      "Approve a browser sign-in",
+      "Approve a connector",
+      "Remove a passkey",
+      "something_new",
+      'Sign in the browser labeled "Kitchen laptop" as alice.',
+      "Let Some App",
+      'Remove the passkey "Old phone"',
+      "Match code 4821",
+      "Asked 3 min ago",
+      "Asked 12 min ago",
+      "7 min left",
+      "3 min left",
+      "Approve from the link the command line printed, on the device that holds your passkey.",
+    ]) {
+      expect(section.text, words).toContain(words);
+    }
+  });
+
+  it("is read-only: no button, no link, no inline style, and text only for hostile names", () => {
+    const section = tree(approvalList(doc, [req("ap_1", "web_pairing_approve", { handle: "alice", label: HOSTILE })], now));
+    const tags = [...section.all()].map((e) => e.tagName);
+    for (const t of ["BUTTON", "A", "IMG", "SCRIPT", "FORM", "INPUT"]) expect(tags, t).not.toContain(t);
+    expect([...section.all()].some((e) => e.attributes.has("style") || e.attributes.has("href"))).toBe(false);
+    expect(section.text).toContain(HOSTILE);
+    expect(section.text).not.toContain("ap_1");
+  });
+
+  it("says so when the time has run out", () => {
+    expect(tree(approvalList(doc, [req("ap_1", "passkey_remove", {}, 10, -1)], now)).text).toContain("About to expire.");
   });
 });

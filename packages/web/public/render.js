@@ -19,6 +19,8 @@
  * signal (red-green safe). Nothing makes a sound.
  */
 
+import { describeScope } from "./approval.js";
+
 /** @typedef {Pick<Document, "createElement" | "createTextNode">} Doc */
 /** @typedef {string | number | Node | null | undefined | false} Child */
 
@@ -481,4 +483,55 @@ export function passkeyList(doc, passkeys, confirmId) {
       ]);
     }),
   );
+}
+
+/**
+ * @typedef {{ id: string, action: string, scope: Record<string, unknown>, match_code: string,
+ *   requested_at: string, expires_at: string }} PendingApproval
+ */
+
+/** The gated actions in short words, each with its own shape (issue #19); an unknown one shows its raw name. */
+const APPROVAL_ACTION = /** @type {Record<string, [string, string]>} */ ({
+  web_pairing_approve: ["▣", "Approve a browser sign-in"],
+  oauth_decide: ["⇆", "Approve a connector"],
+  passkey_remove: ["✕", "Remove a passkey"],
+});
+
+/**
+ * The person's open approval requests (issue #19), or null when there are none,
+ * so the page shows nothing at all while nothing waits. Read-only: no approve
+ * button and no link, because approving takes the secret link the command line
+ * printed, on the device that holds the passkey. Each item says in words what
+ * it is, what it would do, its match code, how long ago it was asked and how
+ * much time is left.
+ * @param {Doc} doc
+ * @param {PendingApproval[]} approvals
+ * @param {number} now epoch milliseconds
+ */
+export function approvalList(doc, approvals, now) {
+  if (approvals.length === 0) return null;
+  return h(doc, "section", { class: "pending-approvals", "aria-label": "Waiting for your approval" }, [
+    h(doc, "h3", {}, [`Waiting for your approval (${approvals.length})`]),
+    h(
+      doc,
+      "ul",
+      { class: "passkey-list approval-list" },
+      approvals.map((a) => {
+        const known = Object.hasOwn(APPROVAL_ACTION, a.action);
+        const [shape, label] = known ? /** @type {[string, string]} */ (APPROVAL_ACTION[a.action]) : ["?", a.action];
+        const left = epoch(a.expires_at) - now;
+        return h(doc, "li", { "data-approval": a.id }, [
+          badge(doc, shape, label, "approval-action"),
+          h(doc, "p", {}, [describeScope(a.action, a.scope)]),
+          h(doc, "p", { class: "note" }, [
+            "Match code ",
+            h(doc, "code", {}, [a.match_code]),
+            `. Asked ${ago(now, a.requested_at)}. `,
+            left > 0 ? `${span(left)} left.` : "About to expire.",
+          ]),
+        ]);
+      }),
+    ),
+    h(doc, "p", { class: "note" }, ["Approve from the link the command line printed, on the device that holds your passkey."]),
+  ]);
 }

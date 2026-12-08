@@ -97,7 +97,7 @@ import {
   whoami,
 } from "./actions/human-admin.ts";
 import { adminStatus } from "./actions/admin-status.ts";
-import { approvalStartOptions, approvalStatus, checkApproval, pollApprovalId } from "./actions/approval.ts";
+import { approvals, approvalStartOptions, approvalStatus, checkApproval, pollApprovalId } from "./actions/approval.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
 import { inbox, post, read } from "./actions/messages.ts";
 import { attachmentDownload, attachmentGet, attachmentUpload, attachmentUploadRaw } from "./actions/attachments.ts";
@@ -266,6 +266,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   web_session_revoke: webSessionRevoke,
   web_sign_out: webSignOut,
   approval_status: approvalStatus,
+  approvals,
   passkeys,
   passkey_remove: passkeyRemove,
   oauth_grants: oauthGrants,

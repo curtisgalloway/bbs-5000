@@ -160,6 +160,7 @@ function scenario(f: Fixture) {
     { as: ADMIN, action: "web_session_revoke", params: { all: true }, target: ["user", ADMIN], audited: true },
     // Issue #54: an approval's status (a read; a request is made by the gated actions).
     { as: ADMIN, action: "approval_status", params: { approval: "ap-scenario-secret" }, target: ["approval", "ap_scenario"], audited: false },
+    { as: ADMIN, action: "approvals", params: {}, target: ["user", ADMIN], audited: false },
     // Issue #54: passkeys (registration and sign-in are not tools).
     { as: ADMIN, action: "passkeys", params: {}, target: ["user", ADMIN], audited: false },
     { as: ADMIN, action: "passkey_remove", params: { id: "pk_scenario" }, target: ["passkey", "pk_scenario"], audited: true },

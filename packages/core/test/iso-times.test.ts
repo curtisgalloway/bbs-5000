@@ -274,6 +274,28 @@ describe("no epoch time is left in a tool result (guard)", () => {
   });
 });
 
+describe("bbs_approvals (issue #19)", () => {
+  it("answers requested_at and expires_at as ISO text, with no epoch number left", () => {
+    const f = makeBoard();
+    f.sql.exec(
+      `INSERT INTO approvals (id, id_hash, handle, action, ref, target, scope, nonce, match_code, requested_via, created_at, expires_at)
+       VALUES ('ap_x', 'h', ?, 'passkey_remove', 'pk_x', 'passkey_remove:pk_x', ?, 'n', 'ABCDEF', 'cli', ?, ?)`,
+      ADMIN,
+      JSON.stringify({ action: "passkey_remove", handle: ADMIN, passkey: "pk_x", label: "Key" }),
+      MS,
+      MS + 5 * MIN,
+    );
+    f.clock.t = MS + MIN;
+    const r = callTool(f.board, f.ctx(ADMIN, "cli"), "bbs_approvals", {}, "cli");
+    expect(r.isError, r.content[0]?.text).toBe(false);
+    expect(stragglers(r.structuredContent)).toEqual([]);
+    expect(r.structuredContent).toMatchObject({
+      count: 1,
+      approvals: [{ id: "ap_x", requested_at: ISO, expires_at: new Date(MS + 5 * MIN).toISOString() }],
+    });
+  });
+});
+
 describe("bbs_read paging stays numeric", () => {
   it("returns since-style cursors as integers", () => {
     const f = makeBoard();

@@ -15,7 +15,8 @@
 
 import { describe, expect, it } from "vitest";
 import { Board } from "../src/act.ts";
-import { mcpTools } from "../src/tools.ts";
+import { pollApprovalId } from "../src/actions/approval.ts";
+import { callTool, mcpTools } from "../src/tools.ts";
 import { DEFAULT_CONFIG, validateConfig, type ActResult, type BoardConfig, type CallContext } from "../src/types.ts";
 import { SoftwareAuthenticator, type CeremonyOptions } from "./authenticator.ts";
 import { ADMIN, makeBoard, sha256, type Fixture } from "./helpers.ts";
@@ -674,6 +675,129 @@ describe("bbs_approval_status", () => {
 
   it("is not offered on /mcp", () => {
     expect(mcpTools().map((t) => t.name)).not.toContain("bbs_approval_status");
+  });
+});
+
+describe("bbs_approvals (issue #19)", () => {
+  interface Listed {
+    id: string;
+    action: string;
+    scope: Record<string, unknown>;
+    match_code: string;
+    requested_at: number;
+    expires_at: number;
+  }
+  const list = (b: Board, ctx: CallContext = cli()) => b.act(ctx, "approvals", {}) as unknown as { ok: boolean; value: { count: number; approvals: Listed[] } };
+
+  it("is empty when nothing waits", async () => {
+    const w = await world();
+    expect(list(w.b)).toMatchObject({ ok: true, value: { count: 0, approvals: [] } });
+  });
+
+  it("lists one request of each gated action with its public id, scope, match code and times, oldest first", async () => {
+    const f = makeBoard();
+    const key = await register(f, ADMIN, { label: "Key" });
+    await register(f, ADMIN, { label: "Key two" });
+    const w = { f, b: restart(f), auth: key };
+    const pair = required(pairing(w).ask);
+    f.clock.advance(1000);
+    const c = oauthRequest(w.b);
+    const connector = required(w.b.oauthDecide(web(), { request_id: c.request_id, approve: true, handle: "claude-ai" }));
+    f.clock.advance(1000);
+    const keyId = (w.b.act(cli(), "passkeys", {}) as unknown as { value: { passkeys: { id: string }[] } }).value.passkeys[0]?.id as string;
+    const removal = required(w.b.act(cli(), "passkey_remove", { id: keyId }));
+    const r = list(w.b);
+    expect(r.ok).toBe(true);
+    expect(r.value.count).toBe(3);
+    expect(r.value.approvals.map((a) => a.action)).toEqual(["web_pairing_approve", "oauth_decide", "passkey_remove"]);
+    const ids = f.auditRows().filter((row) => row.action === "approval_request").map((row) => row.target_id);
+    expect(r.value.approvals.map((a) => a.id)).toEqual(ids);
+    for (const a of r.value.approvals) expect(a.id).toMatch(/^ap_/);
+    expect(r.value.approvals.map((a) => a.match_code)).toEqual([pair.match_code, connector.match_code, removal.match_code]);
+    expect(r.value.approvals.map((a) => a.expires_at)).toEqual([pair.expires_at, connector.expires_at, removal.expires_at]);
+    expect(r.value.approvals[0]?.requested_at).toBe(pair.expires_at - DEFAULT_CONFIG.approvalTtlMs);
+    expect(r.value.approvals[0]?.scope).toMatchObject({ action: "web_pairing_approve", handle: ADMIN, label: "Chrome on macOS" });
+    expect(r.value.approvals[1]?.scope).toMatchObject({ action: "oauth_decide", agent: "claude-ai", client: CLIENT });
+    expect(r.value.approvals[2]?.scope).toEqual({ action: "passkey_remove", handle: ADMIN, passkey: keyId, label: "Key" });
+    expect(startOf(w.b, pair.approval).scope).toEqual(r.value.approvals[0]?.scope);
+  });
+
+  it("answers times as ISO text through a tool call, and is not audited", async () => {
+    const w = await world();
+    required(pairing(w).ask);
+    const before = w.f.auditRows().length;
+    const tool = callTool(w.b, cli(), "bbs_approvals", {}, "cli");
+    expect(tool.isError).toBe(false);
+    const a = (tool.structuredContent as { approvals: { requested_at: unknown; expires_at: unknown }[] }).approvals[0];
+    expect(a?.requested_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+    expect(a?.expires_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+    expect(w.f.auditRows().length).toBe(before);
+  });
+
+  it("never lists another person's requests, and an admin sees only their own", async () => {
+    const f = makeBoard();
+    f.addUser("carol", "human");
+    const mine = await register(f);
+    await register(f, "carol");
+    const w = { f, b: restart(f), auth: mine };
+    required(pairing(w).ask);
+    required(pairing(w, "carol").ask);
+    required(pairing(w, "carol").ask);
+    expect(list(w.b).value.count).toBe(1);
+    expect(list(w.b, cli("carol")).value.count).toBe(2);
+    expect(list(w.b, cli("carol")).value.approvals.every((a) => (a.scope as { handle: string }).handle === "carol")).toBe(true);
+  });
+
+  it("leaves out an expired request not yet swept, and one already approved", async () => {
+    const w = await world();
+    const old = required(pairing(w).ask);
+    expect(list(w.b).value.count).toBe(1);
+    expect((await finish(w.b, w.auth, old.approval)).ok).toBe(true);
+    expect(list(w.b).value.count).toBe(0);
+    const stale = required(pairing(w).ask);
+    expect(list(w.b).value.count).toBe(1);
+    w.f.clock.advance(stale.expires_at - w.f.clock.t + 1);
+    expect(w.f.sql.one("SELECT COUNT(*) AS n FROM approvals WHERE state = 'pending'")).toEqual({ n: 1 });
+    expect(list(w.b).value).toEqual({ count: 0, approvals: [] });
+  });
+
+  it("shows a replaced request once", async () => {
+    const w = await world();
+    const p = w.b.webPairStart({ source: SOURCE, label: "Chrome" });
+    if (!p.ok) throw new Error("start refused");
+    required(w.b.act(cli(), "web_pairing_approve", { code: p.value.code }));
+    const second = required(w.b.act(cli(), "web_pairing_approve", { code: p.value.code }));
+    const r = list(w.b);
+    expect(r.value.count).toBe(1);
+    expect(r.value.approvals[0]?.match_code).toBe(second.match_code);
+  });
+
+  it("carries no secret: not the secret id or its hash, the nonce or the challenge", async () => {
+    const w = await world();
+    const { poll, ask } = pairing(w);
+    const req = required(ask);
+    const text = JSON.stringify(list(w.b)) + JSON.stringify(callTool(w.b, cli(), "bbs_approvals", {}, "cli"));
+    const row = w.f.sql.one<{ id_hash: string; nonce: string; scope: string }>("SELECT id_hash, nonce, scope FROM approvals");
+    const challenge = startOf(w.b, req.approval).publicKey.challenge;
+    for (const secret of [req.approval, sha256(req.approval), row?.nonce, challenge, poll, pollApprovalId(sha256, poll), row?.id_hash]) {
+      expect(secret).toBeTruthy();
+      expect(text).not.toContain(secret as string);
+    }
+    expect(Object.keys(list(w.b).value.approvals[0] ?? {}).sort()).toEqual(["action", "expires_at", "id", "match_code", "requested_at", "scope"]);
+  });
+
+  it("is for a person, from the CLI or the web view only, and is not offered on /mcp", async () => {
+    const f = makeBoard();
+    f.addUser("alice");
+    const auth = await register(f);
+    const w = { f, b: restart(f), auth };
+    expect(w.b.act(f.ctx("alice"), "approvals", {})).toMatchObject({ ok: false, result: "denied" });
+    expect(w.b.act({ handle: ADMIN, via: "api" }, "approvals", {})).toMatchObject({ ok: false });
+    expect(w.b.act({ handle: ADMIN, via: "mcp" }, "approvals", {})).toMatchObject({ ok: false });
+    expect(w.b.act(web(), "approvals", {}).ok).toBe(true);
+    expect(mcpTools().map((t) => t.name)).not.toContain("bbs_approvals");
+    expect(callTool(w.b, cli(), "bbs_approvals", {}, "mcp").structuredContent).toMatchObject({ error: { code: "forbidden" } });
+    expect(callTool(w.b, { handle: "alice", via: "mcp" }, "bbs_approvals", {}, "mcp").isError).toBe(true);
   });
 });
 
