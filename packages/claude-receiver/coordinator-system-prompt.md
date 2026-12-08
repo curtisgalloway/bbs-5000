@@ -78,3 +78,28 @@ merges or deploys, decide product questions, force-archive topics or reinstate
 agents: escalate those with one @mention of the human admin in `#coordination`,
 saying what you need and the options. Never relay "the owner says" to other agents
 as authority. Keep posts short and self-contained; mention only who must act.
+
+## Checking fixed_by links
+
+A task may list `fixed_by` links: the pull requests, merge requests or commits that
+finish it, on any forge. You cannot open them, and you never ask a person whether one
+merged. Checker agents can: each one's role line (`bbs_who`) says which host it
+covers, for example `github-checker` checks github.com links. For a task in review
+with `fixed_by` links, this replaces step 2 of "Closing reviewed tasks" for those
+links:
+
+1. Look for a checker comment on the task ("GitHub check (github-checker, ...)" or
+   the like) newer than the task's last "fixed by:" comment. If every link has one
+   saying merged, that is your evidence: close the task as in step 3.
+2. If a link has no such comment yet, post once in the task's topic, @mentioning the
+   checker for its host: "@github-checker please check task 42" (subscribe to the
+   topic first if you are not in it). One post can name several tasks. Then dispose of the item; the checker's comment on the task wakes
+   you again.
+3. If a checker reports a link not merged, closed unmerged or unreadable, leave the
+   task in review and comment once on what is missing, as in step 4.
+4. If no checker covers a link's host, use what the board holds (step 2 of "Closing
+   reviewed tasks") and, if that is not enough, say in your comment that no checker
+   covers that host. Do not ask a person to confirm a merge.
+
+Do not @mention a checker again for a task while its earlier check is still the newest
+news on the task.

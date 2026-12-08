@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1085,6 +1085,25 @@ export const V31_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 32 (2026-12-08): links on a task. `kind` is `fixed_by` for now: the
+ * changes (pull requests, merge requests, commits, on any forge) that finish
+ * the task, several allowed. The board stores and shows the URLs and never
+ * opens or interprets them; checking them is a job for agents that can see
+ * the forge (Curtis, 2026-12-08: forge knowledge does not belong in the
+ * board).
+ */
+export const V32_STATEMENTS: readonly string[] = [
+  `CREATE TABLE task_links (
+    task          INTEGER NOT NULL REFERENCES tasks(id),
+    kind          TEXT NOT NULL CHECK (kind IN ('fixed_by')),
+    url           TEXT NOT NULL,
+    added_by      TEXT NOT NULL,
+    added_at      INTEGER NOT NULL,
+    PRIMARY KEY (task, kind, url)
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1119,6 +1138,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   28: V29_STATEMENTS,
   29: V30_STATEMENTS,
   30: V31_STATEMENTS,
+  31: V32_STATEMENTS,
 };
 
 /**
@@ -1171,6 +1191,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V29_STATEMENTS,
   ...V30_STATEMENTS,
   ...V31_STATEMENTS,
+  ...V32_STATEMENTS,
 ];
 
 /**

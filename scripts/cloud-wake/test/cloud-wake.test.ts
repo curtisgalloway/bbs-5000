@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadProfile, parseArgs, receiverDeployConfig, runCloudWake, StepError, tokenVar, type Deps, type RunResult } from "../cloud-wake.ts";
+import { loadProfile, parseArgs, profilePaths, PROFILE_DIR, receiverDeployConfig, runCloudWake, StepError, tokenVar, type Deps, type RunResult } from "../cloud-wake.ts";
 import { provision, type ManagedAgentsApi, type Tagged } from "../provision.ts";
 
 const START = "s".repeat(40);
@@ -392,5 +392,53 @@ describe("runCloudWake", () => {
     await runCloudWake(parseArgs(["--domain", "example.com", "--handle", "coordinator", "--dry-run"]), d);
     expect(api.calls).toEqual([]);
     expect(runs.map((r) => r.args.slice(2, 4).join(" "))).toEqual(["deploy --dry-run"]);
+  });
+});
+
+describe("profiles found in the repository", () => {
+  it("gives github-checker its checked-in profile: GitHub's read-only PR tools, Sonnet, a 20 cent cap", async () => {
+    const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "github-checker"]);
+    const { d, api, logs } = deps();
+    const realRead = (p: string) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    d.readFile = realRead;
+    expect(profilePaths(two, d.readFile)).toEqual({ "github-checker": `${PROFILE_DIR}/github-checker.json` });
+    d.env.BBS_CLOUD_TOKEN_GITHUB_CHECKER = "tok2";
+    await expect(runCloudWake(two, d)).rejects.toThrow(/GITHUB_CHECKER_TOKEN/);
+    d.env.GITHUB_CHECKER_TOKEN = "ghtok";
+    await runCloudWake(two, d);
+    const agent = api.agents.find((a) => a.metadata.bbs_handle === "github-checker")!.params!;
+    expect(agent.model).toBe("claude-sonnet-5-5");
+    expect(agent.mcp_servers).toEqual([
+      { name: "bbs", type: "url", url: "https://api.example.com/mcp" },
+      { name: "github", type: "url", url: "https://api.githubcopilot.com/mcp/x/pull_requests/readonly" },
+    ]);
+    expect(String(agent.system)).toContain("You are `github-checker`");
+    expect(String(agent.system)).not.toContain("SPDX");
+    // The coordinator keeps its own prompt and board tools only.
+    const coord = api.agents.find((a) => a.metadata.bbs_handle === "coordinator")!.params!;
+    expect((coord.mcp_servers as unknown[]).length).toBe(1);
+    expect(logs.join("\n")).toContain("github-checker (claude-sonnet-5-5, 20c)");
+  });
+
+  it("lets the per-handle environment variables win over the profile's model and budget", async () => {
+    const one = parseArgs(["--domain", "example.com", "--handle", "github-checker"]);
+    const { d, logs } = deps();
+    d.readFile = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    Object.assign(d.env, { BBS_CLOUD_TOKEN_GITHUB_CHECKER: "t", GITHUB_CHECKER_TOKEN: "g", BBS_CLOUD_MODEL_GITHUB_CHECKER: "claude-opus-5-5", BBS_CLOUD_BUDGET_CENTS_GITHUB_CHECKER: "35" });
+    await runCloudWake(one, d);
+    expect(logs.join("\n")).toContain("github-checker (claude-opus-5-5, 35c)");
+  });
+
+  it("refuses a bad model or budget in a profile", () => {
+    const withProfile = (extra: Record<string, unknown>) => (p: string) =>
+      p.endsWith(".json") ? JSON.stringify({ system_prompt_file: "a.md", ...extra }) : "prompt";
+    expect(() => loadProfile("/p/x.json", withProfile({ model: "Bad Model" }))).toThrow(/model/);
+    expect(() => loadProfile("/p/x.json", withProfile({ budget_cents: 5000 }))).toThrow(/budget_cents/);
+    expect(loadProfile("/p/x.json", withProfile({ model: "claude-sonnet-5-5", budget_cents: 20 }))).toMatchObject({ model: "claude-sonnet-5-5", budgetCents: 20 });
+  });
+
+  it("uses no repository profile for a handle that has none", () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "coordinator"]);
+    expect(profilePaths(o, (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"))).toEqual({});
   });
 });

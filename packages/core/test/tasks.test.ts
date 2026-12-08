@@ -1045,3 +1045,64 @@ describe("asking the coordinator to close a reviewed task", () => {
     expect(brief(ok(task(f, "bob", { task: id, state: "in_review" })).notifications)).toEqual([]);
   });
 });
+
+describe("fixed_by links (any forge; the board does not interpret them)", () => {
+  const PR = "https://github.com/acme/app/pull/12";
+  const MR = "https://gitlab.example.com/acme/lib/-/merge_requests/3";
+  type WithLinks = TaskValue & { task: { fixed_by: string[] } };
+  const links = (f: Fixture, id: number) =>
+    ok(f.board.act<{ tasks: { fixed_by: string[] }[] }>(f.ctx("alice"), "task_list", { task: id })).value.tasks[0]?.fixed_by;
+
+  it("takes links on create and on update, keeps their order, drops duplicates and logs them", () => {
+    const f = setup();
+    const id = ok(f.board.act<WithLinks>(f.ctx("alice"), "task_create", { topic: "t", title: "w", fixed_by: [PR, PR] })).value.task.id;
+    expect(links(f, id)).toEqual([PR]);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "bob" }));
+    ok(task(f, "bob", { task: id, state: "in_progress" }));
+    const r = ok(f.board.act<WithLinks>(f.ctx("bob"), "task_update", { task: id, state: "in_review", fixed_by: [MR, PR] }));
+    expect(r.value.task.fixed_by).toEqual([PR, MR]);
+    const bodies = f.sql.all<{ body: string }>("SELECT body FROM task_comments WHERE task = ? ORDER BY id", id).map((c) => c.body);
+    expect(bodies).toContain(`fixed by: ${PR}`);
+    expect(bodies).toContain(`fixed by: ${MR}`);
+  });
+
+  it("adds and removes with bbs_task_fixed_by; only the people who may change the task", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    const r = ok(f.board.act<WithLinks & { added: string[]; removed: string[] }>(f.ctx("bob"), "task_fixed_by", { task: id, add: [PR, MR] }));
+    expect(r.value).toMatchObject({ added: [PR, MR], removed: [] });
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, remove: [PR, "https://nope.test/1"] }));
+    expect(links(f, id)).toEqual([MR]);
+    fails(f.board.act(f.ctx("carol"), "task_fixed_by", { task: id, add: [PR] }), "forbidden");
+    fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id }), "bad_request");
+  });
+
+  it("refuses what is not an http(s) URL", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    for (const bad of ["not a url", "javascript:alert(1)", "ftp://x.test/a", "https://u:p@x.test/", "https://x.test/a‮"]) {
+      fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: [bad] }), "bad_request");
+    }
+    fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: "x" }), "bad_request");
+    fails(task(f, "bob", { task: id, state: "blocked", blocked_by: [id], fixed_by: [PR] }), "bad_request");
+  });
+
+  it("caps a task at the link limit", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    const many = Array.from({ length: 20 }, (_, i) => `https://x.test/pr/${i}`);
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: many }));
+    fails(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: ["https://x.test/pr/99"] }), "conflict");
+    // Adding one it already has is fine.
+    ok(f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: ["https://x.test/pr/0"] }));
+  });
+
+  it("rings the coordinator when a link is added to a task in review", () => {
+    const f = setup();
+    makeCoordinator(f, "carol");
+    const id = started(f, "bob");
+    ok(task(f, "bob", { task: id, state: "in_review" }));
+    const r = f.board.act(f.ctx("bob"), "task_fixed_by", { task: id, add: [PR] });
+    expect(brief(ok(r).notifications)).toEqual([`carol:review_requested:${id}`]);
+  });
+});

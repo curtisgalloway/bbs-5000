@@ -507,6 +507,82 @@ function block(tx: Tx, p: Params): { value: unknown; audit: ReturnType<ActionDef
   };
 }
 
+/** At most this many `fixed_by` links on one task, and this many characters in one. */
+export const MAX_TASK_LINKS = 20;
+export const MAX_TASK_LINK_LENGTH = 2048;
+
+/**
+ * A `fixed_by` list from the call: absolute http(s) URLs, trimmed, duplicates
+ * dropped. The board checks only that each is a URL; what it points at is for
+ * the agents that read it (no forge is special here).
+ */
+function optLinks(p: Params, key: string): string[] | undefined {
+  const raw = p[key];
+  if (raw === undefined) return undefined;
+  const list = typeof raw === "string" ? [raw] : raw;
+  if (!Array.isArray(list)) throw new BbsError("bad_request", `${key} must be a list of URLs`);
+  if (list.length > MAX_TASK_LINKS) throw new BbsError("bad_request", `at most ${MAX_TASK_LINKS} links in ${key}`);
+  const out: string[] = [];
+  for (const v of list) {
+    if (typeof v !== "string") throw new BbsError("bad_request", `${key} must be a list of URLs`);
+    const url = v.trim();
+    if (url === "" || url.length > MAX_TASK_LINK_LENGTH) {
+      throw new BbsError("bad_request", `each link in ${key} is 1 to ${MAX_TASK_LINK_LENGTH} characters`);
+    }
+    // No spaces, controls or bidirectional marks: a link is shown as written.
+    if (/[\s\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(url)) {
+      throw new BbsError("bad_request", `${key}: a link may not contain spaces or control characters`);
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new BbsError("bad_request", `${key}: not a URL: ${url.slice(0, 80)}`);
+    }
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+      throw new BbsError("bad_request", `${key}: links must be http(s) URLs with no user name or password`);
+    }
+    if (!out.includes(url)) out.push(url);
+  }
+  return out;
+}
+
+/** A task's `fixed_by` links, in the order they were added. */
+export function linksOf(tx: Pick<Tx, "sql">, task: number): string[] {
+  return tx.sql
+    .all<{ url: string }>(
+      "SELECT url FROM task_links WHERE task = ? AND kind = 'fixed_by' ORDER BY added_at, rowid",
+      task,
+    )
+    .map((r) => r.url);
+}
+
+/** Adds links a task does not have yet; returns the ones added. Refuses to pass MAX_TASK_LINKS. */
+function addLinks(tx: Tx, task: number, urls: readonly string[]): string[] {
+  const have = linksOf(tx, task);
+  const fresh = urls.filter((u) => !have.includes(u));
+  if (have.length + fresh.length > MAX_TASK_LINKS) {
+    throw new BbsError("conflict", `task ${task} would have more than ${MAX_TASK_LINKS} fixed_by links; remove some first`);
+  }
+  for (const url of fresh) {
+    tx.sql.exec(
+      "INSERT INTO task_links (task, kind, url, added_by, added_at) VALUES (?, 'fixed_by', ?, ?, ?)",
+      task,
+      url,
+      tx.actor.handle,
+      tx.now,
+    );
+  }
+  return fresh;
+}
+
+function linkNote(added: readonly string[], removed: readonly string[] = []): string {
+  const parts: string[] = [];
+  if (added.length) parts.push(`fixed by: ${added.join(" ")}`);
+  if (removed.length) parts.push(`no longer fixed by: ${removed.join(" ")}`);
+  return parts.join("; ");
+}
+
 function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
   return {
     id: Number(t.id),
@@ -522,6 +598,7 @@ function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
     created_at: Number(t.created_at),
     updated_at: Number(t.updated_at),
     blocked_by: blockersOf(tx, Number(t.id)),
+    fixed_by: linksOf(tx, Number(t.id)),
   };
 }
 
@@ -562,6 +639,7 @@ export const taskCreate: ActionDef = {
     const title = reqLabel(p, "title", tx.config.maxTaskTitleLength).trim();
     if (title === "") throw new BbsError("bad_request", "title is empty");
     const description = optString(p, "description", tx.config.maxTaskCommentLength) ?? "";
+    const fixedBy = optLinks(p, "fixed_by") ?? [];
     if (topic === ADMIN_LOG) throw denied(`#${ADMIN_LOG} is written by the board only`);
     requireActiveTopic(getTopic(tx, topic));
     requireInTopic(tx, topic);
@@ -577,13 +655,15 @@ export const taskCreate: ActionDef = {
     );
     if (!row) throw new BbsError("internal", "task insert returned no row");
     const task = getTask(tx, Number(row.id));
+    const added = addLinks(tx, task.id, fixedBy);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(added), null);
     return {
       value: { task: taskView(tx, task) },
       audit: {
         targetType: "task",
         targetId: String(task.id),
         topic,
-        detail: { to: "open", title_length: title.length },
+        detail: { to: "open", title_length: title.length, ...(added.length ? { fixed_by_added: added.length } : {}) },
       },
     };
   },
@@ -813,6 +893,7 @@ export const taskUpdate: ActionDef = {
       throw new BbsError("bad_request", `state is required (${TASK_STATES.join(", ")})`);
     }
     if (to === "blocked") {
+      if (p.fixed_by !== undefined) throw new BbsError("bad_request", "fixed_by does not go with state blocked; use bbs_task_fixed_by");
       const r = block(tx, p);
       return { value: r.value, audit: r.audit, notifications: r.notices.list };
     }
@@ -821,6 +902,7 @@ export const taskUpdate: ActionDef = {
     }
     const id = reqTaskId(p);
     const comment = optString(p, "comment", tx.config.maxTaskCommentLength) ?? "";
+    const fixedBy = optLinks(p, "fixed_by") ?? [];
     const task = getTask(tx, id);
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
@@ -843,6 +925,9 @@ export const taskUpdate: ActionDef = {
     }
     if (to === "done") requireNotOwnReview(tx, task);
     const notices = new Notices(tx);
+    // Links first, so the coordinator rung below already sees them.
+    const added = addLinks(tx, task.id, fixedBy);
+    if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(added), null);
     const after = setState(tx, task, to, tx.actor.handle, comment, {
       prior: to === "cancelled" ? task.prior_state : null,
     });
@@ -852,7 +937,57 @@ export const taskUpdate: ActionDef = {
     // coordinator should mark finished tasks done). The assignee is skipped: it cannot close its own task.
     if (to === "in_review") askCoordinatorToReview(tx, after, notices);
     if (to === "done" || to === "cancelled") afterFinished(tx, after, notices);
-    return changed(tx, task, after, notices);
+    return changed(tx, task, after, notices, {}, added.length ? { fixed_by_added: added.length } : {});
+  },
+};
+
+/**
+ * `bbs_task_fixed_by`: add or remove a task's `fixed_by` links (the changes
+ * that finish it, on any forge). Same people as a state change: the assignee,
+ * the creator, a coordinator or a person. Adding a link to a task in review
+ * rings the coordinator, as a comment does.
+ */
+export const taskFixedBy: ActionDef = {
+  name: "task_fixed_by",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const id = reqTaskId(p);
+    const add = optLinks(p, "add") ?? [];
+    const remove = optLinks(p, "remove") ?? [];
+    if (add.length === 0 && remove.length === 0) {
+      throw new BbsError("bad_request", "give add, remove or both");
+    }
+    const task = getTask(tx, id);
+    requireActiveTopic(getTopic(tx, task.topic));
+    requireManager(tx, task);
+    const removed: string[] = [];
+    for (const url of remove) {
+      const gone = tx.sql.all(
+        "DELETE FROM task_links WHERE task = ? AND kind = 'fixed_by' AND url = ? RETURNING url",
+        id,
+        url,
+      );
+      if (gone.length) removed.push(url);
+    }
+    const added = addLinks(tx, id, add);
+    const notices = new Notices(tx);
+    if (added.length || removed.length) {
+      addComment(tx, id, tx.actor.handle, linkNote(added, removed), null);
+      tx.sql.exec("UPDATE tasks SET updated_at = ? WHERE id = ?", tx.now, id);
+      notices.add(task.assignee, "assignee", "task_comment", task, true);
+      if (added.length && task.state === "in_review") askCoordinatorToReview(tx, task, notices);
+    }
+    return {
+      value: { task: taskView(tx, getTask(tx, id)), added, removed },
+      audit: {
+        targetType: "task",
+        targetId: String(id),
+        topic: task.topic,
+        detail: { added: added.length, removed: removed.length, notify: notices.summary() },
+      },
+      notifications: notices.list,
+    };
   },
 };
 
