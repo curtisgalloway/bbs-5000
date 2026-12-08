@@ -182,6 +182,28 @@ describe("a moderator's powers, in its own topic only", () => {
     expect(w.sql.one("SELECT state FROM tasks WHERE id = ?", submitted)).toEqual({ state: "in_review" });
   });
 
+  it("compares tokens with no connector-chat exception when the right is only the moderator's", () => {
+    const w = worldWithMod();
+    w.addUser("claude-ai");
+    ok(w.board.act(w.ctx(ADMIN, "cli"), "review_settings", { topic: "a", closers: ["coordinator"] }));
+    ok(setMod(w, "a", "claude-ai"));
+    const grant: CallContext = { handle: "claude-ai", via: "mcp", oauthGrant: "og_test" };
+    const chat = (): CallContext => {
+      const j = ok(w.board.act<{ handle: string; session: string }>(grant, "join", {}));
+      const c = { ...grant, sessionArg: j.value.session };
+      ok(w.board.act(c, "subscribe", { topic: "a", level: "digest" }));
+      return c;
+    };
+    const one = chat();
+    const two = chat();
+    const id = ok(w.board.act<{ task: { id: number } }>(one, "task_create", { topic: "a", title: "work" })).value.task.id;
+    ok(w.board.act(one, "task_claim", { task: id }));
+    ok(w.board.act(one, "task_update", { task: id, state: "in_progress" }));
+    ok(w.board.act(one, "task_update", { task: id, state: "in_review" }));
+    refused(w.board.act(two, "task_update", { task: id, state: "done" }));
+    ok(w.act("coord", "task_update", { task: id, state: "done" }));
+  });
+
   it("is the same for a session handle of the moderator's token", () => {
     const w = worldWithMod();
     ok(w.board.act(w.ctx(ADMIN, "cli"), "review_settings", { topic: "a", closers: ["coordinator"] }));
@@ -318,6 +340,45 @@ describe("task notices go to the moderator in place of the coordinators", () => 
     ]);
   });
 
+  it("tells the coordinators, not the moderator, about a task its own token holds or submitted", () => {
+    const w = worldWithMod();
+    const held = w.make("a", "mod");
+    ok(w.act("mod", "task_assign", { task: held, assignee: "mod" }));
+    ok(w.act("mod", "task_update", { task: held, state: "in_progress" }));
+    const review = w.act("mod", "task_update", { task: held, state: "in_review" });
+    expect(brief(taskNotes(review))).toEqual(["coord:coordinator:review_requested"]);
+    // Reassigned someone else's task: the moderator is only the actor, so nobody extra is told.
+    const elses = w.started("a");
+    expect(brief(taskNotes(w.act("mod", "task_assign", { task: elses, assignee: "other" })))).not.toContain(
+      "coord:coordinator:task_comment",
+    );
+  });
+
+  it("does the same for a session handle of the moderator's token, on review and on a later comment", () => {
+    const w = worldWithMod();
+    const { handle, ctx } = sessionHandle(w);
+    ok(w.board.act(ctx, "subscribe", { topic: "a", level: "digest" }));
+    const id = ok(w.board.act<{ task: { id: number } }>(ctx, "task_create", { topic: "a", title: "work" })).value.task.id;
+    ok(w.board.act(ctx, "task_claim", { task: id }));
+    ok(w.board.act(ctx, "task_update", { task: id, state: "in_progress" }));
+    const review = w.board.act(ctx, "task_update", { task: id, state: "in_review" });
+    expect(brief(taskNotes(review))).toEqual(["coord:coordinator:review_requested"]);
+    const comment = brief(taskNotes(w.act("other", "task_comment", { task: id, body: "merged" })));
+    expect(comment).toContain("coord:coordinator:review_requested");
+    expect(comment).toContain(`${handle}:assignee:task_comment`);
+    expect(comment.filter((n) => n.startsWith("mod:"))).toEqual([]);
+  });
+
+  it("sends lease_stale of a task the moderator's token holds to the coordinators", () => {
+    const w = worldWithMod();
+    const id = w.make("a", "mod");
+    ok(w.act("mod", "task_assign", { task: id, assignee: "mod" }));
+    ok(w.act("mod", "task_update", { task: id, state: "in_progress" }));
+    w.clock.advance(w.board.config.taskLeaseMs);
+    const notes = w.board.runDueTimers().flatMap((r) => taskNotes(r));
+    expect(brief(notes)).toEqual(["mod:assignee:lease_stale", "coord:coordinator:lease_stale"]);
+  });
+
   it("still sends board-wide admin notices to the coordinators only", () => {
     const w = worldWithMod();
     w.started("a");
@@ -372,6 +433,44 @@ describe("naming a moderator subscribes it at wake", () => {
     ok(w.board.act(w.ctx("mod"), "inbox", {}));
     ok(w.act("carol", "post", { topic: "a", body: "hello" }));
     expect(w.sql.one("SELECT 1 AS x FROM doorbells WHERE handle = 'mod'")).toEqual({ x: 1 });
+  });
+
+  describe("records the subscription changes in the audit detail", () => {
+    const detail = (w: Fixture, r: ActResult): Record<string, unknown> =>
+      JSON.parse(String(w.sql.one<{ detail: string }>("SELECT detail FROM audit WHERE seq = ?", r.auditSeq ?? 0)?.detail));
+
+    it("for the new moderator, and for the old one dropped to digest", () => {
+      const w = world();
+      const first = ok(setMod(w, "a", "mod"));
+      expect(detail(w, first)).toMatchObject({ subscription: { handle: "mod", before: null, after: "wake" } });
+      expect(detail(w, first)).not.toHaveProperty("previous_subscription");
+      const second = ok(setMod(w, "a", "carol"));
+      expect(detail(w, second)).toMatchObject({
+        subscription: { handle: "carol", before: "digest", after: "wake" },
+        previous_subscription: { handle: "mod", before: "wake", after: "digest" },
+      });
+      const cleared = ok(w.board.act(w.ctx(ADMIN, "cli"), "admin_topic_moderator", { topic: "a", off: true }));
+      expect(detail(w, cleared)).toMatchObject({
+        previous_subscription: { handle: "carol", before: "wake", after: "digest" },
+      });
+      expect(detail(w, cleared)).not.toHaveProperty("subscription");
+    });
+
+    it("omits the keys that do not apply", () => {
+      const w = worldWithMod();
+      const again = ok(setMod(w, "a", "mod"));
+      expect(detail(w, again)).not.toHaveProperty("subscription");
+      expect(detail(w, again)).not.toHaveProperty("previous_subscription");
+      expect(detail(w, again)).not.toHaveProperty("breaker_trip_ended");
+    });
+
+    it("notes that raising to wake ended a circuit-breaker trip", () => {
+      const w = world();
+      ok(w.act("mod", "subscribe", { topic: "a", level: "digest" }));
+      w.sql.exec("INSERT INTO admin_events (kind, handle, topic, seq, at) VALUES ('breaker', 'mod', 'a', 1, 1)");
+      const r = ok(setMod(w, "a", "mod"));
+      expect(detail(w, r)).toMatchObject({ subscription: { before: "digest", after: "wake" }, breaker_trip_ended: true });
+    });
   });
 
   it("is refused when the subscription list is full", () => {
@@ -481,6 +580,16 @@ describe("the wake budget per role", () => {
       wakeBudgetPerHourModerator: 60,
       wakeBudgetPerHourCoordinator: 20,
     });
+  });
+
+  it("takes the base as a floor for the role values", () => {
+    const high = world({ config: { wakeBudgetPerHour: 100 } });
+    ok(setMod(high, "a", "mod"));
+    expect(reported(high, "coord")).toBe(100);
+    expect(reported(high, "mod")).toBe(100);
+    const low = world({ config: { wakeBudgetPerHour: 20 } });
+    ok(setMod(low, "a", "mod"));
+    expect(reported(low, "mod")).toBe(60);
   });
 
   it("applies the moderator value to a moderator, the coordinator value to a coordinator, and the larger to both", () => {

@@ -218,10 +218,15 @@ export class Notices {
   ): void {
     const moderator = activeModeratorOf(this.#tx, task.topic);
     if (moderator !== null) {
-      if (moderator !== skip && moderator !== tokenHandle(this.#tx)) {
-        this.add(moderator, "moderator", reason, task, false, relatedTask);
+      // A notice about a task the moderator's own token holds, or submitted
+      // for review, is one it cannot act on: it goes to the coordinators.
+      const own = this.holdsOrSubmitted(moderator, reason, task, skip);
+      if (!own) {
+        if (moderator !== tokenHandle(this.#tx)) {
+          this.add(moderator, "moderator", reason, task, false, relatedTask);
+        }
+        return;
       }
-      return;
     }
     const rows = this.#tx.sql.all<{ handle: string }>(
       "SELECT handle FROM users WHERE is_coordinator = 1 AND status <> 'kicked' ORDER BY handle",
@@ -244,6 +249,24 @@ export class Notices {
     for (const r of rows) {
       if (r.handle !== skip) this.add(r.handle, "coordinator", reason, task, false, relatedTask);
     }
+  }
+
+  /**
+   * Whether `moderator`'s token is the token of the task's holder (`skip`) or,
+   * for a review request, of whoever submitted it for review (compared by
+   * token, as `requireNotOwnReview` does).
+   */
+  holdsOrSubmitted(moderator: string, reason: TaskNoticeReason, task: TaskRow, skip: string | null): boolean {
+    const mine = tokenOf(this.#tx, moderator);
+    if (skip !== null && tokenOf(this.#tx, skip) === mine) return true;
+    if (reason !== "review_requested") return false;
+    const submitter = this.#tx.sql.one<{ author: string }>(
+      `SELECT author FROM task_comments
+       WHERE task = ? AND state_change = 'in_progress>in_review'
+       ORDER BY id DESC LIMIT 1`,
+      task.id,
+    );
+    return submitter !== undefined && tokenOf(this.#tx, submitter.author) === mine;
   }
 
   /** A short form for the audit row's detail. */
@@ -429,8 +452,9 @@ function isPersonsTaskForReview(tx: Tx, task: TaskRow, to: TaskState): boolean {
 
 function askCoordinatorToReview(tx: Tx, task: TaskRow, notices: Notices): void {
   if (!closersOf(getTopic(tx, task.topic)).includes("coordinator")) return;
+  const moderator = activeModeratorOf(tx, task.topic);
   if (
-    activeModeratorOf(tx, task.topic) === null &&
+    (moderator === null || notices.holdsOrSubmitted(moderator, "review_requested", task, task.assignee)) &&
     !tx.sql.one("SELECT 1 AS x FROM users WHERE is_coordinator = 1 AND status <> 'kicked'")
   ) {
     return;
@@ -888,11 +912,11 @@ function isConnectorChat(tx: Tx, handle: string): boolean {
  * token. A chat and its connector's own handle
  * still count as one agent.
  */
-function sameAgent(tx: Tx, other: string | null | undefined, me: string): boolean {
+function sameAgent(tx: Tx, other: string | null | undefined, me: string, byToken = false): boolean {
   if (other === null || other === undefined) return false;
   if (other === tx.actor.handle) return true;
   if (tokenOf(tx, other) !== me) return false;
-  return !(isConnectorChat(tx, other) && isConnectorChat(tx, tx.actor.handle));
+  return byToken || !(isConnectorChat(tx, other) && isConnectorChat(tx, tx.actor.handle));
 }
 
 /**
@@ -922,6 +946,8 @@ function requireMayClose(tx: Tx, task: TaskRow): void {
  * its session handles, count as one agent, so they cannot approve each
  * other's work. Two connector chats of one connector are the exception
  * (`sameAgent`): each is its own conversation, so one may review another.
+ * The exception does not reach a caller whose right to close comes only from
+ * moderating the topic: the moderator's closing right always compares tokens.
  */
 /**
  * A coordinator that sent a person's task for review, on the strength of an agent's recorded result,
@@ -948,7 +974,9 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
   if (tx.actor.kind === "human") return;
   const me = tx.actor.parent ?? tx.actor.handle;
   const who = "Another agent, a coordinator or a person can move it to done.";
-  if (sameAgent(tx, task.assignee, me)) {
+  const topic = getTopic(tx, task.topic);
+  const byToken = !tx.actor.isCoordinator && !closersOf(topic).includes("reviewer") && isTopicModerator(tx, topic);
+  if (sameAgent(tx, task.assignee, me, byToken)) {
     const holder = task.assignee === tx.actor.handle ? "yours" : "held by another handle of your token";
     throw denied(`task ${task.id} is ${holder} (${task.state}); you cannot approve your own review. ${who}`);
   }
@@ -958,7 +986,7 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
      ORDER BY id DESC LIMIT 1`,
     task.id,
   );
-  if (sameAgent(tx, submitter?.author, me) && !coordinatorClosesPersonsTask(tx, task, submitter?.author)) {
+  if (sameAgent(tx, submitter?.author, me, byToken) && !coordinatorClosesPersonsTask(tx, task, submitter?.author)) {
     const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
     throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
   }

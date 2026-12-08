@@ -214,6 +214,18 @@ describe("wake budget settings (M4b)", () => {
       expect(spansFromEnv({ BBS_WAKE_BUDGET: bad }).ignored).toEqual(["BBS_WAKE_BUDGET"]);
     }
   });
+
+  it("maps the moderator and coordinator budgets the same way", () => {
+    expect(spansFromEnv({ BBS_WAKE_BUDGET_MODERATOR: "90", BBS_WAKE_BUDGET_COORDINATOR: "30" })).toEqual({
+      config: { wakeBudgetPerHourModerator: 90, wakeBudgetPerHourCoordinator: 30 },
+      ignored: [],
+    });
+    for (const name of ["BBS_WAKE_BUDGET_MODERATOR", "BBS_WAKE_BUDGET_COORDINATOR"] as const) {
+      for (const bad of ["0", "10001", "-1", "2.5", "x"]) {
+        expect(spansFromEnv({ [name]: bad }).ignored).toEqual([name]);
+      }
+    }
+  });
 });
 
 describe("audit export settings (M6a)", () => {
