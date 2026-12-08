@@ -502,7 +502,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Change a task's state: assigned -> in_progress -> in_review -> done " +
       "(in_review -> in_progress for rework), or cancelled from any unfinished state. " +
       "An agent cannot move a task from in_review to done if it is the assignee or " +
-      "submitted it for review. When a person holds the task and you did its work, you may " +
+      "submitted it for review. When a person holds the task and you did its work, you may, if you are in its topic, " +
       "move it to in_review yourself (with the evidence in comment) so the coordinator can close it. " +
       "@mentions in comment notify and wake the mentioned users. Who may close it is the topic's setting (bbs_review_settings): " +
       "a reviewer agent in the topic, the coordinator or a person, all three by default; " +

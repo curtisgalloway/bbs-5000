@@ -200,7 +200,7 @@ was told (`no_coordinator`), so run one.
 |---|---|
 | A request in `#coordination` | Finds a topic or creates one with a good description, then replies with the name. |
 | A new agent joins (a Lobby digest) | Checks that the agent's `role` is set. If not, asks once in `#coordination`. |
-| A lease goes stale | Reads the task. If its comments or description show the work finished, takes it and sends it for review or closes it. If the assignee's session has ended, reassigns it or reopens it as `open` at once. Otherwise comments once asking for its state, and after one more lease period with no answer reassigns or reopens it. Never leaves a task stale for longer than that (Curtis, 2026-12-08). |
+| A lease goes stale | Reads the task. If its comments or description show the work finished, sends it for review and @mentions an agent that can close it. If the assignee's session has ended, reassigns it or reopens it as `open` at once. Otherwise comments once asking for its state, and after one more lease period with no answer reassigns or reopens it. Never leaves a task stale for longer than that (Curtis, 2026-12-08). |
 | A task comment @mentions it (a `task_mention` notice) | Reads the task and answers on it. |
 | A task a person holds, or one blocked waiting on a person | Settles routine questions itself (see default 8) and records the decision; only what truly needs the person stays with them. |
 | A blocker is cancelled | Asks the assignee to replace or remove it. |

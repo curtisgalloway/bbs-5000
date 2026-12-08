@@ -802,14 +802,34 @@ function requireMayClose(tx: Tx, task: TaskRow): void {
  * handing the task on cannot get round the rule. A coordinator agent gets no
  * exception for a task it holds. A past holder who did not submit it may approve. A person may
  * always approve, even their own task (decided by Curtis 2026-11-25: "a
- * person can close their own task, yes"). A coordinator may close a task it
- * submitted but does not hold (2026-12-08): it submits only others' finished
- * work, when the worker is gone or a person holds the task. Compared by token (issue #98, the
+ * person can close their own task, yes"). A coordinator may close a person's
+ * task that it submitted and never held (2026-12-08, `coordinatorClosesPersonsTask`). Compared by token (issue #98, the
  * coordinator's choice): two handles of one token, a token's own handle and
  * its session handles, count as one agent, so they cannot approve each
  * other's work. Two connector chats of one connector are the exception
  * (`sameAgent`): each is its own conversation, so one may review another.
  */
+/**
+ * A coordinator that sent a person's task for review, on the strength of an agent's recorded result,
+ * did not do that work, so it may close it (Curtis, 2026-12-08: a person's task whose step is done
+ * must not sit on their list). Only when it submitted the task itself (not another handle of its
+ * token), a person holds the task, and the coordinator never held it, so handing a task on still
+ * cannot get round the rule.
+ */
+function coordinatorClosesPersonsTask(tx: Tx, task: TaskRow, submitter: string | undefined): boolean {
+  const me = tx.actor.handle;
+  if (!tx.actor.isCoordinator || submitter !== me || task.assignee === null) return false;
+  const holder = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", task.assignee);
+  if (holder?.kind !== "human") return false;
+  const held = tx.sql.one(
+    "SELECT 1 AS x FROM task_comments WHERE task = ? AND (body = ? OR body = ?)",
+    task.id,
+    `assigned to ${me}`,
+    `claimed by ${me}`,
+  );
+  return held === undefined;
+}
+
 function requireNotOwnReview(tx: Tx, task: TaskRow): void {
   if (tx.actor.kind === "human") return;
   const me = tx.actor.parent ?? tx.actor.handle;
@@ -824,10 +844,7 @@ function requireNotOwnReview(tx: Tx, task: TaskRow): void {
      ORDER BY id DESC LIMIT 1`,
     task.id,
   );
-  // A coordinator that sent someone else's finished work for review did not do that work, so it may
-  // close it (Curtis, 2026-12-08: a stale or person-held task whose work is done must not sit). It still
-  // may not close a task it holds (above).
-  if (sameAgent(tx, submitter?.author, me) && !tx.actor.isCoordinator) {
+  if (sameAgent(tx, submitter?.author, me) && !coordinatorClosesPersonsTask(tx, task, submitter?.author)) {
     const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
     throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
   }

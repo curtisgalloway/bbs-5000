@@ -1125,6 +1125,35 @@ describe("the coordinator closes others' finished work it sent for review (2026-
     ok(task(f, "coord", { task: id, state: "done" }));
   });
 
+  it("cannot close an agent's task it submitted, or one it held and handed on", () => {
+    const f = setup();
+    f.addUser("coord");
+    makeCoordinator(f, "coord");
+    const agents = started(f, "bob");
+    ok(task(f, "coord", { task: agents, state: "in_review" }));
+    fails(task(f, "coord", { task: agents, state: "done" }), "forbidden", /submitted task/);
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    ok(f.board.act(f.ctx("coord"), "subscribe", { topic: "t", level: "digest" }));
+    const own = create(f);
+    ok(f.board.act(f.ctx("coord"), "task_assign", { task: own, assignee: "coord" }));
+    ok(task(f, "coord", { task: own, state: "in_progress" }));
+    ok(task(f, "coord", { task: own, state: "in_review" }));
+    ok(f.board.act(f.ctx("coord"), "task_assign", { task: own, assignee: "pat" }));
+    fails(task(f, "coord", { task: own, state: "done" }), "forbidden", /submitted task/);
+  });
+
+  it("an agent may send a person's in-progress task for review too", () => {
+    const f = setup();
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "pat" }));
+    ok(task(f, "pat", { task: id, state: "in_progress" }));
+    ok(task(f, "carol", { task: id, state: "in_review", comment: "done" }));
+    expect(stateChanges(f, id).slice(-1)).toEqual(["in_progress>in_review"]);
+  });
+
   it("still cannot close a task it holds", () => {
     const f = setup();
     makeCoordinator(f, "bob");
