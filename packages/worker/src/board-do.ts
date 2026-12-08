@@ -119,6 +119,9 @@ export interface Env extends AuditEnv, ReceiverEnv {
   /** Wake budget window in milliseconds and doorbells per window (design §6; 1 hour, 20). */
   BBS_WAKE_BUDGET_WINDOW_MS?: string;
   BBS_WAKE_BUDGET?: string;
+  /** Per-role wake budgets (design §6; 60 and 20): a role gets at least `BBS_WAKE_BUDGET`. */
+  BBS_WAKE_BUDGET_MODERATOR?: string;
+  BBS_WAKE_BUDGET_COORDINATOR?: string;
   /** Test only (e2e): see `parseSocketFaults` in ws-protocol.ts. Never set outside tests. */
   BBS_TEST_SOCKET_FAULTS?: string;
   /** Test only: `1` lets `BBS_TEST_SOCKET_FAULTS` take effect (F, B55); otherwise it is refused. */
@@ -177,7 +180,7 @@ export class BoardDO extends DurableObject<Env> {
     const spans = spansFromEnv(env);
     for (const name of spans.ignored) {
       console.warn(
-        name === "BBS_WAKE_BUDGET"
+        name === "BBS_WAKE_BUDGET" || name === "BBS_WAKE_BUDGET_MODERATOR" || name === "BBS_WAKE_BUDGET_COORDINATOR"
           ? `${name} ignored: needs a whole number from 1 to 10000`
           : `${name} ignored: needs an integer from ${MIN_LEASE_MS} to ${MAX_LEASE_MS}`,
       );

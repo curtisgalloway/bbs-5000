@@ -579,7 +579,9 @@ const budgetKey = (handle: string): string => `wake_budget:${handle}`;
  * the token handle moderates at least one active topic, else
  * `wakeBudgetPerHourCoordinator` when it holds the coordinator flag, else
  * `wakeBudgetPerHour`; a token that is both gets the larger of the two role
- * values. A session handle follows its parent.
+ * values. The base is a floor for the role values (a deployment that raised
+ * it does not leave a coordinator or moderator below an ordinary agent). A
+ * session handle follows its parent.
  */
 export function wakeBudgetLimit(tx: Tx, handle: string): number {
   const c = tx.config;
@@ -592,7 +594,7 @@ export function wakeBudgetLimit(tx: Tx, handle: string): number {
   if (tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND is_coordinator = 1", token)) {
     roles.push(c.wakeBudgetPerHourCoordinator);
   }
-  return roles.length > 0 ? Math.max(...roles) : c.wakeBudgetPerHour;
+  return Math.max(c.wakeBudgetPerHour, ...roles);
 }
 
 /**

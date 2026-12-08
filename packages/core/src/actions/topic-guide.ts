@@ -170,6 +170,13 @@ function moderatorChecks(tx: Tx, topic: TopicRow, handle: string): void {
   checkSubscriptionRoom(tx, handle, topic.name);
 }
 
+/** A subscription level the board changed, as the audit row records it. */
+interface SubscriptionChange {
+  handle: string;
+  before: string | null;
+  after: string;
+}
+
 /**
  * Name a topic's moderator, or clear it with `handle` null: the change both
  * the ungated tool and an approved finish run. Naming re-checks its own
@@ -188,9 +195,18 @@ export function changeModerator(tx: Tx, topicName: string, handle: string | null
   const changed = before !== handle;
   const notifications: NotificationWork[] = [];
   let logSeq: number | undefined;
+  let previousSubscription: SubscriptionChange | undefined;
+  let subscription: SubscriptionChange | undefined;
+  let breakerTripEnded = false;
   if (changed) {
     tx.sql.exec("UPDATE topics SET moderator = ? WHERE name = ?", handle, topic.name);
     if (before !== null) {
+      const dropped = tx.sql.one(
+        "SELECT 1 AS x FROM subscriptions WHERE handle = ? AND topic = ? AND level = 'wake'",
+        before,
+        topic.name,
+      );
+      if (dropped !== undefined) previousSubscription = { handle: before, before: "wake", after: "digest" };
       tx.sql.exec(
         "UPDATE subscriptions SET level = 'digest' WHERE handle = ? AND topic = ? AND level = 'wake'",
         before,
@@ -213,7 +229,11 @@ export function changeModerator(tx: Tx, topicName: string, handle: string | null
       handle,
       topic.name,
     );
-    if (current?.level !== "wake") setSubscription(tx, handle, topic.name, "wake");
+    if (current?.level !== "wake") {
+      const set = setSubscription(tx, handle, topic.name, "wake");
+      subscription = { handle, before: set.before?.level ?? null, after: "wake" };
+      breakerTripEnded = set.breakerCleared;
+    }
   }
   return {
     value: { topic: topic.name, moderator: handle, changed },
@@ -226,6 +246,9 @@ export function changeModerator(tx: Tx, topicName: string, handle: string | null
         after: handle,
         changed,
         ...(logSeq !== undefined ? { log_seq: logSeq } : {}),
+        ...(subscription !== undefined ? { subscription } : {}),
+        ...(previousSubscription !== undefined ? { previous_subscription: previousSubscription } : {}),
+        ...(breakerTripEnded ? { breaker_trip_ended: true } : {}),
         ...approvedDetail(by),
       },
     },
