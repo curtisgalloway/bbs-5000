@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 import { ADJECTIVES, ANIMALS, nameCandidates, slugOf, withWord } from "../src/actions/handle-names.ts";
 import { HANDLE_RE } from "../src/params.ts";
+import { mcpTools } from "../src/tools.ts";
 import type { CallContext } from "../src/types.ts";
 import { makeBoard, type Fixture } from "./helpers.ts";
 
@@ -116,6 +117,27 @@ describe("a new session handle's name", () => {
     const random = join(f, parent, { harness_session: "b" }).handle;
     expect(HANDLE_RE.test(random)).toBe(true);
     expect(random.length).toBeLessThanOrEqual(32);
+  });
+
+  it("never gets a cut animal word under a parent that leaves little room", () => {
+    const f = makeBoard();
+    const parent = "q".repeat(27);
+    f.addUser(parent);
+    f.sql.exec(`INSERT INTO users (handle, kind, created_at) VALUES ('${parent}-docs', 'agent', 0)`);
+    const h = join(f, parent, { harness_session: "a", name: "docs" }).handle;
+    expect(ANIMALS).toContain(h.slice(parent.length + 1));
+  });
+
+  it("is ignored, without refusing the join, when there is no session handle to name or the name is odd", () => {
+    const f = board();
+    expect(join(f, "claude-code", { name: "attachments" }).handle).toBe("claude-code");
+    const long = join(f, "claude-code", { harness_session: "a", name: `${"x".repeat(80)}\u0000` }).handle;
+    expect(HANDLE_RE.test(long)).toBe(true);
+    expect(f.board.act(as("claude-code"), "join", { harness_session: "b", name: 7 }).ok).toBe(true);
+  });
+
+  it("is offered on /mcp and in the CLI's join, from the one tool definition", () => {
+    expect(Object.keys(mcpTools().find((t) => t.name === "bbs_join")?.inputSchema.properties ?? {})).toContain("name");
   });
 
   it("can be mentioned", () => {

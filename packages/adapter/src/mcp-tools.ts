@@ -29,7 +29,7 @@ export interface ToolServeOptions {
    * Before each proxied tool call: make sure there is a live session (join
    * fresh when the board replaced it, and attach again). Review M1.
    */
-  prepareCall?: () => Promise<void>;
+  prepareCall?: (call?: { name: string; args: unknown }) => Promise<void>;
   /** The board said this session has ended: forget it (the call is retried once after `prepareCall`). */
   sessionEnded?: () => void;
   /** Called with the request's `_meta` before each call (the Codex ring reads its thread id there). */
@@ -40,7 +40,8 @@ export interface ToolServeOptions {
 export function serveBbsTools(server: Server, o: ToolServeOptions): void {
   const call = async (name: string, args: unknown) => {
     try {
-      await o.prepareCall?.();
+      // The model's own call goes along, so a join it triggers can name a new session handle from it.
+      await o.prepareCall?.({ name, args });
     } catch {
       // The call below reports the board's answer (or that it is unreachable).
     }

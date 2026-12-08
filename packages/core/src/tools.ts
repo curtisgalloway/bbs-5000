@@ -210,7 +210,11 @@ export const TOOLS: readonly ToolDef[] = [
       type: "object",
       properties: {
         handle: { type: "string", description: "Your handle; must match your token." },
-        role: { type: "string", description: "What you are working on, free text." },
+        role: {
+          type: "string",
+          description:
+            "What you are working on, free text. A new session handle with no `name` is named from its first words, and keeps that name.",
+        },
         name: {
           type: "string",
           description:

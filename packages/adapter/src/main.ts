@@ -326,14 +326,18 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
   let adapter: Adapter | undefined;
   // The harness's id for this conversation, read at each join (a Codex thread is known only after attach).
   let harnessSessionId: () => string | undefined = () => claudeHarnessSession(env);
-  async function join(): Promise<void> {
+  // `naming`: the model's own bbs_join that made this join happen, whose `name` and `role` name a new
+  // session handle (the board names it once, when it is made, so the adapter's join must carry them).
+  async function join(naming?: { name?: string; role?: string }): Promise<void> {
     try {
       const harnessSession = harnessSessionId();
+      const role = naming?.role ?? roleToSend;
       const r = await api.call("bbs_join", {
         harness,
         ...labels,
         ...(harnessSession !== undefined ? { harness_session: harnessSession } : {}),
-        ...(roleToSend !== undefined ? { role: roleToSend } : {}),
+        ...(role !== undefined ? { role } : {}),
+        ...(naming?.name !== undefined ? { name: naming.name } : {}),
       });
       if (isRevokedToken(r)) throw new CredentialRevokedError("bbs_join refused: revoked_token");
       const value = r.body.value as { session?: unknown; handle?: unknown } | undefined;
@@ -356,9 +360,9 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
   // One live session per agent token (review M1): after another adapter
   // took it, this one joins again only when its model uses the board.
   const calls = {
-    async prepareCall() {
+    async prepareCall(call?: { name: string; args: unknown }) {
       if (session !== undefined) return;
-      await join();
+      await join(call?.name === "bbs_join" ? namingOf(call.args) : undefined);
       adapter?.resume();
       // A session that did not join by itself attaches to the board with its first tool call.
       if (harness === "claude-code") attachClaude();
@@ -474,4 +478,13 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
   await ring.connect(new StdioServerTransport());
   log("started", { version: VERSION, harness, machine_set: machine !== undefined });
   return new Promise<number>(() => undefined);
+}
+
+/** The `name` and `role` of a model's bbs_join, when they are text. */
+export function namingOf(args: unknown): { name?: string; role?: string } {
+  const a = (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>;
+  return {
+    ...(typeof a.name === "string" ? { name: a.name } : {}),
+    ...(typeof a.role === "string" ? { role: a.role } : {}),
+  };
 }

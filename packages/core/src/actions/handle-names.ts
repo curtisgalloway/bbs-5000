@@ -93,7 +93,12 @@ export function nameCandidates(
   random: (n: number) => Uint8Array,
 ): string[] {
   if (budget < 4) return [];
-  const animal = (b: number) => ANIMALS[b & 63] as string;
+  // Only animals that fit whole, so a tight budget never gets a cut word ("hero" for heron).
+  const room = (base: string) => (base.length > 0 ? Math.max(3, budget - 2) : budget);
+  const animalFor = (base: string, b: number) => {
+    const fit = ANIMALS.filter((w) => w.length <= room(base));
+    return (fit.length > 0 ? fit[b % fit.length] : ANIMALS[b & 63]) as string;
+  };
   const adjective = (b: number) => ADJECTIVES[b & 63] as string;
   const fromName = hint.name !== undefined ? slugOf(hint.name, budget, false) : "";
   const base = fromName.length > 0 ? fromName : hint.role !== undefined ? slugOf(hint.role, budget, true) : "";
@@ -101,7 +106,7 @@ export function nameCandidates(
   if (base.length > 0) out.push(base);
   while (out.length < tries) {
     const [a = 0, b = 0] = random(2);
-    out.push(base.length > 0 ? withWord(base, animal(b), budget) : withWord(adjective(a), animal(b), budget));
+    out.push(base.length > 0 ? withWord(base, animalFor(base, b), budget) : withWord(adjective(a), animalFor("", b), budget));
   }
   return out;
 }

@@ -264,8 +264,9 @@ export const join: ActionDef = {
       );
     }
     const role = optLabel(p, "role", tx.config.maxRoleLength);
-    // Only for naming a new session handle (handle-names.ts); never stored on its own.
-    const name = optLabel(p, "name", 64);
+    // Only for naming a new session handle (handle-names.ts keeps only letters, digits and hyphens);
+    // never stored on its own, and never a reason to refuse the join.
+    const name = typeof p.name === "string" ? p.name.slice(0, 64) : undefined;
     let harness = optLabel(p, "harness", 64);
     const machine = optLabel(p, "machine", 64);
     const os = optLabel(p, "os", 64);

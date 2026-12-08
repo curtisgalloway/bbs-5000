@@ -84,7 +84,7 @@ export interface ClaudeRingOptions {
    * Before each proxied tool call: make sure there is a live session (join
    * fresh when the board replaced it, and attach again). Review M1.
    */
-  prepareCall?: () => Promise<void>;
+  prepareCall?: (call?: { name: string; args: unknown }) => Promise<void>;
   /** The board said this session has ended: forget it (the call is retried once after `prepareCall`). */
   sessionEnded?: () => void;
   /**

@@ -22,7 +22,7 @@ import { BoardApi, isRevokedToken, type FetchLike } from "../src/board-api.ts";
 import { BoardSocket, CredentialRevokedError, type SessionState, type SocketLike } from "../src/board-socket.ts";
 import { CHANNEL_METHOD, ClaudeRing } from "../src/claude-ring.ts";
 import { ensureSocketDir, hookKeys, HookListener, messagingKey, pidKey, promptOrigin, runHook, socketDir } from "../src/hooks.ts";
-import { claudeHarnessSession, codexHarnessSession, run, sessionLabels } from "../src/main.ts";
+import { claudeHarnessSession, codexHarnessSession, namingOf, run, sessionLabels } from "../src/main.ts";
 import type { RingFunction, StateSource } from "../src/ring.ts";
 
 const BIN = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "bbs-adapter.js");
@@ -956,5 +956,32 @@ describe("the harness session a join carries (issue #98)", () => {
     expect(codexHarnessSession("019ab3f0-1111-7222-8333-444455556666")).toBe("019ab3f0-1111-7222-8333-444455556666");
     expect(codexHarnessSession(undefined)).toBeUndefined();
     expect(codexHarnessSession("bad id")).toBeUndefined();
+  });
+});
+
+describe("a join made for the model's own bbs_join carries its name and role (handle naming, 2026-12-08)", () => {
+  it("hands the model's call to prepareCall, so the adapter's join can name the new session handle", async () => {
+    const seen: ({ name: string; args: unknown } | undefined)[] = [];
+    let session: string | undefined;
+    const fetch: FetchLike = async () => ({ status: 200, json: async () => ({ ok: true, value: {} }) });
+    const ring = new ClaudeRing({
+      api: new BoardApi({ url: "http://board.test", token: "tok", fetch }),
+      session: () => session,
+      busy: () => ({ lastBusyAt: 0, seen: false }),
+      log: () => undefined,
+      async prepareCall(call) {
+        seen.push(call);
+        session = "s_1";
+      },
+    });
+    const { client } = await linked(ring);
+    await client.callTool({ name: "bbs_join", arguments: { name: "attachments", role: "file uploads" } });
+    expect(seen[0]).toEqual({ name: "bbs_join", args: { name: "attachments", role: "file uploads" } });
+  });
+
+  it("takes only text name and role from the call", () => {
+    expect(namingOf({ name: "attachments", role: "file uploads", harness: "x" })).toEqual({ name: "attachments", role: "file uploads" });
+    expect(namingOf({ name: 3, role: null })).toEqual({});
+    expect(namingOf(undefined)).toEqual({});
   });
 });
