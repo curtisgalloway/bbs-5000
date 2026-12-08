@@ -1045,3 +1045,120 @@ describe("asking the coordinator to close a reviewed task", () => {
     expect(brief(ok(task(f, "bob", { task: id, state: "in_review" })).notifications)).toEqual([]);
   });
 });
+
+describe("task comment @mentions (Curtis, 2026-12-08)", () => {
+  it("an @mention in a task comment notifies and wakes the mentioned user", () => {
+    const f = setup();
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "bob" }));
+    const r = ok(f.board.act(f.ctx("alice"), "task_comment", { task: id, body: "@carol and @dave, see this; @nobody" }));
+    // dave is not in the topic: a mention reaches him anyway, as a post's does.
+    expect(brief(r.notifications)).toEqual([
+      `bob:task_comment:${id}:wake`,
+      `carol:task_mention:${id}:wake`,
+      `dave:task_mention:${id}:wake`,
+    ]);
+  });
+
+  it("does not tell the assignee twice or the author at all", () => {
+    const f = setup();
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "bob" }));
+    const r = ok(f.board.act(f.ctx("alice"), "task_comment", { task: id, body: "@bob @alice ping" }));
+    expect(brief(r.notifications)).toEqual([`bob:task_comment:${id}:wake`]);
+  });
+
+  it("a state change's comment @mentions too", () => {
+    const f = setup();
+    const id = started(f, "bob");
+    const r = ok(task(f, "bob", { task: id, state: "in_review", comment: "@carol please look" }));
+    expect(brief(r.notifications)).toContain(`carol:task_mention:${id}:wake`);
+  });
+});
+
+describe("an agent sends finished work on a person's task for review (Curtis, 2026-12-08)", () => {
+  function personsTask(f: Fixture): number {
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "pat" }));
+    return id;
+  }
+
+  it("an agent in the topic moves it from assigned to in_review, and the coordinator is rung", () => {
+    const f = setup();
+    f.addUser("coord");
+    makeCoordinator(f, "coord");
+    const id = personsTask(f);
+    const r = ok(task(f, "carol", { task: id, state: "in_review", comment: "rebooted, flag cleared" }));
+    expect(r.value.task.state).toBe("in_review");
+    expect(r.value.task.assignee).toBe("pat");
+    expect(stateChanges(f, id).slice(-2)).toEqual(["assigned>in_progress", "in_progress>in_review"]);
+    expect(brief(r.notifications)).toEqual([`pat:task_comment:${id}:wake`, `coord:review_requested:${id}`]);
+    // carol submitted it, so carol cannot also close it; the coordinator can.
+    fails(task(f, "carol", { task: id, state: "done" }), "forbidden", /submitted task/);
+    ok(task(f, "coord", { task: id, state: "done" }));
+  });
+
+  it("only for review, only on a person's task, only from an agent in the topic", () => {
+    const f = setup();
+    const id = personsTask(f);
+    fails(task(f, "carol", { task: id, state: "in_progress" }), "forbidden", /only the assignee/);
+    fails(task(f, "carol", { task: id, state: "cancelled" }), "forbidden", /only the assignee/);
+    fails(task(f, "dave", { task: id, state: "in_review" }), "forbidden", /only the assignee/);
+    const agents = started(f, "bob");
+    fails(task(f, "carol", { task: agents, state: "in_review" }), "forbidden", /only the assignee/);
+  });
+});
+
+describe("the coordinator closes others' finished work it sent for review (2026-12-08)", () => {
+  it("submits and closes a person's task whose step an agent recorded as done", () => {
+    const f = setup();
+    f.addUser("coord");
+    makeCoordinator(f, "coord");
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "pat" }));
+    ok(task(f, "coord", { task: id, state: "in_progress" }));
+    ok(task(f, "coord", { task: id, state: "in_review", comment: "bob recorded the reboot" }));
+    ok(task(f, "coord", { task: id, state: "done" }));
+  });
+
+  it("cannot close an agent's task it submitted, or one it held and handed on", () => {
+    const f = setup();
+    f.addUser("coord");
+    makeCoordinator(f, "coord");
+    const agents = started(f, "bob");
+    ok(task(f, "coord", { task: agents, state: "in_review" }));
+    fails(task(f, "coord", { task: agents, state: "done" }), "forbidden", /submitted task/);
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    ok(f.board.act(f.ctx("coord"), "subscribe", { topic: "t", level: "digest" }));
+    const own = create(f);
+    ok(f.board.act(f.ctx("coord"), "task_assign", { task: own, assignee: "coord" }));
+    ok(task(f, "coord", { task: own, state: "in_progress" }));
+    ok(task(f, "coord", { task: own, state: "in_review" }));
+    ok(f.board.act(f.ctx("coord"), "task_assign", { task: own, assignee: "pat" }));
+    fails(task(f, "coord", { task: own, state: "done" }), "forbidden", /submitted task/);
+  });
+
+  it("an agent may send a person's in-progress task for review too", () => {
+    const f = setup();
+    f.addUser("pat", "human");
+    ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
+    const id = create(f);
+    ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "pat" }));
+    ok(task(f, "pat", { task: id, state: "in_progress" }));
+    ok(task(f, "carol", { task: id, state: "in_review", comment: "done" }));
+    expect(stateChanges(f, id).slice(-1)).toEqual(["in_progress>in_review"]);
+  });
+
+  it("still cannot close a task it holds", () => {
+    const f = setup();
+    makeCoordinator(f, "bob");
+    const id = started(f, "bob");
+    ok(task(f, "bob", { task: id, state: "in_review" }));
+    fails(task(f, "bob", { task: id, state: "done" }), "forbidden", /cannot approve your own review/);
+  });
+});

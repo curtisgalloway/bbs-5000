@@ -177,7 +177,19 @@ function deliverTask(tx: Tx, n: TaskNotification, d: Delivery): void {
   // your recommendation for B44", numbered B47 since the rebase onto M6a); in the doorbell it is "N task notices".
   // People get no doorbell, so a human coordinator's copy is stored only.
   const coordinator = n.as === "coordinator";
+  // A task-comment @mention follows a post's mention rules (2026-12-08): a tripped pair's mentions of
+  // each other only wait for the next inbox read (B32), and a person's mention clears a budget deferral
+  // (B52).
+  let held = false;
+  if (n.reason === "task_mention") {
+    const actorKind = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", n.actor)?.kind;
+    if (actorKind === "agent" && breakerTripStands(tx, n.recipient, n.actor, n.topic)) held = true;
+    if (actorKind === "human") {
+      tx.sql.exec("UPDATE cloud_handles SET next_at=? WHERE handle=? AND paused=0 AND reason='budget_deferred'", tx.now + tx.config.doorbellDebounceMs, n.recipient);
+    }
+  }
   const rang =
+    !held &&
     (n.alwaysWake || coordinator) &&
     addEvent(tx, n.recipient, { kind: "notice", reason: coordinator ? COORDINATOR_NOTICE : n.reason }, d);
   storeNotice(tx, n.recipient, "task", n.reason, rang, detail, d);
@@ -495,6 +507,7 @@ const TASK_PHRASES: Readonly<Record<TaskNoticeReason, [string, string]>> = {
   task_assigned: ["task assigned", "tasks assigned"],
   task_reassigned: ["task reassigned away from you", "tasks reassigned away from you"],
   task_comment: ["comment on your task", "comments on your tasks"],
+  task_mention: ["mention in a task comment", "mentions in task comments"],
   task_unblocked: ["task unblocked", "tasks unblocked"],
   blocker_cancelled: ["blocker cancelled", "blockers cancelled"],
   lease_stale: ["task lease expired", "task leases expired"],
