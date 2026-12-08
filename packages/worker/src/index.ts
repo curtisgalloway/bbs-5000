@@ -99,6 +99,8 @@ import {
   internalErrorLine,
   isApiHost,
   isApiPath,
+  APPLE_ASSOCIATION_PATH,
+  appleAppSiteAssociation,
   MAX_BODY_BYTES,
   MAX_CLAIM_BYTES,
   MAX_OAUTH_BODY_BYTES,
@@ -1375,6 +1377,11 @@ export default {
       if (GITHUB_PATHS.has(url.pathname)) return await handleGithub(request, env, url);
       if (isApiHost(url.hostname) && !isApiPath(url.pathname)) return notFound();
       if (url.pathname === "/health") return json(healthBody(env));
+      if (url.pathname === APPLE_ASSOCIATION_PATH) {
+        // The web host's alone: it is the passkeys' relying party.
+        const doc = request.method === "GET" ? appleAppSiteAssociation(env.BBS_APPLE_APP_IDS) : undefined;
+        return doc ? json(doc, 200, { "cache-control": "public, max-age=3600" }) : notFound();
+      }
       if (url.pathname === "/api/events/test" || url.pathname === "/api/events/status") return await handleEventsOperator(request, env);
       if (url.pathname === "/api/cloud/receiver/register") return await handleReceiverRegister(request, env);
       if (url.pathname === "/api/cloud/receiver/status") return await handleReceiverStatus(request, env);

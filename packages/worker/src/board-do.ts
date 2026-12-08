@@ -88,6 +88,11 @@ export interface Env extends AuditEnv, ReceiverEnv {
   BBS_REQUIRE_APPROVAL?: string;
   /** `1`: a passkey that syncs between devices may approve too (a stopgap; needs `BBS_REQUIRE_APPROVAL`). */
   BBS_APPROVER_ALLOW_SYNCED?: string;
+  /**
+   * The native app's ids (`TEAMID.bundle.id`, comma-separated) that may use the web view's
+   * passkeys, served at `/.well-known/apple-app-site-association` on the web host. Not a secret.
+   */
+  BBS_APPLE_APP_IDS?: string;
   /** Handle of the static local human admin (spec §4.2, Q1). */
   BBS_HUMAN_HANDLE?: string;
   /** SHA-256 (lowercase hex) of the human credential; never the token itself. */

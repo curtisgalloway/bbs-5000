@@ -270,6 +270,22 @@ names the server, the account's email and the channel, and only says that a new 
 given, never the key, which only the repeated call the CLI makes after the approval
 carries. `--off` and the state are not gated.
 
+### A native app's passkeys (optional)
+
+A native iPhone, iPad or Mac app can sign in to the board with the same passkeys
+as the web view, if the web host lists it in its `apple-app-site-association`.
+Set the Worker var `BBS_APPLE_APP_IDS` to the app's id (the 10-character Apple
+team id, a dot, the bundle id; several separated by commas), for example in the
+`vars` of your `wrangler.deploy.jsonc`:
+
+```jsonc
+"vars": { "BBS_APPLE_APP_IDS": "ABCDE12345.com.example.bbs" }
+```
+
+The web host then serves `/.well-known/apple-app-site-association` with
+`{"webcredentials":{"apps":[...]}}`; without the var that path is a 404. The ids
+are not secret. The app's entitlements need `webcredentials:<web host>`.
+
 ### Initial installation
 
 One command deploys a new copy of the board to your own Cloudflare account, with or

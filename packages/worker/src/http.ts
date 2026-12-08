@@ -162,6 +162,25 @@ export function isApiHost(hostname: string): boolean {
   return hostname.toLowerCase().startsWith("api.");
 }
 
+/** Where Apple looks for the apps that may use this site's passkeys. */
+export const APPLE_ASSOCIATION_PATH = "/.well-known/apple-app-site-association";
+
+/**
+ * The apple-app-site-association document for the board's native app, from
+ * `BBS_APPLE_APP_IDS`: a comma-separated list of app ids, each a 10-character
+ * Apple team id, a dot and a bundle id (`ABCDE12345.com.example.bbs`). The app
+ * may then use the person's passkeys for the web view's hostname (`webcredentials`).
+ * Undefined when the variable is unset or holds no valid id, so the route is a 404.
+ * Not a secret: Apple's CDN fetches it, and every signed app carries the same ids.
+ */
+export function appleAppSiteAssociation(value: string | undefined): { webcredentials: { apps: string[] } } | undefined {
+  const apps = (value ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(s));
+  return apps.length === 0 ? undefined : { webcredentials: { apps: [...new Set(apps)] } };
+}
+
 /** True for the paths the API host serves: the token endpoints, the OAuth metadata and token routes, and `/health`.
  * Everything else there is 404, so the web view cannot be used on that host
  * (it has no Cloudflare Access in front of it). */

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { VIAS_BY_KIND } from "@bbs-5000/core";
 import {
   apiToolName,
+  appleAppSiteAssociation,
   bearerToken,
   claimedClient,
   internalErrorLine,
@@ -311,4 +312,18 @@ describe("API host rule", () => {
   ])("isApiPath(%j) is %j", (path, expected) => {
     expect(isApiPath(path)).toBe(expected);
   });
+});
+
+describe("appleAppSiteAssociation", () => {
+  it("lists valid app ids for webcredentials, once each", () => {
+    expect(appleAppSiteAssociation(" ABCDE12345.com.example.bbs, ABCDE12345.com.example.bbs,FGHIJ67890.org.example.app ")).toEqual({
+      webcredentials: { apps: ["ABCDE12345.com.example.bbs", "FGHIJ67890.org.example.app"] },
+    });
+  });
+  it.each([undefined, "", "  ", "abcde12345.com.example.bbs", "ABCDE1234.com.example", "ABCDE12345.bbs", "ABCDE12345.com.example/x", '"><script>'])(
+    "is undefined (a 404) for %j",
+    (v) => {
+      expect(appleAppSiteAssociation(v)).toBeUndefined();
+    },
+  );
 });
