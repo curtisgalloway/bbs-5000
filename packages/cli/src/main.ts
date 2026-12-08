@@ -244,6 +244,7 @@ const AFTER_APPROVAL: Readonly<Record<string, "done" | "redeem" | "again">> = {
   bbs_admin_coordinator_grant: "done",
   bbs_admin_coordinator_remove: "done",
   bbs_admin_session_handle_retire: "done",
+  bbs_admin_topic_moderator: "done",
   bbs_admin_user_add: "redeem",
   bbs_admin_reinstate: "redeem",
   bbs_admin_github_relay: "redeem",
@@ -447,7 +448,9 @@ export async function run(
   if (!config) {
     const steps: PlannedCall[] = [{ tool: matched.tool.name, args }];
     // A mirror's or the relay's off and show forms are never gated, so a dry run of one has no approval steps.
-    const ungatedForm = MIRROR_TOOLS.has(matched.tool.name) && !gatesRelayOrMirror(matched.tool.name, args);
+    const ungatedForm =
+      (MIRROR_TOOLS.has(matched.tool.name) && !gatesRelayOrMirror(matched.tool.name, args)) ||
+      (matched.tool.name === "bbs_admin_topic_moderator" && args.off === true);
     const after = ungatedForm ? undefined : AFTER_APPROVAL[matched.tool.name];
     if (after !== undefined) steps.push(APPROVAL_POLL);
     if (after === "redeem") {

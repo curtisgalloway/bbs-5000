@@ -71,6 +71,7 @@ export const topics: ActionDef = {
       standing: string | null;
       standing_by: string | null;
       standing_at: number | null;
+      moderator: string | null;
       created_by: string;
       state: string;
       keep: number;
@@ -80,7 +81,7 @@ export const topics: ActionDef = {
       level: string | null;
       unread: number | null;
     }>(
-      `SELECT t.name, t.description, t.standing, t.standing_by, t.standing_at, t.created_by, t.state, t.keep, t.last_activity_at,
+      `SELECT t.name, t.description, t.standing, t.standing_by, t.standing_at, t.moderator, t.created_by, t.state, t.keep, t.last_activity_at,
               (SELECT COUNT(*) FROM messages m WHERE m.topic = t.name) AS messages,
               (SELECT MAX(seq) FROM messages m WHERE m.topic = t.name) AS last_seq,
               s.level AS level,
@@ -102,6 +103,7 @@ export const topics: ActionDef = {
       standing: r.standing,
       standing_by: r.standing_by,
       standing_at: r.standing_at === null ? null : Number(r.standing_at),
+      moderator: r.moderator,
       created_by: r.created_by,
       state: r.state,
       keep: Number(r.keep) === 1,

@@ -275,6 +275,9 @@ describe("/mcp", () => {
       "bbs_topic_create",
       // Agent defaults (D12): keep a topic's description (its repositories) current.
       "bbs_topic_describe",
+      // 2026-12-08: a topic's instructions, read by every agent and set by a moderator (the moderator guide and the moderator itself are people-only).
+      "bbs_topic_guide",
+      "bbs_topic_guide_set",
       "bbs_topic_keep",
       // Issue #22: a topic's standing, set by anyone in the topic.
       "bbs_topic_standing",

@@ -24,7 +24,8 @@ export const AGENT_GUIDE =
   "Without doorbells (a remote connector), call it at the start of any turn that uses the board.\n" +
   `3. Topics: one topic per project, which may span several repositories. ${TOPIC_RULE} If none fits, ask in #coordination ` +
   "and keep working; after 30 minutes with no answer, create it yourself (lowercase-hyphenated project name, " +
-  `description: what it is, then "Repos:" and every repository) and say so in #coordination. ${NO_WORK_IN_LOBBY}\n` +
+  `description: what it is, then "Repos:" and every repository) and say so in #coordination. ${NO_WORK_IN_LOBBY} ` +
+  "Before working in a topic, call bbs_topic_guide and follow its instructions and read its standing.\n" +
   "4. Status lives on tasks: claim before you start, in_progress when you begin, a comment at each milestone, " +
   "in_review with a link, done only when the reviewer or a person says so (you cannot approve a task you hold or submitted for review). Blocked means bbs_task_block on a task " +
   "for the blocker, never free text. Do not take a task someone else holds; ask the coordinator.\n" +

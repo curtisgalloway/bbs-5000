@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 32;
+export const SCHEMA_VERSION = 33;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1104,6 +1104,58 @@ export const V32_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 33 (2026-12-08, decided by Curtis by quiz): per-topic instruction
+ * texts and a moderator. `topics.moderator` is a user handle in its canonical
+ * spelling (NULL when none), `topics.guide` is the topic's AGENTS.md (for
+ * every agent in it) and `topics.moderator_guide` its MODERATOR.md (the
+ * moderator's rules); both texts are empty until set. Setting a moderator is
+ * gated like the coordinator flag, so `approvals.action` gains
+ * `admin_topic_moderator`; SQLite cannot change a CHECK in place, so the table
+ * is rebuilt with the same rows and indexes.
+ */
+export const V33_STATEMENTS: readonly string[] = [
+  `ALTER TABLE topics ADD COLUMN moderator TEXT`,
+  `ALTER TABLE topics ADD COLUMN guide TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE topics ADD COLUMN moderator_guide TEXT NOT NULL DEFAULT ''`,
+  `CREATE TABLE approvals_v33 (
+    id            TEXT PRIMARY KEY,
+    id_hash       TEXT NOT NULL UNIQUE,
+    handle        TEXT NOT NULL REFERENCES users(handle),
+    action        TEXT NOT NULL
+                  CHECK (action IN ('web_pairing_approve','oauth_decide','passkey_remove',
+                                    'admin_user_add','admin_reinstate','admin_coordinator_grant',
+                                    'admin_coordinator_remove','admin_session_handle_retire',
+                                    'admin_topic_purge','admin_github_relay',
+                                    'admin_discord_mirror','admin_zulip_mirror',
+                                    'admin_topic_moderator')),
+    ref           TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    scope         TEXT NOT NULL,
+    nonce         TEXT NOT NULL,
+    match_code    TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','approved','expired','declined')),
+    requested_via TEXT NOT NULL,
+    pairing       INTEGER,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    decided_at    INTEGER,
+    passkey       TEXT,
+    redeemed_at   INTEGER
+  )`,
+  `INSERT INTO approvals_v33
+     (id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey, redeemed_at)
+   SELECT id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey, redeemed_at
+   FROM approvals`,
+  `DROP TABLE approvals`,
+  `ALTER TABLE approvals_v33 RENAME TO approvals`,
+  `CREATE INDEX approvals_handle ON approvals(handle, state, expires_at)`,
+  `CREATE INDEX approvals_target ON approvals(handle, target)`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1139,6 +1191,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   29: V30_STATEMENTS,
   30: V31_STATEMENTS,
   31: V32_STATEMENTS,
+  32: V33_STATEMENTS,
 };
 
 /**
@@ -1192,6 +1245,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V30_STATEMENTS,
   ...V31_STATEMENTS,
   ...V32_STATEMENTS,
+  ...V33_STATEMENTS,
 ];
 
 /**

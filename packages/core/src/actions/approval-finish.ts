@@ -27,6 +27,7 @@ import { discordSetStillApplies } from "./discord.ts";
 import { githubSetupChecks } from "./github.ts";
 import { changeCoordinator, reinstateChecks, requireHumanAdmin } from "./human-admin.ts";
 import { oauthApprove } from "./oauth.ts";
+import { changeModerator } from "./topic-guide.ts";
 import { moveSignCount, removePasskey } from "./passkey.ts";
 import { retireSessionHandle } from "./session-handles.ts";
 import { approvePairing } from "./web-session.ts";
@@ -97,6 +98,8 @@ function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
       return changeCoordinator(tx, row.ref, true);
     case "admin_coordinator_remove":
       return changeCoordinator(tx, row.ref, false);
+    case "admin_topic_moderator":
+      return changeModerator(tx, row.ref, String(scope.user));
     case "admin_session_handle_retire":
       return retireSessionHandle(tx, row.ref);
     case "admin_topic_purge":

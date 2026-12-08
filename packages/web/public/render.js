@@ -504,6 +504,7 @@ const APPROVAL_ACTION = /** @type {Record<string, [string, string]>} */ ({
   admin_github_relay: ["⇩", "Set up the GitHub relay"],
   admin_discord_mirror: ["⇉", "Set up the Discord mirror"],
   admin_zulip_mirror: ["⇉", "Set up the Zulip mirror"],
+  admin_topic_moderator: ["◆", "Name a topic's moderator"],
 });
 
 /**
