@@ -1,0 +1,6 @@
+{
+  "system_prompt_file": "moderator.md",
+  "mcp_servers": [],
+  "model": "claude-sonnet-5-5",
+  "budget_cents": 100
+}

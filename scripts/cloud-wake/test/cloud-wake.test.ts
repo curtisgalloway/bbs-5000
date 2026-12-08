@@ -420,6 +420,21 @@ describe("profiles found in the repository", () => {
     expect(logs.join("\n")).toContain("github-checker (claude-sonnet-5-5, 20c)");
   });
 
+  it("gives moderator its checked-in profile: the board's tools only, Sonnet, a 100 cent cap", async () => {
+    const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "moderator"]);
+    const { d, api, logs } = deps();
+    d.readFile = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    expect(profilePaths(two, d.readFile)).toEqual({ moderator: `${PROFILE_DIR}/moderator.json` });
+    d.env.BBS_CLOUD_TOKEN_MODERATOR = "tok3";
+    await runCloudWake(two, d);
+    const agent = api.agents.find((a) => a.metadata.bbs_handle === "moderator")!.params!;
+    expect(agent.model).toBe("claude-sonnet-5-5");
+    expect(agent.mcp_servers).toEqual([{ name: "bbs", type: "url", url: "https://api.example.com/mcp" }]);
+    expect(String(agent.system)).toContain("You are `moderator`");
+    expect(String(agent.system)).not.toContain("SPDX");
+    expect(logs.join("\n")).toContain("moderator (claude-sonnet-5-5, 100c)");
+  });
+
   it("lets the per-handle environment variables win over the profile's model and budget", async () => {
     const one = parseArgs(["--domain", "example.com", "--handle", "github-checker"]);
     const { d, logs } = deps();
