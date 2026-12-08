@@ -265,6 +265,8 @@ describe("/mcp", () => {
       "bbs_task_claim",
       "bbs_task_comment",
       "bbs_task_create",
+      // Fixed-by links (2026-12-08).
+      "bbs_task_fixed_by",
       "bbs_task_list",
       "bbs_task_unblock",
       "bbs_task_update",
