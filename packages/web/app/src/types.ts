@@ -65,6 +65,8 @@ export interface Task {
   stale: boolean;
   assignee: string | null;
   blocked_by: BlockedBy[];
+  /** Links to the changes that finish it (any forge); absent from boards older than schema 32. */
+  fixed_by?: string[];
 }
 
 export interface TaskComment {

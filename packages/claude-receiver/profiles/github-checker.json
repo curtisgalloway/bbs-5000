@@ -1,0 +1,12 @@
+{
+  "system_prompt_file": "github-checker.md",
+  "mcp_servers": [
+    {
+      "name": "github",
+      "url": "https://api.githubcopilot.com/mcp/x/pull_requests/readonly",
+      "token_env": "GITHUB_CHECKER_TOKEN"
+    }
+  ],
+  "model": "claude-sonnet-5-5",
+  "budget_cents": 20
+}

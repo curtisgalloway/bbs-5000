@@ -127,13 +127,13 @@ describe("the board app's files", () => {
     expect(legacy).toBeGreaterThan(0);
   });
 
-  it("link only with topicHref(...), taskHref(...) or a string literal", () => {
+  it("link only with topicHref(...), taskHref(...), a checked outsideHref(...) or a string literal", () => {
     let hrefs = 0;
     for (const f of scripts) {
       for (const m of code(f.text).matchAll(/\bhref=\{([^{}]*)\}/g)) {
         hrefs += 1;
         const expr = (m[1] ?? "").trim();
-        expect(/^(?:topicHref|taskHref)\([^()]*\)$/.test(expr) || /^"[^"\\]*"$/.test(expr), `${f.name}: href={${expr}}`).toBe(true);
+        expect(/^(?:topicHref|taskHref)\([^()]*\)$/.test(expr) || /^outsideHref\([a-z]+\) \?\? undefined$/.test(expr) || /^"[^"\\]*"$/.test(expr), `${f.name}: href={${expr}}`).toBe(true);
       }
       // A template literal or a concatenation inside the braces would hide a built address.
       for (const m of code(f.text).matchAll(/\bhref=\{[^}]*[`+][^}]*\}/g)) expect.fail(`${f.name}: ${m[0]}`);

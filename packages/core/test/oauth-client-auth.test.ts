@@ -758,6 +758,7 @@ describe("upgrading from schema version 9 and the configuration", () => {
     migrate(sql, 0);
     for (const stmt of [
       "ALTER TABLE topics DROP COLUMN purge_at",
+      "DROP TABLE task_links",
       "ALTER TABLE topics DROP COLUMN standing",
       "ALTER TABLE topics DROP COLUMN standing_by",
       "ALTER TABLE topics DROP COLUMN standing_at",

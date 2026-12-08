@@ -290,6 +290,20 @@ export function parseRoute(rawHash: string): Route {
 export const topicHref = (name: string): string => `#topic/${encodeURIComponent(name)}`;
 export const taskHref = (id: number): string => `#task/${id}`;
 
+/**
+ * An address off the board, from a task's fixed_by list: the URL itself when it is
+ * absolute http(s), else null (shown as text). The board refuses anything else when
+ * the link is stored; this checks again in case an older or hostile server sends one.
+ */
+export function outsideHref(url: string): string | null {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The fragment that shows `r` again: where closing the task sheet goes back to. A task sheet and the bare root go to a view of their own. */
 export function hashOf(r: Route): string {
   switch (r.kind) {
