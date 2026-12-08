@@ -41,13 +41,13 @@ import {
   utf8Bytes,
   type ColdCounts,
 } from "../cold-object.ts";
-import { asParams, optBool, optString, reqString, reqTopic } from "../params.ts";
+import { asParams, optBool, optString, reqString, reqTopic, UNSAFE_LABEL_RE } from "../params.ts";
 import { ADMIN_LOG } from "../schema.ts";
 import { BbsError, denied, type ActionDef, type AdminNotification, type Tx } from "../types.ts";
 import { adminLog } from "./admin.ts";
 import { humanAdmins } from "./users.ts";
 import { getTopic, insertMessage, LOBBY, topicMaxSeq, type TopicRow } from "./common.ts";
-import { cancelForArchive, Notices, type TaskRow } from "./tasks.ts";
+import { cancelForArchive, inTopic, Notices, type TaskRow } from "./tasks.ts";
 
 /** Task states that keep a topic from being archived (design §14). */
 export const UNFINISHED = ["open", "assigned", "in_progress", "blocked", "in_review"] as const;
@@ -292,6 +292,70 @@ export const topicDescribe: ActionDef = {
   },
 };
 
+/**
+ * The label rule (`UNSAFE_LABEL_RE`, params.ts) with tab and newline allowed, since a
+ * standing may run to two lines. A test pins that the two differ by exactly those.
+ */
+export const UNSAFE_STANDING_RE = new RegExp(
+  UNSAFE_LABEL_RE.source.replace("\\u0000-\\u001f", "\\u0000-\\u0008\\u000b-\\u001f"),
+);
+
+/**
+ * `bbs_topic_standing(topic, standing)`: set an active topic's standing, one or
+ * two lines on where the work is and the next step (issue #22). Any user in the
+ * topic (the rule of `bbs_task_create`), its creator, a coordinator or a human
+ * admin; the empty string clears it. The earlier value is in the audit row. It
+ * is not activity: it neither postpones archiving nor notifies anyone.
+ */
+export const topicStanding: ActionDef = {
+  name: "topic_standing",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const name = reqTopic(p);
+    // Cap what is read before trimming, so a huge string is refused cheaply; the
+    // refusal names the real limit, not the looser read cap.
+    const raw = optString(p, "standing", Number.POSITIVE_INFINITY);
+    if (raw === undefined) throw new BbsError("bad_request", "standing is required");
+    if (raw.length > tx.config.maxStandingLength * 4) {
+      throw new BbsError("bad_request", `standing is longer than ${tx.config.maxStandingLength} characters`);
+    }
+    const standing = raw.trim();
+    if (standing.length > tx.config.maxStandingLength) {
+      throw new BbsError("bad_request", `standing is longer than ${tx.config.maxStandingLength} characters`);
+    }
+    if (UNSAFE_STANDING_RE.test(standing)) {
+      throw new BbsError("bad_request", "standing contains control, line-separator or bidirectional characters");
+    }
+    const topic = getTopic(tx, name);
+    if (NEVER_ARCHIVED.has(topic.name)) throw denied(`#${topic.name} is the board's own; it has no standing`);
+    const a = tx.actor;
+    if (!(a.isCoordinator || (a.kind === "human" && a.isAdmin) || topic.created_by === a.handle || inTopic(tx, a.handle, topic.name))) {
+      throw denied(`you are not in #${topic.name}; subscribe to it first`);
+    }
+    if (topic.state !== "active") {
+      throw new BbsError("conflict", `#${topic.name} is ${topic.state}; unarchive it first`);
+    }
+    const previous = topic.standing === null || topic.standing === undefined ? null : String(topic.standing);
+    tx.sql.exec(
+      "UPDATE topics SET standing = ?, standing_by = ?, standing_at = ? WHERE name = ?",
+      standing,
+      a.handle,
+      tx.now,
+      topic.name,
+    );
+    return {
+      value: { topic: topic.name, standing, standing_by: a.handle, standing_at: tx.now },
+      audit: {
+        targetType: "topic",
+        targetId: topic.name,
+        topic: topic.name,
+        detail: { standing, previous },
+      },
+    };
+  },
+};
+
 // ---------------------------------------------------------------------------
 // Automatic archiving (design §14).
 
@@ -496,7 +560,7 @@ export function coldSizeEstimate(sql: Tx["sql"], topic: string): number {
           FROM task_comments c JOIN tasks t2 ON t2.id = c.task WHERE t2.topic = ?)
      + (SELECT COUNT(*) * 128 FROM task_blocks
           WHERE task IN (SELECT id FROM tasks WHERE topic = ?) OR blocked_by IN (SELECT id FROM tasks WHERE topic = ?))
-     + (SELECT ${b("description")} + ${b("archive_reason")} + 1024 FROM topics WHERE name = ?) AS n`,
+     + (SELECT ${b("description")} + ${b("archive_reason")} + ${b("standing")} + ${b("standing_by")} + 1024 FROM topics WHERE name = ?) AS n`,
     topic, topic, topic, topic, topic, topic,
   );
   return Number(row?.n ?? 0);

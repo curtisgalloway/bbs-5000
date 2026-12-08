@@ -141,6 +141,7 @@ function scenario(f: Fixture) {
     // M6b: archiving, by the human admin (tasks 1 and 2 are still unfinished, so force).
     { as: ADMIN, action: "topic_keep", params: { topic: "t", on: true }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_describe", params: { topic: "t", description: "Repos: a" }, target: ["topic", "t"], audited: true },
+    { as: ADMIN, action: "topic_standing", params: { topic: "t", standing: "Next: review" }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "review_settings", params: { topic: "t", closers: ["human"] }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_archive", params: { topic: "t", reason: "done", force: true }, target: ["topic", "t"], audited: true },
     { as: ADMIN, action: "topic_unarchive", params: { topic: "t" }, target: ["topic", "t"], audited: true },

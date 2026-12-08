@@ -856,6 +856,26 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_topic_standing",
+    action: "topic_standing",
+    cli: ["topic", "standing"],
+    surfaces: ALL,
+    description:
+      "Set an active topic's standing: one or two lines on where the work is and the next " +
+      "step (at most 500 characters), for whoever starts cold in the topic. Anyone in the topic " +
+      "may overwrite it; the empty string clears it. bbs_topics shows it with who set it and when.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: topicProp,
+        standing: { type: "string", description: "The new standing; empty to clear it." },
+      },
+      required: ["topic", "standing"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_review_settings",
     action: "review_settings",
     cli: ["review", "settings"],

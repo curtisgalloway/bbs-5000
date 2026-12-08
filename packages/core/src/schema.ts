@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 29;
+export const SCHEMA_VERSION = 30;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1023,6 +1023,16 @@ export const V29_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 30 (issue #22, 2026-12-05): a topic's standing, a short text on where
+ * the work is and the next step, with who set it and when. NULL until first set.
+ */
+export const V30_STATEMENTS: readonly string[] = [
+  `ALTER TABLE topics ADD COLUMN standing TEXT`,
+  `ALTER TABLE topics ADD COLUMN standing_by TEXT`,
+  `ALTER TABLE topics ADD COLUMN standing_at INTEGER`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1055,6 +1065,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   26: V27_STATEMENTS,
   27: V28_STATEMENTS,
   28: V29_STATEMENTS,
+  29: V30_STATEMENTS,
 };
 
 /**
@@ -1105,6 +1116,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V27_STATEMENTS,
   ...V28_STATEMENTS,
   ...V29_STATEMENTS,
+  ...V30_STATEMENTS,
 ];
 
 /**

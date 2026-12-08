@@ -16,6 +16,9 @@ export interface TopicRow {
   archived_at: number | null;
   archived_by: string | null;
   archive_reason: string | null;
+  standing: string | null;
+  standing_by: string | null;
+  standing_at: number | null;
   archive_notice_at: number | null;
   cold_key: string | null;
   cold_sha256: string | null;

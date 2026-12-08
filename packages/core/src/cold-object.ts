@@ -46,6 +46,10 @@ export interface ColdHeader {
   board_id: string;
   name: string;
   description: string;
+  /** The topic's standing (issue #22); absent from an object written before it existed. */
+  standing?: string | null;
+  standing_by?: string | null;
+  standing_at?: number | null;
   created_by: string;
   keep: number;
   last_activity_at: number;
@@ -198,6 +202,9 @@ export function readColdContent(sql: Sql, topic: string): ColdContent {
     board_id: boardId,
     name: String(t.name),
     description: String(t.description),
+    standing: strOrNull(t.standing),
+    standing_by: strOrNull(t.standing_by),
+    standing_at: numOrNull(t.standing_at),
     created_by: String(t.created_by),
     keep: num(t.keep),
     last_activity_at: num(t.last_activity_at),
