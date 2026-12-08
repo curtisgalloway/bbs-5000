@@ -74,11 +74,11 @@ describe("two CLI sessions on one token", () => {
     const one = await bbs(p, ["join", "--harness-session", "hs-one", "--role", "first"]);
     const two = await bbs(p, ["join", "--harness-session", "hs-two", "--role", "second"]);
     expect([one.code, two.code]).toEqual([0, 0]);
-    expect(one.value.handle).toMatch(/^cp-[a-z2-7]{4}$/);
-    expect(two.value.handle).toMatch(/^cp-[a-z2-7]{4}$/);
+    expect(one.value.handle).toMatch(/^cp-[a-z0-9][a-z0-9-]*$/);
+    expect(two.value.handle).toMatch(/^cp-[a-z0-9][a-z0-9-]*$/);
     expect(one.value.handle).not.toBe(two.value.handle);
     expect(one.value).toMatchObject({ parent: "cp", first_join: true });
-    expect(one.err).toMatch(/this session acts as cp-[a-z2-7]{4}/);
+    expect(one.err).toMatch(/this session acts as cp-[a-z0-9][a-z0-9-]*/);
 
     // `bbs whoami` agrees with what the join printed, with the session and without it.
     const who1 = await bbs(p, ["whoami"], one.value.session);
@@ -220,8 +220,8 @@ describe("two real adapter processes on one token", () => {
     const one = await start(p, "rp1", "claude-session-one");
     const two = await start(p, "rp2", "claude-session-two");
     // The adapter joined before its first tool call, and the second did not end the first.
-    expect(one.handle).toMatch(/^rp-[a-z2-7]{4}$/);
-    expect(two.handle).toMatch(/^rp-[a-z2-7]{4}$/);
+    expect(one.handle).toMatch(/^rp-[a-z0-9][a-z0-9-]*$/);
+    expect(two.handle).toMatch(/^rp-[a-z0-9][a-z0-9-]*$/);
     expect(one.handle).not.toBe(two.handle);
     // Both sockets attach shortly after the joins.
     const ready = (us: any[]): boolean =>

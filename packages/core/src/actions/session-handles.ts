@@ -24,6 +24,7 @@ import { BbsError, denied, type ActionDef, type ActionOutcome, type Notification
 import { adminLog, formatSpan, staleHeldTasks } from "./admin.ts";
 import { requestApproval } from "./approval.ts";
 import { resolveHandle } from "./common.ts";
+import { nameCandidates } from "./handle-names.ts";
 
 /** Lowercase base32 without padding: 32 symbols, so a random byte's low five bits pick one evenly. */
 const SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
@@ -96,6 +97,7 @@ export function resolveSessionHandle(
   parent: string,
   harnessSession: string,
   harness: string | null,
+  hint: { name?: string | undefined; role?: string | undefined } = {},
 ): ResolvedSessionHandle {
   const existing = tx.sql.one<{ handle: string; status: string; retired_at: number | null }>(
     "SELECT handle, status, retired_at FROM users WHERE parent = ? AND harness_session = ?",
@@ -127,8 +129,10 @@ export function resolveSessionHandle(
         `leaving room for "-" and ${SUFFIX_LENGTH} more); a person needs to give this token a shorter handle`,
     );
   }
-  for (let attempt = 0; attempt < MAX_NAME_TRIES; attempt++) {
-    const handle = `${parent}-${suffix(tx)}`;
+  // Word names first (handle-names.ts), then random letters, which always fit and almost never clash.
+  const names = nameCandidates(hint, 32 - 1 - parent.length, MAX_NAME_TRIES, (n) => tx.randomBytes(n));
+  for (let attempt = 0; attempt < names.length + MAX_NAME_TRIES; attempt++) {
+    const handle = `${parent}-${names[attempt] ?? suffix(tx)}`;
     if (!HANDLE_RE.test(handle)) throw new BbsError("internal", "session handle name is not a valid handle");
     const made = tx.sql.one<{ handle: string }>(
       `INSERT INTO users (handle, kind, harness, role, created_at, parent, harness_session)

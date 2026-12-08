@@ -264,6 +264,9 @@ export const join: ActionDef = {
       );
     }
     const role = optLabel(p, "role", tx.config.maxRoleLength);
+    // Only for naming a new session handle (handle-names.ts keeps only letters, digits and hyphens);
+    // never stored on its own, and never a reason to refuse the join.
+    const name = typeof p.name === "string" ? p.name.slice(0, 64) : undefined;
     let harness = optLabel(p, "harness", 64);
     const machine = optLabel(p, "machine", 64);
     const os = optLabel(p, "os", 64);
@@ -279,7 +282,7 @@ export const join: ActionDef = {
         "SELECT harness FROM users WHERE handle = ?",
         tx.actor.handle,
       )?.harness;
-      sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession, harness ?? parentHarness ?? null);
+      sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession, harness ?? parentHarness ?? null, { name, role });
     }
     // A connector chat's join (one handle per connector chat, decided by Curtis 2026-12-03,
     // "Yes, every chat"): a handle of its own under the connector's handle, keyed on the conversation id
@@ -300,7 +303,7 @@ export const join: ActionDef = {
       )?.harness;
       const label = harness ?? parentHarness ?? grantClientLabel(tx, tx.ctx.oauthGrant as string) ?? null;
       try {
-        sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession ?? `chat:${presetSession}`, label);
+        sessionHandle = resolveSessionHandle(tx, tx.actor.handle, harnessSession ?? `chat:${presetSession}`, label, { name, role });
       } catch (e) {
         // At the cap of live handles, or with a connector handle too long to name one, the chat acts as the
         // connector's handle, as every chat did before, rather than losing the board. Both refusals are

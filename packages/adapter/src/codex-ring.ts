@@ -81,7 +81,7 @@ export interface CodexRingOptions {
   onInitialized?: () => void;
   /** Called each time the thread becomes known (again, after `thread/closed`). */
   onThread?: (threadId: string) => void;
-  prepareCall?: () => Promise<void>;
+  prepareCall?: (call?: { name: string; args: unknown }) => Promise<void>;
   sessionEnded?: () => void;
 }
 

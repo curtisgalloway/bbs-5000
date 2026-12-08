@@ -325,7 +325,7 @@ describe("adapter process with a stand-in Claude Code", () => {
       handles = await mine("jp");
     }
     expect(handles).toHaveLength(1);
-    expect(handles[0].handle).toMatch(/^jp-[a-z2-7]{4}$/);
+    expect(handles[0].handle).toMatch(/^jp-[a-z0-9][a-z0-9-]*$/);
     expect(handles[0]).toMatchObject({ harness: "claude-code", role: "widget-app: (no task yet)" });
     expect(handles[0].sessions.map((s: any) => s.wake)).toEqual(["adapter"]);
     expect(JSON.stringify(handles[0])).not.toContain(run.dir);

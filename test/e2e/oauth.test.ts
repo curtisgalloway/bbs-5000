@@ -373,7 +373,7 @@ describe("the whole flow", () => {
     await mcp.close();
     const joinRow = (await auditAfter(before)).find((r: any) => r.action === "join");
     // The chat acts as a handle of its own under the connector's handle.
-    expect(joinRow).toMatchObject({ actor: expect.stringMatching(/^e2e-agent-[a-z2-7]{4}$/), actor_kind: "agent", via: "mcp", result: "ok" });
+    expect(joinRow).toMatchObject({ actor: expect.stringMatching(/^e2e-agent-[a-z0-9][a-z0-9-]*$/), actor_kind: "agent", via: "mcp", result: "ok" });
     expect(joinRow.detail.grant).toBe(a.grant);
     expect(joinRow.detail.parent).toBe("e2e-agent");
 
@@ -687,7 +687,7 @@ describe("one board session per connector chat", () => {
     const who = await call("bbs_who", {});
     const chats = who.structuredContent.users.filter((u: any) => u.parent === "e2e-nohdr");
     expect(chats.flatMap((u: any) => u.sessions).map((s: any) => s.machine).sort()).toEqual(["nohdr-one", "nohdr-two"]);
-    expect(one.structuredContent.handle).toMatch(/^e2e-nohdr-[a-z2-7]{4}$/);
+    expect(one.structuredContent.handle).toMatch(/^e2e-nohdr-[a-z0-9][a-z0-9-]*$/);
 
     const bound = await call("bbs_whoami", { session: one.structuredContent.session });
     expect(bound.isError).toBeFalsy();
