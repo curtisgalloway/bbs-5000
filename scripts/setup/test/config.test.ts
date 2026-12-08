@@ -65,6 +65,12 @@ describe("generated config", () => {
     expect({ ...c, workers_dev: false }).toEqual(base);
   });
 
+  it("writes BBS_APPLE_APP_IDS only when given", () => {
+    const vars = (ids?: string) => (generateConfig(checkedIn, "example.com", "b", "c", {}, ids).vars ?? {}) as Record<string, string>;
+    expect(vars()).not.toHaveProperty("BBS_APPLE_APP_IDS");
+    expect(vars("ABCDE12345.com.example.bbs")).toMatchObject({ BBS_APPLE_APP_IDS: "ABCDE12345.com.example.bbs" });
+  });
+
   it("writes the approval vars only when asked, and the synced stopgap only with approval required", () => {
     const vars = (approval?: { required?: boolean; allowSynced?: boolean }) =>
       (generateConfig(checkedIn, "example.com", "b", "c", approval).vars ?? {}) as Record<string, string>;

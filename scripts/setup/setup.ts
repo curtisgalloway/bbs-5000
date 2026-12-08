@@ -91,6 +91,8 @@ export interface Options {
   requireApproval?: boolean;
   /** Let a passkey that syncs between devices approve too (`BBS_APPROVER_ALLOW_SYNCED`); needs `requireApproval`. */
   approverAllowSynced?: boolean;
+  /** Native apps that may use the web host's passkeys; written as the var `BBS_APPLE_APP_IDS`. */
+  appleAppIds?: string;
   /**
    * Leave the admin credential alone and do not check it: for a deploy from a
    * machine that holds no token. Never reads or writes the CLI config or calls
@@ -230,7 +232,7 @@ function dryRun(opts: Options, deps: Deps): Outcome {
   const { log } = deps;
   const text = deps.fs.readText(`${opts.repoRoot}/${WORKER_CONFIG}`);
   if (text === undefined) throw new StepError(EXIT.failed, `cannot read ${WORKER_CONFIG}`);
-  const config = generateConfig(text, opts.domain, "<a fresh random id on every run>", "<the checkout's commit>", approvalOf(opts));
+  const config = generateConfig(text, opts.domain, "<a fresh random id on every run>", "<the checkout's commit>", approvalOf(opts), opts.appleAppIds);
   checkHosts(opts, deps);
   log("setup: dry run; nothing is run, written or contacted.");
   log("");
@@ -353,7 +355,7 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
   if (checkedIn === undefined) throw new StepError(EXIT.failed, `cannot read ${WORKER_CONFIG}`);
   const buildId = Buffer.from(deps.random(BUILD_ID_BYTES)).toString("hex");
   const commit = await deps.gitCommit(opts.repoRoot);
-  deps.fs.writeText(`${opts.repoRoot}/${DEPLOY_CONFIG}`, renderConfig(generateConfig(checkedIn, opts.domain, buildId, commit, approvalOf(opts))));
+  deps.fs.writeText(`${opts.repoRoot}/${DEPLOY_CONFIG}`, renderConfig(generateConfig(checkedIn, opts.domain, buildId, commit, approvalOf(opts), opts.appleAppIds)));
   log(`Wrote ${DEPLOY_CONFIG} (build ${buildId}${commit === undefined ? "" : `, commit ${commit}`}).`);
   if (opts.requireApproval) {
     log(
