@@ -131,7 +131,7 @@ export interface ApprovalRow {
   scope: string;
   nonce: string;
   match_code: string;
-  state: "pending" | "approved" | "expired";
+  state: "pending" | "approved" | "expired" | "declined";
   requested_via: string;
   pairing: number | null;
   created_at: number;
@@ -233,7 +233,7 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
 
 /**
  * `bbs_approval_status`: whether the caller's approval request is pending,
- * approved or expired, from the secret id it was given. Never the result of
+ * approved, declined or expired, from the secret id it was given. Never the result of
  * the approved action (the CLI polls this; only the browser that signed gets
  * the result). A person, from the CLI or the web view; never on `/mcp`.
  */

@@ -972,7 +972,7 @@ export const TOOLS: readonly ToolDef[] = [
     surfaces: ["api", "cli"],
     description:
       "People only: whether an approval request you were given (the secret id in an " +
-      "approval_required result) is pending, approved or expired, with its action, match code " +
+      "approval_required result) is pending, approved, declined (by the person, in the browser) or expired, with its action, match code " +
       "and expiry. Never the approved action's result. Read-only.",
     inputSchema: {
       type: "object",

@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -983,6 +983,46 @@ export const V27_STATEMENTS: readonly string[] = [
 export const V28_STATEMENTS: readonly string[] = [`ALTER TABLE topics ADD COLUMN purge_at INTEGER`];
 
 /**
+ * Version 29 (issue #18, 2026-12-04): a person can decline an approval
+ * request. `approvals.state` gains `declined`, remembered exactly as
+ * `approved` is: the spent row stays until `expires_at`, when the prune timer
+ * deletes it. SQLite cannot change a CHECK in place, so the table is rebuilt
+ * with the same columns, rows and indexes.
+ */
+export const V29_STATEMENTS: readonly string[] = [
+  `CREATE TABLE approvals_v29 (
+    id            TEXT PRIMARY KEY,
+    id_hash       TEXT NOT NULL UNIQUE,
+    handle        TEXT NOT NULL REFERENCES users(handle),
+    action        TEXT NOT NULL
+                  CHECK (action IN ('web_pairing_approve','oauth_decide','passkey_remove')),
+    ref           TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    scope         TEXT NOT NULL,
+    nonce         TEXT NOT NULL,
+    match_code    TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','approved','expired','declined')),
+    requested_via TEXT NOT NULL,
+    pairing       INTEGER,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    decided_at    INTEGER,
+    passkey       TEXT
+  )`,
+  `INSERT INTO approvals_v29
+     (id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey)
+   SELECT id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey
+   FROM approvals`,
+  `DROP TABLE approvals`,
+  `ALTER TABLE approvals_v29 RENAME TO approvals`,
+  `CREATE INDEX approvals_handle ON approvals(handle, state, expires_at)`,
+  `CREATE INDEX approvals_target ON approvals(handle, target)`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1014,6 +1054,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   25: V26_STATEMENTS,
   26: V27_STATEMENTS,
   27: V28_STATEMENTS,
+  28: V29_STATEMENTS,
 };
 
 /**
@@ -1063,6 +1104,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V26_STATEMENTS,
   ...V27_STATEMENTS,
   ...V28_STATEMENTS,
+  ...V29_STATEMENTS,
 ];
 
 /**

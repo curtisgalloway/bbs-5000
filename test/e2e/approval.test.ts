@@ -116,6 +116,22 @@ describe("a pairing approved by a passkey, over HTTP", () => {
     expect((await post("/api/web/approval/finish", { approval: secret, credential })).status).toBe(404);
   });
 
+  it("a decline spends the request with the secret id alone: status says declined and the finish is refused", async () => {
+    const started = (await (await post("/api/web/pair/start", {})).json()) as { value: { code: string } };
+    const asked = await api(server.url, run.humanToken, "bbs_web_pairing_approve", { code: started.value.code }, asCli);
+    const secret = asked.body.value.approval as string;
+    const begin = (await (await post("/api/web/approval/start", { approval: secret })).json()) as { value: { publicKey: { challenge: string } } };
+    const credential = await (auth.current as SoftwareAuthenticator).assert({ challenge: begin.value.publicKey.challenge, rpId, origin });
+    const declined = await post("/api/web/approval/decline", { approval: secret });
+    expect(declined.status).toBe(200);
+    expect(((await declined.json()) as any).value).toMatchObject({ status: "declined", action: "web_pairing_approve" });
+    expect((await api(server.url, run.humanToken, "bbs_approval_status", { approval: secret }, asCli)).body.value.status).toBe("declined");
+    expect((await post("/api/web/approval/finish", { approval: secret, credential })).status).toBe(404);
+    expect((await post("/api/web/approval/decline", { approval: secret })).status).toBe(404);
+    expect((await post("/api/web/approval/decline", { approval: "nope" })).status).toBe(404);
+    expect((await post("/api/web/approval/decline", { approval: secret }, {})).status).toBe(403);
+  });
+
   it("whoami and passkeys say approval is required", async () => {
     const who = await api(server.url, run.humanToken, "bbs_whoami", {}, asCli);
     expect(who.body.value.approval).toEqual({ required: true, allow_synced: false });
@@ -133,7 +149,7 @@ describe("the routes and the tool", () => {
     expect(unknown.error.message).toContain("approval request");
     expect((await post("/api/web/approval/start", {}, {})).status).toBe(403);
     const { port } = new URL(server.url);
-    for (const path of ["/api/web/approval/start", "/api/web/approval/finish"]) {
+    for (const path of ["/api/web/approval/start", "/api/web/approval/finish", "/api/web/approval/decline"]) {
       const body = await new Promise<{ status: number; text: string }>((resolve, reject) => {
         const req = httpRequest({ host: "127.0.0.1", port, path, method: "POST", headers: { host: `api.localhost:${port}`, origin: `http://api.localhost:${port}`, "content-type": "application/json" } }, (res) => {
           let text = "";

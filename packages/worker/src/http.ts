@@ -268,6 +268,8 @@ export const PASSKEY_SIGNIN_FINISH_PATH = "/api/web/passkey/signin/finish";
  */
 export const APPROVAL_START_PATH = "/api/web/approval/start";
 export const APPROVAL_FINISH_PATH = "/api/web/approval/finish";
+/** A person declines a request (issue #18): the same rules, and the secret approval id alone is the proof. */
+export const APPROVAL_DECLINE_PATH = "/api/web/approval/decline";
 /** The page that approves a request with a passkey; the secret id rides in the URL fragment, which is never sent to a server. */
 export const APPROVE_PAGE_PATH = "/approve";
 /** The page's signed-in check: answers without a credential, and without the board when there is no cookie. */

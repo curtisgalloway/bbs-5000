@@ -641,6 +641,17 @@ export class BoardDO extends DurableObject<Env> {
     return result;
   }
 
+  /** A person declines an approval request (issue #18); see `Board.approvalDecline`. */
+  async approvalDecline(info: {
+    approval: string | undefined;
+    source: string;
+    requestId: string;
+  }): Promise<ActResult<Record<string, unknown>>> {
+    const result = this.#board.approvalDecline(info);
+    await this.#syncAlarm();
+    return result;
+  }
+
   /** Resolve a session cookie value to its person; see `Board.authenticateWebSession`. */
   async authenticateWebSession(
     cookie: string,

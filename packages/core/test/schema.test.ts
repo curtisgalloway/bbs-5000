@@ -29,8 +29,16 @@ import {
   V19_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 29 (the declined approval state) on a fresh database: the table back with its version 16 CHECK. */
+function downToV28(sql: NodeSqliteSql): void {
+  sql.exec("DROP TABLE approvals");
+  for (const statement of V16_STATEMENTS.slice(0, 3)) sql.exec(statement);
+  sql.exec("UPDATE meta SET value = '28' WHERE key = 'schema_version'");
+}
+
 /** Undo version 28 (`topics.purge_at`) on a fresh database. */
 function downToV27(sql: NodeSqliteSql): void {
+  downToV28(sql);
   sql.exec("ALTER TABLE topics DROP COLUMN purge_at");
   sql.exec("UPDATE meta SET value = '27' WHERE key = 'schema_version'");
 }
@@ -360,7 +368,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(28);
+    expect(SCHEMA_VERSION).toBe(29);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -619,7 +627,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(28);
+    expect(SCHEMA_VERSION).toBe(29);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -662,7 +670,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(28);
+    expect(SCHEMA_VERSION).toBe(29);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1162,10 +1170,39 @@ describe("schema version 28 (purging a cold topic)", () => {
     expect(sql.all("SELECT name FROM pragma_table_info('topics') WHERE name = 'purge_at'")).toEqual([]);
     sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(28);
-    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: "28" });
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     const cols = (db: NodeSqliteSql) => db.all("SELECT name, type FROM pragma_table_info('topics') ORDER BY cid");
     expect(cols(sql)).toEqual(cols(fresh));
     expect(sql.one("SELECT purge_at FROM topics WHERE name = 't'")).toEqual({ purge_at: null });
+  });
+});
+
+describe("schema version 29 (issue #18, a declined approval request)", () => {
+  const insert = (sql: NodeSqliteSql, id: string, state: string) =>
+    sql.exec(
+      `INSERT INTO approvals (id, id_hash, handle, action, ref, target, scope, nonce, match_code, state, requested_via, created_at, expires_at)
+       VALUES (?, ?, 'alice', 'passkey_remove', 'pk_1', 'passkey_remove:pk_1', '{}', 'n', '123456', ?, 'cli', 1, 2)`,
+      id,
+      `hash-${id}`,
+      state,
+    );
+
+  it("upgrades a version 28 database: rows kept, indexes kept, and 'declined' is now a state", () => {
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV28(sql);
+    sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'human', 0)");
+    insert(sql, "ap_old", "approved");
+    expect(() => insert(sql, "ap_new", "declined")).toThrow();
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
+    expect(sql.one("SELECT id, state, match_code FROM approvals")).toEqual({ id: "ap_old", state: "approved", match_code: "123456" });
+    insert(sql, "ap_new", "declined");
+    expect(() => insert(sql, "ap_bad", "nonsense")).toThrow();
+    const indexes = (db: NodeSqliteSql) => db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'approvals' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    expect(indexes(sql)).toEqual(indexes(fresh));
+    expect(indexes(sql)).toHaveLength(2);
   });
 });

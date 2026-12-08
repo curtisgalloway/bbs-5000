@@ -16,8 +16,12 @@
  * Everything shown comes from the board and may name things other people chose
  * (a browser's label, a client's name): it is set as text nodes only. The
  * approval id is a secret that lives in a variable here and goes to the board
- * in a request body; it is never written to web storage or the address. There
- * is no Decline button: closing the page declines, and the request expires.
+ * in a request body; it is never written to web storage or the address.
+ *
+ * A "Decline" button sits beside the approve button (issue #18, design §12). It
+ * needs no passkey: it asks once in the panel itself (no browser dialog), then
+ * posts the secret id to `/api/web/approval/decline` the way the panel posts to
+ * `/finish`. It is there only while the request is open.
  */
 
 import { BoardError, post } from "./signin.js";
@@ -85,13 +89,26 @@ export function startApproval(approvalId, container, opts = {}) {
   const button = /** @type {HTMLButtonElement} */ (make("button", "", "Approve with security key"));
   button.type = "button";
   button.hidden = true;
+  const declineButton = /** @type {HTMLButtonElement} */ (make("button", "approval-decline", "✕ Decline"));
+  declineButton.type = "button";
+  const actions = make("div", "approval-actions");
+  actions.hidden = true;
+  actions.append(button, declineButton);
+  const askLine = make("p", "approval-ask", "Decline this request? It will be canceled and has to be asked again.");
+  const yes = /** @type {HTMLButtonElement} */ (make("button", "approval-decline", "✕ Yes, decline"));
+  yes.type = "button";
+  const keep = /** @type {HTMLButtonElement} */ (make("button", "", "Keep it"));
+  keep.type = "button";
+  const ask = make("div", "approval-confirm");
+  ask.hidden = true;
+  ask.append(askLine, yes, keep);
   const state = make("p", "approval-state");
   state.setAttribute("role", "status");
   state.setAttribute("aria-live", "polite");
   const request = make("div", "approval-request");
   request.hidden = true;
   request.append(what, code, check, time);
-  root.append(request, button, state);
+  root.append(request, actions, ask, state);
   container.replaceChildren(root);
   state.textContent = "Loading the request…";
 
@@ -114,6 +131,8 @@ export function startApproval(approvalId, container, opts = {}) {
     over = true;
     if (timer) clearTimeout(timer);
     button.hidden = true;
+    actions.hidden = true;
+    ask.hidden = true;
     state.textContent = text;
     settle(null);
   }
@@ -163,6 +182,7 @@ export function startApproval(approvalId, container, opts = {}) {
       timeout: Number(pk.timeout),
     };
     request.hidden = false;
+    actions.hidden = false;
     tick();
     if (!passkeysSupported()) {
       state.textContent = "This browser cannot use passkeys. Open this request in a browser that can.";
@@ -172,10 +192,49 @@ export function startApproval(approvalId, container, opts = {}) {
     button.hidden = false;
   }
 
+  /** Swap the buttons for the one question, or back. @param {boolean} on */
+  function asking(on) {
+    actions.hidden = on;
+    ask.hidden = !on;
+    (on ? keep : declineButton).focus();
+  }
+
+  async function decline() {
+    if (over || busy) return;
+    busy = true;
+    yes.disabled = true;
+    keep.disabled = true;
+    try {
+      await post("/api/web/approval/decline", { approval: approvalId });
+      if (over) return;
+      over = true;
+      if (timer) clearTimeout(timer);
+      request.hidden = true;
+      actions.hidden = true;
+      ask.hidden = true;
+      time.textContent = "";
+      state.textContent = "Declined. Nothing was changed.";
+      settle(null);
+    } catch (err) {
+      if (over) return;
+      if (err instanceof BoardError && err.status === 404) {
+        end("This request has expired, was already decided, or does not exist. Nothing was approved.");
+      } else {
+        state.textContent = `Could not decline: ${sentence(err)} Nothing was changed.`;
+        asking(false);
+      }
+    } finally {
+      busy = false;
+      yes.disabled = false;
+      keep.disabled = false;
+    }
+  }
+
   async function approve() {
     if (over || busy || !options) return;
     busy = true;
     button.disabled = true;
+    declineButton.disabled = true;
     state.textContent = "Approving: use your security key…";
     try {
       const credential = /** @type {PublicKeyCredential | null} */ (await navigator.credentials.get({ publicKey: options }));
@@ -186,6 +245,7 @@ export function startApproval(approvalId, container, opts = {}) {
       over = true;
       if (timer) clearTimeout(timer);
       button.hidden = true;
+      actions.hidden = true;
       time.textContent = "";
       state.textContent = "Approved.";
       settle(value);
@@ -202,11 +262,17 @@ export function startApproval(approvalId, container, opts = {}) {
       }
     } finally {
       busy = false;
-      if (!over) button.disabled = false;
+      if (!over) {
+        button.disabled = false;
+        declineButton.disabled = false;
+      }
     }
   }
 
   button.addEventListener("click", () => void approve());
+  declineButton.addEventListener("click", () => asking(true));
+  keep.addEventListener("click", () => asking(false));
+  yes.addEventListener("click", () => void decline());
   void load();
 
   return {
