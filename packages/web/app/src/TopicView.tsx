@@ -278,8 +278,23 @@ export function TopicView(props: { name: string; me: string; topic: Topic | null
             aria-label={`Message #${name}`}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // Cmd-Return or Ctrl-Return posts through the form's own submit; plain Return stays a newline.
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
           />
-          <button type="submit" className="primary" disabled={posting}>Post</button>
+          <button
+            type="submit"
+            className="primary"
+            disabled={posting}
+            title="Post (⌘Return or Ctrl+Return)"
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+          >
+            Post
+          </button>
         </form>
       ) : null}
     </section>
