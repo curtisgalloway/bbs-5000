@@ -201,6 +201,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["task", "list", "--state", "open"], "bbs_task_list", { state: "open" }],
     [["task", "block", "3", "4"], "bbs_task_block", { task: 3, blocked_by: [4] }],
     [["task", "unblock", "3", "4"], "bbs_task_unblock", { task: 3, blocked_by: 4 }],
+    [["task", "fixed-by", "3", "--add", "https://a.test/1,https://b.test/2"], "bbs_task_fixed_by", { task: 3, add: ["https://a.test/1", "https://b.test/2"] }],
     [["audit", "--task", "3", "--action", "task_update", "--tail"], "bbs_audit", { task: 3, action: "task_update", tail: true }],
     [["admin", "user", "add", "alice"], "bbs_admin_user_add", { handle: "alice" }],
     [["admin", "reinstate", "alice", "--coordinator"], "bbs_admin_reinstate", { handle: "alice", coordinator: true }],

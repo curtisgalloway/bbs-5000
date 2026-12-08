@@ -561,8 +561,10 @@ export function coldSizeEstimate(sql: Tx["sql"], topic: string): number {
           FROM task_comments c JOIN tasks t2 ON t2.id = c.task WHERE t2.topic = ?)
      + (SELECT COUNT(*) * 128 FROM task_blocks
           WHERE task IN (SELECT id FROM tasks WHERE topic = ?) OR blocked_by IN (SELECT id FROM tasks WHERE topic = ?))
+     + (SELECT COALESCE(SUM(${b("l.url")} + ${b("l.added_by")} + 128), 0)
+          FROM task_links l JOIN tasks t3 ON t3.id = l.task WHERE t3.topic = ?)
      + (SELECT ${b("description")} + ${b("archive_reason")} + ${b("standing")} + ${b("standing_by")} + 1024 FROM topics WHERE name = ?) AS n`,
-    topic, topic, topic, topic, topic, topic,
+    topic, topic, topic, topic, topic, topic, topic,
   );
   return Number(row?.n ?? 0);
 }
@@ -702,6 +704,7 @@ export const topicCold: ActionDef = {
       timers: tx.sql.all(`DELETE FROM timers WHERE kind = 'lease' AND ref IN (SELECT CAST(id AS TEXT) FROM tasks WHERE topic = ?) RETURNING id`, name).length,
       comments: tx.sql.all(`DELETE FROM task_comments WHERE task IN (${ids}) RETURNING id`, name).length,
       blocks: tx.sql.all(`DELETE FROM task_blocks WHERE task IN (${ids}) OR blocked_by IN (${ids}) RETURNING task`, name, name).length,
+      links: tx.sql.all(`DELETE FROM task_links WHERE task IN (${ids}) RETURNING task`, name).length,
       messages: tx.sql.all(`DELETE FROM messages WHERE topic = ? RETURNING seq`, name).length,
       tasks: tx.sql.all(`DELETE FROM tasks WHERE topic = ? RETURNING id`, name).length,
     };
@@ -853,6 +856,12 @@ export const topicRestore: ActionDef = {
       tx.sql.exec(
         "INSERT INTO task_comments (id, task, author, body, state_change, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         c.id, c.task, c.author, c.body, c.state_change, c.created_at,
+      );
+    }
+    for (const l of content.links) {
+      tx.sql.exec(
+        "INSERT OR IGNORE INTO task_links (task, kind, url, added_by, added_at) VALUES (?, ?, ?, ?, ?)",
+        l.task, l.kind, l.url, l.added_by, l.added_at,
       );
     }
     // A blocker row whose other task is in a topic that is cold itself waits

@@ -569,6 +569,19 @@ describe("the task sheet's links", () => {
   });
 });
 
+describe("a task's fixed_by links", () => {
+  it("lists each link as an outside link, and a non-http one as plain text", async () => {
+    const pr = "https://github.com/acme/app/pull/12";
+    const t = task(7, "in_review", { title: "Ship it", fixed_by: [pr, "javascript:alert(1)"] });
+    await open("#task/7", { tasks: [t], details: { 7: detail(t, { review: { closers: ["human"], prompt: "" } }) } });
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Fixed by");
+    const link = within(dialog).getByRole("link", { name: pr });
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(within(dialog).getByText("javascript:alert(1)").tagName).toBe("LI");
+  });
+});
+
 describe("the task sheet's focus", () => {
   const blocked = task(1, "open", { title: "First", blocked_by: [{ id: 3, state: "in_progress" }] });
   const details = { 1: detail(blocked), 3: detail(task(3, "in_progress", { title: "Third" })) };

@@ -50,6 +50,14 @@ const blockedByProp = {
   minItems: 1,
   description: "Ids of the blocking tasks (CLI: comma-separated, e.g. 4,7).",
 };
+const fixedByProp = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    "Links to the changes that finish the task: pull requests, merge requests or commits, on any " +
+    "forge (CLI: comma-separated; a URL with a comma in it needs the MCP tool or /api). The board " +
+    "stores and shows them; checker agents verify them.",
+};
 
 /** What `bbs_join` does on every surface. */
 const JOIN_BASE =
@@ -449,6 +457,7 @@ export const TOOLS: readonly ToolDef[] = [
         topic: topicProp,
         title: { type: "string" },
         description: { type: "string" },
+        fixed_by: fixedByProp,
       },
       required: ["topic", "title"],
       additionalProperties: false,
@@ -522,8 +531,32 @@ export const TOOLS: readonly ToolDef[] = [
         },
         comment: { type: "string", description: "Why, recorded with the change." },
         blocked_by: blockedByProp,
+        fixed_by: { ...fixedByProp, description: `${fixedByProp.description} Added to any the task already has; give them when moving to in_review.` },
       },
       required: ["task", "state"],
+      additionalProperties: false,
+    },
+    // Returns the task, whose title and description are peer text.
+    carriesPeerText: true,
+  },
+  {
+    name: "bbs_task_fixed_by",
+    action: "task_fixed_by",
+    cli: ["task", "fixed-by"],
+    surfaces: ALL,
+    description:
+      "Add or remove a task's fixed_by links: the pull requests, merge requests or commits that " +
+      "finish it, several allowed, on any forge. Same people as a state change (assignee, creator, " +
+      "coordinator, a person). The board does not open the links; a checker agent for the link's " +
+      "host verifies them when the coordinator asks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: taskProp,
+        add: { ...fixedByProp, description: "Links to add (CLI: comma-separated)." },
+        remove: { ...fixedByProp, description: "Links to remove (CLI: comma-separated)." },
+      },
+      required: ["task"],
       additionalProperties: false,
     },
     // Returns the task, whose title and description are peer text.
