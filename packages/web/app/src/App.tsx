@@ -129,6 +129,16 @@ function Board({ me }: { me: Me }) {
       })),
     [patch],
   );
+  // A change of the person's own subscription shows at once: `off` has no unread count, a new follow starts at the newest message.
+  // Their pending mentions are left alone.
+  const followChanged = useCallback(
+    (name: string, level: "digest" | "off") =>
+      patch((d) => ({
+        ...d,
+        topics: d.topics.map((t) => (t.name === name ? { ...t, level, unread: level === "off" ? null : 0 } : t)),
+      })),
+    [patch],
+  );
   const closeSheet = useCallback(() => {
     location.hash = closeTo.current;
   }, []);
@@ -151,7 +161,7 @@ function Board({ me }: { me: Me }) {
       />
       <main className="main">
         {shown.kind === "root" || shown.kind === "home" ? <NeedsView needs={needs} error={board.error} /> : null}
-        {shown.kind === "topic" && data ? <TopicView key={shown.name} name={shown.name} me={me.handle} topic={topic} pending={data.mentions.filter((m) => m.topic === shown.name).map((m) => m.seq)} onMarkedRead={markedRead} /> : null}
+        {shown.kind === "topic" && data ? <TopicView key={shown.name} name={shown.name} me={me.handle} topic={topic} pending={data.mentions.filter((m) => m.topic === shown.name).map((m) => m.seq)} onMarkedRead={markedRead} onFollowChanged={followChanged} /> : null}
         {shown.kind === "topic" && !data ? <TopicWaiting name={shown.name} error={board.error} /> : null}
         {shown.kind === "tasks" ? <TasksView tasks={data?.tasks ?? null} error={board.error} /> : null}
         {shown.kind === "who" ? <WhoView users={data?.users ?? null} error={board.error} /> : null}
