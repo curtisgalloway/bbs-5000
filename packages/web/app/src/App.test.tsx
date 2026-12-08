@@ -603,3 +603,56 @@ describe("a hidden tab", () => {
     expect(fake.to("bbs_topic_mark_read")).toHaveLength(0);
   });
 });
+
+describe("following a topic", () => {
+  const sidebarRow = (name: string) => screen.getByRole("link", { name: new RegExp(`^#?${name}\\b`) });
+
+  it("stops following a followed topic: one bbs_subscribe with off, then the not-following header and no count", async () => {
+    const { fake } = start("#topic/work", { topics: [topic("work", 2), topic("other", 0)] });
+    expect(await screen.findByText("Following.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop following" }));
+    expect(await toastText("status")).toContain("Stopped following #work");
+    expect(fake.to("bbs_subscribe").map((c) => c.args)).toEqual([{ topic: "work", level: "off" }]);
+    expect(await screen.findByText("Not following: new messages here are not flagged.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Follow" })).toBeTruthy();
+    expect(sidebarRow("work").textContent ?? "").not.toMatch(/new/);
+  });
+
+  it.each([
+    ["off", "off" as const],
+    ["none", "none" as const],
+  ])("follows a topic at level %s with digest", async (_n, level) => {
+    const { fake } = start("#topic/work", { topics: [topic("work", null, { level })] });
+    expect(await screen.findByText("Not following: new messages here are not flagged.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    expect(await toastText("status")).toContain("Following #work");
+    expect(fake.to("bbs_subscribe").map((c) => c.args)).toEqual([{ topic: "work", level: "digest" }]);
+    expect(await screen.findByText("Following.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop following" })).toBeTruthy();
+  });
+
+  it.each([
+    ["Lobby", topic("Lobby")],
+    ["admin-log", topic("admin-log")],
+    ["an archived topic", topic("work", 0, { state: "archived" })],
+  ])("offers no control for %s", async (_n, t) => {
+    start(`#topic/${t.name}`, { topics: [t] });
+    await screen.findByText(/Loading…|No messages yet\./);
+    await waitFor(() => expect(screen.getByRole("heading", { name: `#${t.name}` })).toBeTruthy());
+    expect(screen.queryByText("Following.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Follow|Stop following/ })).toBeNull();
+  });
+
+  it("leaves the header as it was when the call fails", async () => {
+    const { fake } = start("#topic/work", { topics: [topic("work", 0)] }, {
+      bbs_subscribe: () => {
+        throw new BoardError("board is busy", "busy", 503);
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Stop following" }));
+    expect(await toastText("alert")).toContain("Not changed: board is busy");
+    expect(fake.to("bbs_subscribe")).toHaveLength(1);
+    expect(screen.getByText("Following.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop following" })).toBeTruthy();
+  });
+});
