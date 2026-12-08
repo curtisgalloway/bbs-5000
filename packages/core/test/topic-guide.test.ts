@@ -136,6 +136,19 @@ describe("bbs_topic_guide_set", () => {
     expect(err(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "y" })).code).toBe("conflict");
   });
 
+  it("refuses the board's own topics for both texts, whoever asks", () => {
+    const { f } = world();
+    for (const topic of ["Lobby", "admin-log"]) {
+      for (const action of ["topic_guide_set", "topic_moderator_guide_set"] as const) {
+        const e = err(f.board.act(f.ctx("pat"), action, { topic, guide: "x" }));
+        expect(e.code).toBe("forbidden");
+        expect(e.message).toContain("the board's own");
+      }
+      const t = f.sql.one<Record<string, unknown>>("SELECT guide, moderator_guide FROM topics WHERE name = ?", topic)!;
+      expect([t.guide, t.moderator_guide]).toEqual(["", ""]);
+    }
+  });
+
   it("defaults the limit to 8000 characters", () => {
     const { f } = world();
     ok(f.board.act(f.ctx("pat"), "topic_guide_set", { topic: "t", guide: "x".repeat(8000) }));

@@ -103,6 +103,10 @@ function setText(tx: Tx, input: unknown, column: "guide" | "moderator_guide", wh
   const name = reqTopic(p);
   const text = guideText(tx, p, "guide");
   const topic = getTopic(tx, name);
+  // The Lobby and `#admin-log` are the board's own, as for a description or a standing.
+  if (topic.name === LOBBY || topic.name === ADMIN_LOG) {
+    throw denied(`#${topic.name} is the board's own; it has no instructions`);
+  }
   const refusal = who(topic);
   if (refusal !== undefined) throw denied(refusal);
   requireActive(topic);
