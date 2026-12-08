@@ -136,6 +136,38 @@ describe("posting", () => {
     expect(fake.to("bbs_post")).toHaveLength(0);
   });
 
+  it.each([
+    ["Cmd-Return", { metaKey: true }],
+    ["Ctrl-Return", { ctrlKey: true }],
+  ])("%s in the box posts once and clears it", async (_name, mod) => {
+    const { fake } = start("#topic/work", { messages });
+    const box = await screen.findByRole("textbox", { name: "Message #work" });
+    fireEvent.change(box, { target: { value: "from the keyboard" } });
+    fireEvent.keyDown(box, { key: "Enter", ...mod });
+    expect(await toastText("status")).toContain("Posted to #work");
+    expect(fake.to("bbs_post").map((c) => c.args)).toEqual([{ topic: "work", body: "from the keyboard" }]);
+    expect((box as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("does not post on plain Return or Shift-Return", async () => {
+    const { fake } = start("#topic/work", { messages });
+    const box = await screen.findByRole("textbox", { name: "Message #work" });
+    fireEvent.change(box, { target: { value: "still typing" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    expect(fake.to("bbs_post")).toHaveLength(0);
+    expect((box as HTMLTextAreaElement).value).toBe("still typing");
+  });
+
+  it("does not post on Cmd-Return with an empty or blank box", async () => {
+    const { fake } = start("#topic/work", { messages });
+    const box = await screen.findByRole("textbox", { name: "Message #work" });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    fireEvent.change(box, { target: { value: "  \n " } });
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    expect(fake.to("bbs_post")).toHaveLength(0);
+  });
+
   it("replies to a message with reply_to, then clears the reply", async () => {
     const { fake } = start("#topic/work", { messages });
     fireEvent.click(await screen.findByRole("button", { name: "Reply to message 1" }));
