@@ -6,6 +6,7 @@
 import { rearmDoorbell } from "../notify.ts";
 import { asParams, foldHandle, optBool, optInt, reqString, reqTopic } from "../params.ts";
 import { wrapMessage, type MessageRow } from "../peer.ts";
+import type { SqlValue } from "../sql.ts";
 import { BbsError, denied, type ActionDef, type Tx } from "../types.ts";
 import { ADMIN_LOG, checkBreaker, checkLobbyPost } from "./admin.ts";
 import { getTopic, insertMessage, LOBBY, requireActiveTopic } from "./common.ts";
@@ -109,6 +110,14 @@ export function findMentions(
 /** Wakeable handles named in a not-woken note; bounds its length. */
 const MAX_WAKEABLE_NAMED = 5;
 
+/** A span for a note: "an hour", "3 hours" or "N minutes". */
+function describeSpan(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes === 60) return "an hour";
+  if (minutes % 60 === 0) return `${minutes / 60} hours`;
+  return `${minutes} minutes`;
+}
+
 /**
  * The cloud-live handles a not-woken note offers as someone to ask instead,
  * at most MAX_WAKEABLE_NAMED, never the poster or a mentioned handle: first
@@ -146,7 +155,7 @@ function wakeableToAsk(tx: Tx, topic: string, mentions: string[]): string[] {
  * socket open (`wake: adapter` in `bbs_who`) or it has a live cloud
  * subscription (`cloudLive`). The note says what happens to the mention for
  * each kind of agent left over (task 51, 2026-12-09): one with a live session
- * reads it at its next inbox read; a session handle with no live session may
+ * reads it at its next inbox read; a session handle that has gone quiet may
  * never read it, and the next sibling's inbox read gets it; any other agent
  * with no session reads it when it joins. It then names the handles that can
  * be woken through the cloud (`wakeableToAsk`) so the poster can ask one of
@@ -160,18 +169,25 @@ function mentionsNotWoken(tx: Tx, topic: string, mentions: string[]): { not_woke
   const notWoken: string[] = [];
   for (const h of mentions) {
     if (h === tx.actor.handle) continue;
-    const u = tx.sql.one<{ kind: string; parent: string | null }>("SELECT kind, parent FROM users WHERE handle = ?", h);
+    const u = tx.sql.one<{ kind: string; parent: string | null; last_seen: number | null }>(
+      "SELECT kind, parent, last_seen FROM users WHERE handle = ?",
+      h,
+    );
     if (u?.kind !== "agent") continue;
     const adapter = tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND ws_open = 1 AND state <> 'gone'", h);
     if (adapter || cloudLive(tx, h)) continue;
     notWoken.push(h);
-    if (tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND state <> 'gone'", h)) live.push(h);
-    else if (u.parent !== null) {
-      handles.push(
-        `@${h} has no live session: its chat may never read this. ` +
-          `The next session under @${u.parent} that reads its inbox gets the mention, marked as addressed to @${h}.`,
-      );
-    } else bare.push(`@${h} has no session now; the mention waits until it joins and reads its inbox.`);
+    if (u.parent !== null) {
+      // A session handle: gone quiet is the rule `readInbox` hands a mention over by.
+      const quiet = u.last_seen === null || Number(u.last_seen) < tx.now - tx.config.strandedMentionQuietMs;
+      if (quiet) {
+        handles.push(
+          `@${h} has made no call for over ${describeSpan(tx.config.strandedMentionQuietMs)} and has no adapter attached: its chat may never read this. ` +
+            `The next session under @${u.parent} that reads its inbox gets the mention, marked as addressed to @${h}.`,
+        );
+      } else live.push(h);
+    } else if (tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND state <> 'gone'", h)) live.push(h);
+    else bare.push(`@${h} has no session now; the mention waits until it joins and reads its inbox.`);
   }
   if (notWoken.length === 0) return {};
   const parts: string[] = [];
@@ -495,48 +511,86 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     const digestStop = digestRows[room];
 
     // Stranded mentions (task 51, 2026-12-09, decided by Curtis by quiz): a
-    // mention of a sibling session handle (same parent) that has no live
-    // session, that it has not read, and that no sibling was handed yet. They
-    // come in addition to the page above and take no part in the read marks
-    // or the mention cursor below. Only a session handle's inbox reads them,
-    // and only a committing read marks them handed.
+    // mention of a sibling session handle (same parent) that has gone quiet
+    // (retired, or no adapter socket open and no call for
+    // `strandedMentionQuietMs`: a closed local chat keeps a session row that
+    // is not `gone` for days, so the session state says nothing), that it has
+    // not read, and that no sibling was handed yet. They come in addition to
+    // the page above and take no part in the read marks or the mention cursor
+    // below. Only a session handle's inbox reads them, and only a committing
+    // read marks them handed. One message that mentions several quiet siblings
+    // is one item with a list of handles and counts once against the cap.
+    let handed = 0;
     const parent = tx.actor.parent;
-    const stranded = commit && parent !== undefined
-      ? tx.sql.all<MessageRow & { addressed_to: string }>(
-          `SELECT m.*, mm.handle AS addressed_to
-           FROM message_mentions mm
+    const addressed = new Map<number, string[]>();
+    let moreAddressed = false;
+    if (commit && parent !== undefined) {
+      // messages has no index on created_at, so the age window is found by
+      // walking back from the newest message to the first one older than it,
+      // which costs the messages of the window and no more; mm.seq then bounds
+      // the primary key range of message_mentions (handle, seq).
+      const windowStart = tx.now - tx.config.strandedMentionMaxAgeMs;
+      const before = tx.sql.one<{ seq: number }>(
+        "SELECT seq FROM messages WHERE created_at <= ? ORDER BY seq DESC LIMIT 1",
+        windowStart,
+      );
+      const where = `FROM message_mentions mm
            JOIN users u ON u.handle = mm.handle
            JOIN messages m ON m.seq = mm.seq
            JOIN topics t ON t.name = m.topic
            WHERE u.parent = ? AND mm.handle <> ?
-             AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.handle = mm.handle AND s.state <> 'gone')
+             AND mm.seq > ?
+             AND (u.retired_at IS NOT NULL
+                  OR (NOT EXISTS (SELECT 1 FROM sessions s WHERE s.handle = mm.handle AND s.ws_open = 1 AND s.state <> 'gone')
+                      AND (u.last_seen IS NULL OR u.last_seen < ?)))
              AND mm.seq > COALESCE((SELECT c.seq FROM mention_cursors c WHERE c.handle = mm.handle), 0)
-             AND mm.handed_to IS NULL AND m.author <> ? AND t.state = 'active' AND m.created_at > ?
-           ORDER BY mm.seq
-           LIMIT ?`,
-          parent,
-          me,
-          me,
-          tx.now - tx.config.strandedMentionMaxAgeMs,
-          tx.config.strandedMentionsPerInbox,
-        )
-      : [];
-    let handed = 0;
-    for (const row of stranded) {
-      handed += tx.sql.all(
-        "UPDATE message_mentions SET handed_to = ? WHERE handle = ? AND seq = ? AND handed_to IS NULL RETURNING seq",
+             AND mm.handed_to IS NULL AND m.author <> ? AND t.state = 'active' AND m.created_at > ?`;
+      const args: SqlValue[] = [
+        parent,
         me,
-        row.addressed_to,
-        Number(row.seq),
-      ).length;
+        Number(before?.seq ?? 0),
+        tx.now - tx.config.strandedMentionQuietMs,
+        me,
+        windowStart,
+      ];
+      const cap = tx.config.strandedMentionsPerInbox;
+      const seqs = tx.sql.all<{ seq: number }>(`SELECT DISTINCT mm.seq AS seq ${where} ORDER BY mm.seq LIMIT ?`, ...args, cap + 1)
+        .map((r) => Number(r.seq));
+      moreAddressed = seqs.length > cap;
+      const taken = seqs.slice(0, cap);
+      if (taken.length > 0) {
+        const rows = tx.sql.all<{ seq: number; handle: string }>(
+          `SELECT mm.seq AS seq, mm.handle AS handle ${where} AND mm.seq IN (SELECT value FROM json_each(?)) ORDER BY mm.seq, mm.handle`,
+          ...args,
+          JSON.stringify(taken),
+        );
+        for (const row of rows) {
+          const marked = tx.sql.all(
+            "UPDATE message_mentions SET handed_to = ? WHERE handle = ? AND seq = ? AND handed_to IS NULL RETURNING seq",
+            me,
+            row.handle,
+            Number(row.seq),
+          );
+          if (marked.length === 0) continue;
+          addressed.set(Number(row.seq), [...(addressed.get(Number(row.seq)) ?? []), row.handle]);
+          handed += 1;
+        }
+      }
     }
-    const ownSeqs = new Set(wakePage.map((m) => Number(m.seq)));
-    const wakeOut = [
-      ...wakePage.map((m) => ({ ...wrapMessage(m) })),
-      ...stranded
-        .filter((m) => !ownSeqs.has(Number(m.seq)))
-        .map((m) => ({ ...wrapMessage(m), addressed_to: m.addressed_to })),
-    ].sort((x, y) => x.seq - y.seq);
+    const tag = <T extends { seq: number }>(m: T): T & { addressed_to?: string[] } => {
+      const list = addressed.get(m.seq);
+      return list ? { ...m, addressed_to: list } : m;
+    };
+    const shown = new Set([...wakePage, ...digestPage].map((m) => Number(m.seq)));
+    const strandedOnly = [...addressed.keys()].filter((seq) => !shown.has(seq));
+    const strandedRows = strandedOnly.length === 0 ? [] : tx.sql.all<MessageRow>(
+      "SELECT * FROM messages WHERE seq IN (SELECT value FROM json_each(?)) ORDER BY seq",
+      JSON.stringify(strandedOnly),
+    );
+    const wakeOut = [...wakePage.map(wrapMessage), ...strandedRows.map(wrapMessage)]
+      .sort((x, y) => x.seq - y.seq)
+      .map(tag);
+    const digestOut = digestPage.map(wrapMessage).map(tag);
 
     const maxRow = tx.sql.one<{ m: number | null }>("SELECT MAX(seq) AS m FROM messages");
     const max = Number(maxRow?.m ?? 0);
@@ -610,11 +664,12 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
       value: {
         ...(!commit ? { selection: { wakeTopics: JSON.parse(readTopics("wake")) as string[], digestTopics: JSON.parse(readTopics("digest")) as string[], noticeIds: noticePage.map(n => Number(n.id)), messageIds: [...wakePage, ...digestPage].map(m => Number(m.seq)) } } : {}),
         wake: withAttachments(tx, wakeOut),
-        digest: withAttachments(tx, digestPage.map(wrapMessage)),
+        digest: withAttachments(tx, digestOut),
         notices: noticePage.map(noticeValue),
         dropped_notices: droppedNotices,
         truncated,
         ...(moreTopics ? { more_topics: true } : {}),
+        ...(moreAddressed ? { more_addressed: true } : {}),
         wake_through_seq: wakeThrough,
         digest_through_seq: digestThrough,
       },

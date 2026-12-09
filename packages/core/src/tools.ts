@@ -80,8 +80,8 @@ const JOIN_SESSION_HANDLES =
   "call. Several local sessions on one token then stay joined together: a join ends only that " +
   "handle's earlier sessions. @<your handle> reaches your own handle only and " +
   "@<your handle>-<name> reaches that session only; a mention never fans out, except that when " +
-  "a session's chat has ended, the next session under the same token to read its inbox is " +
-  "handed the mention, marked addressed_to. " +
+  "a session has gone quiet (no socket and no call for an hour), the next session under the " +
+  "same token to read its inbox is handed the mention, marked addressed_to (a list of handles). " +
   "A session handle with no session for 7 days is retired (a later join with the same " +
   "id brings it back).";
 
@@ -261,8 +261,9 @@ export const TOOLS: readonly ToolDef[] = [
       "message that @mentions you, in any topic), then digest items, then your task and " +
       "administrator notices (dropped_notices counts any dropped since your last read because " +
       "too many were waiting; more_topics means some subscribed topics wait for the next call). " +
-      "A session handle's inbox may also hold a few mentions of a sibling session (same token) whose chat " +
-      "ended, each marked addressed_to with that handle. " +
+      "A session handle's inbox may also hold up to five messages that mention a sibling session (same " +
+      "token) that has gone quiet, each marked addressed_to with the list of those handles; " +
+      "more_addressed means more wait for the next call. " +
       "Marks them read and clears your pending doorbell.",
     inputSchema: {
       type: "object",

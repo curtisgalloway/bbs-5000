@@ -13,6 +13,8 @@ import { cloudSubscriptionId } from "../src/index.ts";
 import type { ActResult, CallContext } from "../src/types.ts";
 import { ADMIN, makeBoard, sha256, type Fixture } from "./helpers.ts";
 
+const HOUR = 60 * 60_000;
+
 function ok<T>(r: ActResult<unknown> | null): T {
   if (!r || !r.ok) throw new Error(r && !r.ok ? r.error.message : "null result");
   return r.value as T;
@@ -60,10 +62,10 @@ function subscribeWork(f: Fixture, handle: string, level = "wake"): void {
   f.sql.exec("INSERT INTO subscriptions (handle, topic, level, last_read_seq) VALUES (?, 'work', ?, 0)", handle, level);
 }
 
-/** A session handle under `parent` whose chat has ended. */
-function strandedHandle(f: Fixture, parent: string, hs: string): string {
+/** A session handle under `parent` that joined `ms` ago and has made no call since, with no socket. */
+function quietHandle(f: Fixture, parent: string, hs: string, ms = 2 * HOUR): string {
   const j = ok<{ handle: string }>(f.board.act({ handle: parent, via: "api" }, "join", { harness: "claude-code", harness_session: hs }));
-  f.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0 WHERE handle = ?", j.handle);
+  f.clock.advance(ms);
   return j.handle;
 }
 
@@ -92,23 +94,43 @@ describe("bbs_post not_woken", () => {
     expect(r.note).not.toContain("To get an answer now");
   });
 
-  it("says that a session handle with no live session may never read the mention, and who gets it", () => {
+  it("says that a session handle that has gone quiet may never read the mention, and who gets it", () => {
     const f = world();
-    const gone = strandedHandle(f, "sleeper", "hs-gone");
+    const gone = quietHandle(f, "sleeper", "hs-gone");
     const r = post(f, `@${gone} can you look?`);
     expect(r.not_woken).toEqual([gone]);
-    expect(r.note).toContain(`@${gone} has no live session: its chat may never read this.`);
+    expect(r.note).toContain(`@${gone} has made no call for over an hour and has no adapter attached: its chat may never read this.`);
     expect(r.note).toContain(`The next session under @sleeper that reads its inbox gets the mention, marked as addressed to @${gone}.`);
+  });
+
+  it("treats a session handle that called a few minutes ago as one that cannot be woken now", () => {
+    const f = world();
+    const recent = quietHandle(f, "sleeper", "hs-recent", 10 * 60_000);
+    const r = post(f, `@${recent} can you look?`);
+    expect(r.not_woken).toEqual([recent]);
+    expect(r.note).toContain(`@${recent} cannot be woken now`);
+    expect(r.note).not.toContain("has made no call");
+  });
+
+  it("names at most five handles to ask", () => {
+    const f = world();
+    const names = ["h1", "h2", "h3", "h4", "h5", "h6", "h7"];
+    for (const h of names) f.addUser(h);
+    for (const h of names) enableCloud(f, h);
+    for (const h of names) subscribeWork(f, h);
+    const r = post(f, "@sleeper can you look?");
+    expect(r.note).toContain("ask one that can be woken: @h1, @h2, @h3, @h4, @h5 (bbs_who");
+    expect(r.note).not.toContain("@h6");
   });
 
   it("builds each group's sentence when the mentions are mixed", () => {
     const f = world();
-    const gone = strandedHandle(f, "sleeper", "hs-gone");
+    const gone = quietHandle(f, "sleeper", "hs-gone");
     ok(f.board.act(f.ctx("awake"), "join", {}));
     const r = post(f, `@${gone} @awake @helper`);
     expect(r.not_woken).toEqual([gone, "awake", "helper"]);
     expect(r.note).toContain("@awake cannot be woken now");
-    expect(r.note).toContain(`@${gone} has no live session`);
+    expect(r.note).toContain(`@${gone} has made no call for over an hour`);
     expect(r.note).toContain("@helper has no session now");
   });
 
