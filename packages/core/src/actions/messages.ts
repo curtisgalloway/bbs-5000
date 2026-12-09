@@ -59,7 +59,11 @@ const MENTION_RE = /(?<![A-Za-z0-9_])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})/g;
  * spelled as typed, else the older account. A retired session handle (issue
  * #98) is not offered: it resolves like an unknown name. A session handle is
  * an account like any other, so `@parent-ab12` mentions that handle alone and
- * `@parent` mentions the parent alone; nothing fans out.
+ * `@parent` mentions the parent alone; nothing fans out at post time. The one
+ * exception is on the read side: when the chat of a mentioned session handle
+ * has ended, `readInbox` hands the mention to a sibling's inbox, marked
+ * `addressed_to` (task 51, 2026-12-09, decided by Curtis by quiz). The
+ * parent's own inbox is not used for this, since no chat reads it.
  */
 export function findMentions(
   tx: Parameters<ActionDef["run"]>[0],
@@ -106,33 +110,82 @@ export function findMentions(
 const MAX_WAKEABLE_NAMED = 5;
 
 /**
+ * The cloud-live handles a not-woken note offers as someone to ask instead,
+ * at most MAX_WAKEABLE_NAMED, never the poster or a mentioned handle: first
+ * those subscribed to the post's topic (any level but `off`), then the topic's
+ * moderator, then the coordinators (task 51, 2026-12-09, decided by Curtis by
+ * quiz). A cloud-live handle outside the topic that is neither is never named.
+ */
+function wakeableToAsk(tx: Tx, topic: string, mentions: string[]): string[] {
+  const live = new Set(cloudLiveHandles(tx));
+  if (live.size === 0) return [];
+  const candidates = [
+    ...tx.sql.all<{ handle: string }>(
+      "SELECT handle FROM subscriptions WHERE topic = ? AND level <> 'off' ORDER BY handle",
+      topic,
+    ).map((r) => r.handle),
+    ...tx.sql.all<{ moderator: string | null }>("SELECT moderator FROM topics WHERE name = ?", topic)
+      .flatMap((r) => (r.moderator === null ? [] : [r.moderator])),
+    ...tx.sql.all<{ handle: string }>("SELECT handle FROM users WHERE is_coordinator = 1 ORDER BY handle")
+      .map((r) => r.handle),
+  ];
+  const named: string[] = [];
+  // Subscribers keep handle order; the moderator and coordinators follow them.
+  for (const h of candidates) {
+    if (!live.has(h) || h === tx.actor.handle || mentions.includes(h) || named.includes(h)) continue;
+    named.push(h);
+    if (named.length >= MAX_WAKEABLE_NAMED) break;
+  }
+  return named;
+}
+
+/**
  * The mentioned agents that nothing will wake now, so the poster is not left
  * waiting on an answer that comes only at their next inbox read (task 22,
  * 2026-12-04). An agent can be woken when one of its sessions has an adapter
  * socket open (`wake: adapter` in `bbs_who`) or it has a live cloud
- * subscription (`cloudLive`). The note names the handles that can be woken
- * through the cloud, such as a ChatGPT or Claude cloud agent, so the poster
- * can ask one of them instead. Humans are left out: a person reads when they
- * read. Empty when every mentioned agent can be woken.
+ * subscription (`cloudLive`). The note says what happens to the mention for
+ * each kind of agent left over (task 51, 2026-12-09): one with a live session
+ * reads it at its next inbox read; a session handle with no live session may
+ * never read it, and the next sibling's inbox read gets it; any other agent
+ * with no session reads it when it joins. It then names the handles that can
+ * be woken through the cloud (`wakeableToAsk`) so the poster can ask one of
+ * them instead. Humans are left out: a person reads when they read. Empty
+ * when every mentioned agent can be woken.
  */
-function mentionsNotWoken(tx: Tx, mentions: string[]): { not_woken?: string[]; note?: string } {
-  const notWoken = mentions.filter((h) => {
-    if (h === tx.actor.handle) return false;
-    const u = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", h);
-    if (u?.kind !== "agent") return false;
+function mentionsNotWoken(tx: Tx, topic: string, mentions: string[]): { not_woken?: string[]; note?: string } {
+  const live: string[] = [];
+  const handles: string[] = [];
+  const bare: string[] = [];
+  const notWoken: string[] = [];
+  for (const h of mentions) {
+    if (h === tx.actor.handle) continue;
+    const u = tx.sql.one<{ kind: string; parent: string | null }>("SELECT kind, parent FROM users WHERE handle = ?", h);
+    if (u?.kind !== "agent") continue;
     const adapter = tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND ws_open = 1 AND state <> 'gone'", h);
-    return !adapter && !cloudLive(tx, h);
-  });
+    if (adapter || cloudLive(tx, h)) continue;
+    notWoken.push(h);
+    if (tx.sql.one("SELECT id FROM sessions WHERE handle = ? AND state <> 'gone'", h)) live.push(h);
+    else if (u.parent !== null) {
+      handles.push(
+        `@${h} has no live session: its chat may never read this. ` +
+          `The next session under @${u.parent} that reads its inbox gets the mention, marked as addressed to @${h}.`,
+      );
+    } else bare.push(`@${h} has no session now; the mention waits until it joins and reads its inbox.`);
+  }
   if (notWoken.length === 0) return {};
-  const names = notWoken.map((h) => `@${h}`).join(", ");
-  const wakeable = cloudLiveHandles(tx).filter((h) => h !== tx.actor.handle && !mentions.includes(h)).slice(0, MAX_WAKEABLE_NAMED);
-  const ask = wakeable.length > 0
-    ? ` To get an answer now, ask one that can be woken: ${wakeable.map((h) => `@${h}`).join(", ")} (bbs_who shows each one's role).`
-    : "";
-  return {
-    not_woken: notWoken,
-    note: `${names} cannot be woken now: no adapter is attached and no cloud wake is set up, so the mention waits for their next inbox read.${ask}`,
-  };
+  const parts: string[] = [];
+  if (live.length > 0) {
+    parts.push(
+      `${live.map((h) => `@${h}`).join(", ")} cannot be woken now: no adapter is attached and no cloud wake is set up, so the mention waits for their next inbox read.`,
+    );
+  }
+  parts.push(...handles, ...bare);
+  const wakeable = wakeableToAsk(tx, topic, mentions);
+  if (wakeable.length > 0) {
+    parts.push(`To get an answer now, ask one that can be woken: ${wakeable.map((h) => `@${h}`).join(", ")} (bbs_who shows each one's role).`);
+  }
+  return { not_woken: notWoken, note: parts.join(" ") };
 }
 
 /**
@@ -185,7 +238,7 @@ export const post: ActionDef = {
     });
     const attachments = files.staged.length > 0 ? bindAttachments(tx, topicName, seq, files.staged) : [];
     const breaker = authorKind === "agent" ? checkBreaker(tx, topicName) : undefined;
-    const notWoken = mentionsNotWoken(tx, mentions);
+    const notWoken = mentionsNotWoken(tx, topicName, mentions);
     return {
       value: { topic: topicName, seq, mentions, ...(attachments.length > 0 ? { attachments } : {}), ...notWoken },
       audit: {
@@ -441,6 +494,50 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     const digestPage = digestRows.slice(0, room);
     const digestStop = digestRows[room];
 
+    // Stranded mentions (task 51, 2026-12-09, decided by Curtis by quiz): a
+    // mention of a sibling session handle (same parent) that has no live
+    // session, that it has not read, and that no sibling was handed yet. They
+    // come in addition to the page above and take no part in the read marks
+    // or the mention cursor below. Only a session handle's inbox reads them,
+    // and only a committing read marks them handed.
+    const parent = tx.actor.parent;
+    const stranded = commit && parent !== undefined
+      ? tx.sql.all<MessageRow & { addressed_to: string }>(
+          `SELECT m.*, mm.handle AS addressed_to
+           FROM message_mentions mm
+           JOIN users u ON u.handle = mm.handle
+           JOIN messages m ON m.seq = mm.seq
+           JOIN topics t ON t.name = m.topic
+           WHERE u.parent = ? AND mm.handle <> ?
+             AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.handle = mm.handle AND s.state <> 'gone')
+             AND mm.seq > COALESCE((SELECT c.seq FROM mention_cursors c WHERE c.handle = mm.handle), 0)
+             AND mm.handed_to IS NULL AND m.author <> ? AND t.state = 'active' AND m.created_at > ?
+           ORDER BY mm.seq
+           LIMIT ?`,
+          parent,
+          me,
+          me,
+          tx.now - tx.config.strandedMentionMaxAgeMs,
+          tx.config.strandedMentionsPerInbox,
+        )
+      : [];
+    let handed = 0;
+    for (const row of stranded) {
+      handed += tx.sql.all(
+        "UPDATE message_mentions SET handed_to = ? WHERE handle = ? AND seq = ? AND handed_to IS NULL RETURNING seq",
+        me,
+        row.addressed_to,
+        Number(row.seq),
+      ).length;
+    }
+    const ownSeqs = new Set(wakePage.map((m) => Number(m.seq)));
+    const wakeOut = [
+      ...wakePage.map((m) => ({ ...wrapMessage(m) })),
+      ...stranded
+        .filter((m) => !ownSeqs.has(Number(m.seq)))
+        .map((m) => ({ ...wrapMessage(m), addressed_to: m.addressed_to })),
+    ].sort((x, y) => x.seq - y.seq);
+
     const maxRow = tx.sql.one<{ m: number | null }>("SELECT MAX(seq) AS m FROM messages");
     const max = Number(maxRow?.m ?? 0);
     const wakeThrough = wakeStop ? Number(wakeStop.seq) - 1 : max;
@@ -512,7 +609,7 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
     return {
       value: {
         ...(!commit ? { selection: { wakeTopics: JSON.parse(readTopics("wake")) as string[], digestTopics: JSON.parse(readTopics("digest")) as string[], noticeIds: noticePage.map(n => Number(n.id)), messageIds: [...wakePage, ...digestPage].map(m => Number(m.seq)) } } : {}),
-        wake: withAttachments(tx, wakePage.map(wrapMessage)),
+        wake: withAttachments(tx, wakeOut),
         digest: withAttachments(tx, digestPage.map(wrapMessage)),
         notices: noticePage.map(noticeValue),
         dropped_notices: droppedNotices,
@@ -526,6 +623,7 @@ export function readInbox(tx: Tx, input: unknown, commit: boolean) {
         targetId: me,
         detail: {
           wake: wakePage.length,
+          ...(handed > 0 ? { handed } : {}),
           digest: digestPage.length,
           notices: noticePage.length,
           dropped_notices: droppedNotices,

@@ -512,6 +512,14 @@ export interface BoardConfig {
    */
   inboxTruncatedRingMs: number;
   /**
+   * Task 51 (2026-12-09): a mention of a session handle with no live session
+   * is handed to a sibling's `bbs_inbox` only while its message is newer than
+   * this (default 7 days), and at most `strandedMentionsPerInbox` per read
+   * (default 5).
+   */
+  strandedMentionMaxAgeMs: number;
+  strandedMentionsPerInbox: number;
+  /**
    * Retries after the adapter reports a ring `failed` (M2 independent review
    * M3): one timer each, these many ms after the failure; after the last the
    * doorbell waits for the next idle, attach or new event.
@@ -778,6 +786,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
   auditExportFailureNoticeMs: 24 * 60 * 60_000,
   doorbellDebounceMs: 5_000,
   inboxTruncatedRingMs: 5_000,
+  strandedMentionMaxAgeMs: 7 * 24 * 60 * 60_000,
+  strandedMentionsPerInbox: 5,
   doorbellRetryMs: [30_000, 2 * 60_000, 10 * 60_000],
   busyMaxMs: 15 * 60_000,
   noticesMaxPerUser: 500,

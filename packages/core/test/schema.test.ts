@@ -31,8 +31,15 @@ import {
   V31_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 34 (`message_mentions.handed_to`) on a fresh database. */
+function downToV33(sql: NodeSqliteSql): void {
+  sql.exec("ALTER TABLE message_mentions DROP COLUMN handed_to");
+  sql.exec("UPDATE meta SET value = '33' WHERE key = 'schema_version'");
+}
+
 /** Undo version 33 (topic guides and moderator; the moderator action in `approvals.action`) on a fresh database: the table back with its version 31 shape. */
 function downToV32(sql: NodeSqliteSql): void {
+  downToV33(sql);
   for (const column of ["moderator", "guide", "moderator_guide"]) sql.exec(`ALTER TABLE topics DROP COLUMN ${column}`);
   sql.exec("DROP TABLE approvals");
   for (const i of [0, 3, 4, 5]) sql.exec(V31_STATEMENTS[i] as string);
@@ -405,7 +412,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(33);
+    expect(SCHEMA_VERSION).toBe(34);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -664,7 +671,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(33);
+    expect(SCHEMA_VERSION).toBe(34);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -707,7 +714,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(33);
+    expect(SCHEMA_VERSION).toBe(34);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1372,5 +1379,28 @@ describe("schema version 33 (topic guides and moderator)", () => {
     const indexes = (db: NodeSqliteSql) => db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'approvals' AND name NOT LIKE 'sqlite_%' ORDER BY name");
     expect(indexes(sql)).toEqual(indexes(fresh));
     expect(indexes(sql)).toHaveLength(2);
+  });
+});
+
+describe("schema version 34 (sibling delivery of a stranded mention)", () => {
+  it("upgrades a version 33 database: mention rows kept with handed_to empty, matching a fresh board", () => {
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV33(sql);
+    expect(() => sql.exec("SELECT handed_to FROM message_mentions")).toThrow();
+    sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
+    sql.exec("INSERT INTO topics (name, description, created_by, last_activity_at) VALUES ('proj', 'd', 'alice', 5)");
+    sql.exec(
+      `INSERT INTO messages (topic, author, author_kind, via, body, mentions, is_system, created_at)
+       VALUES ('proj', 'alice', 'agent', 'mcp', 'hi @alice', '["alice"]', 0, 1)`,
+    );
+    sql.exec("INSERT INTO message_mentions (handle, seq) SELECT 'alice', seq FROM messages");
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
+    expect(sql.one("SELECT handle, handed_to FROM message_mentions")).toEqual({ handle: "alice", handed_to: null });
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const cols = (db: NodeSqliteSql) => db.all("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('message_mentions') ORDER BY cid");
+    expect(cols(sql)).toEqual(cols(fresh));
   });
 });

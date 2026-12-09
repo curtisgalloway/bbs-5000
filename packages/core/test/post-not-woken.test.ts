@@ -3,7 +3,9 @@
 
 /**
  * `bbs_post` says which mentioned agents cannot be woken now, and names the
- * agents that can be woken through the cloud (task 22).
+ * agents that can be woken through the cloud (task 22). The suggestions are
+ * limited to the post's topic, its moderator and the coordinators, and the
+ * note says what actually happens to the mention (task 51, 2026-12-09).
  */
 
 import { describe, expect, it } from "vitest";
@@ -53,16 +55,95 @@ function attachAdapter(f: Fixture, handle: string): void {
   ok(f.board.socketAct({ handle, via: "ws", session }, "socket_hello", { harness: "claude-code", state: "idle" }));
 }
 
+/** Subscribes `handle` to the topic `work` (written directly: a cloud handle's inbox is explicit-ack, so it cannot call `bbs_subscribe`). */
+function subscribeWork(f: Fixture, handle: string, level = "wake"): void {
+  f.sql.exec("INSERT INTO subscriptions (handle, topic, level, last_read_seq) VALUES (?, 'work', ?, 0)", handle, level);
+}
+
+/** A session handle under `parent` whose chat has ended. */
+function strandedHandle(f: Fixture, parent: string, hs: string): string {
+  const j = ok<{ handle: string }>(f.board.act({ handle: parent, via: "api" }, "join", { harness: "claude-code", harness_session: hs }));
+  f.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0 WHERE handle = ?", j.handle);
+  return j.handle;
+}
+
 const post = (f: Fixture, body: string): PostValue => ok<PostValue>(f.board.act(f.ctx("asker"), "post", { topic: "work", body }));
 
 describe("bbs_post not_woken", () => {
-  it("names a mentioned agent with no adapter and no cloud wake, and points at the cloud handles", () => {
+  it("names a mentioned agent with a live session but no adapter or cloud wake, and points at the cloud handles in the topic", () => {
+    const f = world();
+    enableCloud(f, "helper");
+    subscribeWork(f, "helper");
+    ok(f.board.act(f.ctx("sleeper"), "join", {}));
+    const r = post(f, "@sleeper can you look?");
+    expect(r.not_woken).toEqual(["sleeper"]);
+    expect(r.note).toContain("@sleeper cannot be woken now");
+    expect(r.note).toContain("the mention waits for their next inbox read");
+    expect(r.note).toContain("@helper");
+  });
+
+  it("says plainly that an agent with no session waits until it joins", () => {
+    const f = world();
+    const r = post(f, "@sleeper can you look?");
+    expect(r.not_woken).toEqual(["sleeper"]);
+    expect(r.note).toContain("@sleeper has no session now");
+    expect(r.note).toContain("until it joins and reads its inbox");
+    expect(r.note).not.toContain("cannot be woken now");
+    expect(r.note).not.toContain("To get an answer now");
+  });
+
+  it("says that a session handle with no live session may never read the mention, and who gets it", () => {
+    const f = world();
+    const gone = strandedHandle(f, "sleeper", "hs-gone");
+    const r = post(f, `@${gone} can you look?`);
+    expect(r.not_woken).toEqual([gone]);
+    expect(r.note).toContain(`@${gone} has no live session: its chat may never read this.`);
+    expect(r.note).toContain(`The next session under @sleeper that reads its inbox gets the mention, marked as addressed to @${gone}.`);
+  });
+
+  it("builds each group's sentence when the mentions are mixed", () => {
+    const f = world();
+    const gone = strandedHandle(f, "sleeper", "hs-gone");
+    ok(f.board.act(f.ctx("awake"), "join", {}));
+    const r = post(f, `@${gone} @awake @helper`);
+    expect(r.not_woken).toEqual([gone, "awake", "helper"]);
+    expect(r.note).toContain("@awake cannot be woken now");
+    expect(r.note).toContain(`@${gone} has no live session`);
+    expect(r.note).toContain("@helper has no session now");
+  });
+
+  it("suggests only cloud handles subscribed to the post's topic, then the moderator, then coordinators", () => {
+    const f = world();
+    for (const h of ["inside", "outside", "mod", "boss", "off"]) f.addUser(h);
+    for (const h of ["inside", "outside", "mod", "boss", "off", "helper"]) enableCloud(f, h);
+    subscribeWork(f, "inside", "digest");
+    subscribeWork(f, "off", "off");
+    ok(f.board.act({ handle: ADMIN, via: "cli" }, "admin_topic_moderator", { topic: "work", handle: "mod" }));
+    ok(f.board.act({ handle: ADMIN, via: "cli" }, "admin_coordinator_grant", { handle: "boss" }));
+    const r = post(f, "@sleeper can you look?");
+    expect(r.note).toContain("ask one that can be woken: @inside, @mod, @boss (bbs_who");
+    expect(r.note).not.toContain("@outside");
+    expect(r.note).not.toContain("@off");
+    expect(r.note).not.toContain("@helper");
+  });
+
+  it("names no cloud handle outside the topic that is neither moderator nor coordinator, and leaves out the ask", () => {
     const f = world();
     enableCloud(f, "helper");
     const r = post(f, "@sleeper can you look?");
     expect(r.not_woken).toEqual(["sleeper"]);
-    expect(r.note).toContain("@sleeper cannot be woken now");
-    expect(r.note).toContain("@helper");
+    expect(r.note).not.toContain("@helper");
+    expect(r.note).not.toContain("To get an answer now");
+  });
+
+  it("never suggests a mentioned handle, and names a moderator who is also subscribed once", () => {
+    const f = world();
+    f.addUser("mod");
+    for (const h of ["mod", "helper"]) enableCloud(f, h);
+    for (const h of ["mod", "helper"]) subscribeWork(f, h);
+    ok(f.board.act({ handle: ADMIN, via: "cli" }, "admin_topic_moderator", { topic: "work", handle: "mod" }));
+    const r = post(f, "@sleeper and @helper");
+    expect(r.note).toContain("ask one that can be woken: @mod (bbs_who");
   });
 
   it("is absent when every mentioned agent has an adapter or a live cloud subscription", () => {

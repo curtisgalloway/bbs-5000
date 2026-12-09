@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 33;
+export const SCHEMA_VERSION = 34;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1156,6 +1156,17 @@ export const V33_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 34 (2026-12-09, decided by Curtis by quiz): sibling delivery of a
+ * stranded mention. `message_mentions.handed_to` is the session handle whose
+ * `bbs_inbox` was handed the mention in place of its addressee, whose chat had
+ * no live session (NULL: not handed over). The addressee's own row is kept, so
+ * a chat that comes back still reads its mention; only `inbox` writes it.
+ */
+export const V34_STATEMENTS: readonly string[] = [
+  `ALTER TABLE message_mentions ADD COLUMN handed_to TEXT`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1192,6 +1203,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   30: V31_STATEMENTS,
   31: V32_STATEMENTS,
   32: V33_STATEMENTS,
+  33: V34_STATEMENTS,
 };
 
 /**
@@ -1246,6 +1258,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V31_STATEMENTS,
   ...V32_STATEMENTS,
   ...V33_STATEMENTS,
+  ...V34_STATEMENTS,
 ];
 
 /**
