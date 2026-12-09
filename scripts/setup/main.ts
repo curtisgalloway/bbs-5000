@@ -119,6 +119,7 @@ const outcome = await runSetup(
     ...(parsed.requireApproval ? { requireApproval: true } : {}),
     ...(parsed.approverAllowSynced ? { approverAllowSynced: true } : {}),
     ...(parsed.keepAdmin ? { keepAdmin: true } : {}),
+    ...(parsed.appleAppIds ? { appleAppIds: parsed.appleAppIds } : {}),
     repoRoot,
     cliConfigPath: configPath(process.env),
   },

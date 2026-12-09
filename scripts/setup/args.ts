@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const USAGE =
-  "usage: npm run setup -- [--domain <name>] [--handle <name>] [--dry-run] [--rotate-admin-token | --keep-admin] [--change-hosts] [--link-cli] [--require-approval [--approver-allow-synced]] [--json]";
+  "usage: npm run setup -- [--domain <name>] [--handle <name>] [--dry-run] [--rotate-admin-token | --keep-admin] [--change-hosts] [--link-cli] [--require-approval [--approver-allow-synced]] [--apple-app-ids <TEAMID.bundle.id,...>] [--json]";
 
 export interface Parsed {
   domain?: string;
@@ -16,6 +16,8 @@ export interface Parsed {
   requireApproval?: true;
   /** Let a passkey that syncs between devices approve too. Present only when given, with `--require-approval`. */
   approverAllowSynced?: true;
+  /** Native apps that may use the web host's passkeys (`BBS_APPLE_APP_IDS`). Present only when given. */
+  appleAppIds?: string;
   /** Deploy without touching or checking the admin credential, from a machine that holds no token. Present only when given. */
   keepAdmin?: true;
 }
@@ -42,6 +44,15 @@ export function parseArgs(argv: readonly string[]): Parsed | string {
       const v = value("--domain");
       if (!v) return `--domain needs a value\n${USAGE}`;
       out.domain = v;
+    } else if (a === "--apple-app-ids" || a.startsWith("--apple-app-ids=")) {
+      const v = value("--apple-app-ids");
+      if (!v) return `--apple-app-ids needs a value\n${USAGE}`;
+      const ids = v.split(",").map((s) => s.trim());
+      // A 10-character Apple team id, a dot, then a bundle id with at least one dot.
+      if (!ids.every((id) => /^[A-Z0-9]{10}\.[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(id))) {
+        return `--apple-app-ids takes TEAMID.bundle.id, comma-separated (for example ABCDE12345.com.example.bbs)\n${USAGE}`;
+      }
+      out.appleAppIds = ids.join(",");
     } else if (a === "--handle" || a.startsWith("--handle=")) {
       const v = value("--handle");
       if (!v) return `--handle needs a value\n${USAGE}`;

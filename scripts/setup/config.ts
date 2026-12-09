@@ -65,6 +65,9 @@ const GENERATED_HEADER = [
  * `BBS_APPROVER_ALLOW_SYNCED` (each `"1"`): the board then requires a passkey's
  * approval for the gated human-only actions (design §12). With neither flag the
  * vars are left out, so a redeploy without the flag turns approval off.
+ * `appleAppIds` becomes the plain var `BBS_APPLE_APP_IDS`: the native apps
+ * (`TEAMID.bundle.id`, comma-separated) the web host lists in its
+ * apple-app-site-association, so they may use its passkeys. Left out when not given.
  */
 export function generateConfig(
   checkedIn: string,
@@ -72,6 +75,7 @@ export function generateConfig(
   buildId?: string,
   commit?: string,
   approval: { required?: boolean | undefined; allowSynced?: boolean | undefined } = {},
+  appleAppIds?: string,
 ): Record<string, unknown> {
   const base = parseJsonc(checkedIn);
   const extra: Record<string, string> = {
@@ -79,6 +83,7 @@ export function generateConfig(
     ...(commit === undefined ? {} : { BBS_GIT_COMMIT: commit }),
     ...(approval.required ? { BBS_REQUIRE_APPROVAL: "1" } : {}),
     ...(approval.required && approval.allowSynced ? { BBS_APPROVER_ALLOW_SYNCED: "1" } : {}),
+    ...(appleAppIds ? { BBS_APPLE_APP_IDS: appleAppIds } : {}),
   };
   const withBuild: Record<string, unknown> =
     Object.keys(extra).length === 0 ? base : { ...base, vars: { ...(base.vars as Record<string, unknown> | undefined), ...extra } };

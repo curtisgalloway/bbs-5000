@@ -21,6 +21,16 @@ describe("argument parsing", () => {
     });
   });
 
+  it("reads --apple-app-ids as a checked, comma-separated list", () => {
+    expect(parseArgs(["--apple-app-ids", "ABCDE12345.com.example.bbs, FGHIJ67890.org.example.app"])).toMatchObject({
+      appleAppIds: "ABCDE12345.com.example.bbs,FGHIJ67890.org.example.app",
+    });
+    expect(parseArgs(["--apple-app-ids=ABCDE12345.com.example.bbs"])).toMatchObject({ appleAppIds: "ABCDE12345.com.example.bbs" });
+    expect(parseArgs(["--apple-app-ids"])).toMatch(/needs a value/);
+    expect(parseArgs(["--apple-app-ids", "abc.com.example"])).toMatch(/TEAMID\.bundle\.id/);
+    expect(parseArgs([])).not.toHaveProperty("appleAppIds");
+  });
+
   it("reads --require-approval and --approver-allow-synced; the second needs the first", () => {
     expect(parseArgs(["--require-approval"])).toEqual({
       handle: "admin",

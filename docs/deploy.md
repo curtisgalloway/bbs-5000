@@ -343,13 +343,15 @@ carries. `--off` and the state are not gated.
 
 A native iPhone, iPad or Mac app can sign in to the board with the same passkeys
 as the web view, if the web host lists it in its `apple-app-site-association`.
-Set the Worker var `BBS_APPLE_APP_IDS` to the app's id (the 10-character Apple
-team id, a dot, the bundle id; several separated by commas), for example in the
-`vars` of your `wrangler.deploy.jsonc`:
+Deploy with `--apple-app-ids` and the app's id (the 10-character Apple team id,
+a dot, the bundle id; several separated by commas):
 
-```jsonc
-"vars": { "BBS_APPLE_APP_IDS": "ABCDE12345.com.example.bbs" }
+```bash
+npm run setup -- --domain example.com --handle <you> --apple-app-ids ABCDE12345.com.example.bbs
 ```
+
+Setup writes it as the Worker var `BBS_APPLE_APP_IDS`. Like the approval flags, a
+redeploy without the flag leaves the var out, so give it on every deploy.
 
 The web host then serves `/.well-known/apple-app-site-association` with
 `{"webcredentials":{"apps":[...]}}`; without the var that path is a 404. The ids
