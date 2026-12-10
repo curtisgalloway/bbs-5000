@@ -137,7 +137,8 @@ export const approvalFinish: ActionDef = {
     )[0];
     if (!spent) throw denied("approval_not_pending", "not_found");
     const count = Number(p.sign_count ?? 0);
-    if (!moveSignCount(tx, passkey, count, p.backup_state === true, tx.approval)) {
+    // A Shoephone approval (item 18) is signed by a pinned device key, not a stored passkey: no sign count to move.
+    if (p.shoephone !== true && !moveSignCount(tx, passkey, count, p.backup_state === true, tx.approval)) {
       const there = tx.sql.one("SELECT 1 AS x FROM passkeys WHERE id = ? AND handle = ?", passkey, tx.actor.handle);
       throw denied(there ? "approval_sign_count_not_increasing" : "approval_unknown_credential");
     }

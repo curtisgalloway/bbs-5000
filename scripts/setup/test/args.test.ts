@@ -65,3 +65,11 @@ describe("argument parsing", () => {
     expect(parseArgs(["--handle="])).toMatch(/needs a value/);
   });
 });
+
+describe("--shoephone", () => {
+  it("takes a file, only with --require-approval", () => {
+    expect(parseArgs(["--require-approval", "--shoephone", "approvers.json"])).toMatchObject({ shoephoneFile: "approvers.json" });
+    expect(parseArgs(["--shoephone", "approvers.json"])).toMatch(/only means something with --require-approval/);
+    expect(parseArgs(["--require-approval", "--shoephone"])).toMatch(/needs a file/);
+  });
+});

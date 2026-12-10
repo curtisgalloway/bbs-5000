@@ -615,6 +615,15 @@ on: that is unchanged. The design is in
   the device with the passkey, compare the match code, and use the security key. The command
   finishes when the approval arrives; if it expires (5 minutes) it exits 20 and nothing was
   done, and if it is declined with the request's link it exits 11 and nothing was done. A connector's consent page asks for the security key right after "Approve".
+- **Approving on the phone with Shoephone:** add `--shoephone <file>` (with
+  `--require-approval`). The file is `{ "origin": "https://<shoephone host>", "approvers": [...] }`,
+  where `approvers` is copied from the Shoephone daemon's `GET /api/status`. Setup writes the
+  vars `BBS_SHOEPHONE_ORIGIN` and `BBS_SHOEPHONE_APPROVERS`. The daemon must list the board
+  in its config (`[attest.bbs-5000] description = "..."`). Then each gated `bbs` command asks on
+  the phone through `shoephone attest`, and the board checks the phone's signature against the
+  pinned key; the passkey link is only the fallback. No passkey is needed for these approvals,
+  so the order above (register a passkey first) is needed only if you also want the fallback.
+  Re-enrolling the phone in Shoephone means copying the new `approvers` and deploying again.
 - **Recovery:** if the approving passkey is lost, deploy again **without** `--require-approval`
   (setup writes the config fresh every run, so the var is gone); the gated actions work as
   before, and you can register a new passkey and turn approval on again.

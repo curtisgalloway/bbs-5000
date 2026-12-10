@@ -12,6 +12,7 @@
  * `BBS_TOKEN` override its fields. Tokens are never read from argv.
  */
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -131,6 +132,30 @@ export interface Io {
    * ask (`web-login`) know they may not.
    */
   ask?(prompt: string): Promise<string | undefined>;
+  /**
+   * Run `shoephone` with these arguments and this text on stdin, its stderr
+   * going straight to the person (it prints the match code). `"missing"` when
+   * the program is not installed. Absent in tests that do not need it: then
+   * approvals go to the passkey page only.
+   */
+  shoephone?(args: string[], stdin: string): Promise<{ code: number | null; stdout: string } | "missing">;
+}
+
+/** The real `shoephone` runner for `Io.shoephone`: `$SHOEPHONE_BIN` or `shoephone` on the PATH. */
+export function spawnShoephone(env: NodeJS.ProcessEnv): NonNullable<Io["shoephone"]> {
+  return (args, stdin) =>
+    new Promise((resolve) => {
+      const child = spawn(env.SHOEPHONE_BIN || "shoephone", args, { stdio: ["pipe", "pipe", "inherit"] });
+      let stdout = "";
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (d: string) => {
+        if (stdout.length < 1_000_000) stdout += d;
+      });
+      child.on("error", (err: NodeJS.ErrnoException) => resolve(err.code === "ENOENT" ? "missing" : { code: null, stdout: "" }));
+      child.on("close", (code) => resolve({ code, stdout }));
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(stdin);
+    });
 }
 
 const HELP = () =>
@@ -531,6 +556,62 @@ interface ApprovalRequired {
   match_code: string;
   url?: string;
   expires_at?: string;
+  /** The statement for the Shoephone app (design §12 item 18), when the board takes Shoephone approvals. */
+  shoephone?: { service: string; fields: { key: string; value: string }[]; service_nonce: string };
+}
+
+/** `shoephone attest` exit status for "declined or timed out" (its band 12). */
+const SHOEPHONE_DENIED = 12;
+
+/**
+ * Ask for the approval on the person's phone through `shoephone attest`, and
+ * hand the phone's signed assertion to the board. `approved`: the board took
+ * it. `declined`: the person said no on the phone, or let it time out.
+ * `fallback`: Shoephone could not ask (not installed, daemon unreachable,
+ * busy, cooling down) or the board refused the assertion; the passkey page
+ * still works, so the caller offers it.
+ */
+async function approveWithShoephone(config: Config, pending: ApprovalRequired, io: Io): Promise<"approved" | "declined" | "fallback"> {
+  const offer = pending.shoephone;
+  if (!offer || !io.shoephone) return "fallback";
+  const field = (k: string) => offer.fields.find((f) => f.key === k)?.value;
+  const what = [field("action"), field("user") ?? field("topic") ?? field("agent")].filter((x) => x !== undefined).join(" ");
+  const reason = `BBS-5000 asks you to approve ${what || "an admin action"}`.slice(0, 200);
+  io.err("bbs: asking for approval on your phone (Shoephone)...");
+  const ran = await io.shoephone(
+    ["attest", offer.service, "--statement", "-", "--reason", reason, "--json"],
+    JSON.stringify({ fields: offer.fields, service_nonce: offer.service_nonce }),
+  );
+  if (ran === "missing") {
+    io.err("bbs: shoephone is not installed here");
+    return "fallback";
+  }
+  if (ran.code === SHOEPHONE_DENIED) return "declined";
+  let answer: { state?: unknown; nonce?: unknown; assertion?: unknown } = {};
+  try {
+    answer = JSON.parse(ran.stdout) as typeof answer;
+  } catch {
+    // Below: not approved.
+  }
+  if (ran.code !== 0 || answer.state !== "approved") {
+    io.err(`bbs: Shoephone could not ask (exit ${ran.code ?? "signal"})`);
+    return "fallback";
+  }
+  const res = await fetch(`${config.url}/api/approval/shoephone`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-bbs-client": "cli" },
+    body: JSON.stringify({ approval: pending.approval, nonce: answer.nonce, assertion: answer.assertion }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  let body: { ok?: unknown; error?: { code?: string; message?: string } } = {};
+  try {
+    body = JSON.parse(await res.text()) as typeof body;
+  } catch {
+    // Below: refused.
+  }
+  if (body.ok === true) return "approved";
+  io.err(`bbs: the board refused the phone's approval: ${body.error?.message ?? `HTTP ${res.status}`}`);
+  return "fallback";
 }
 
 function isApprovalRequired(v: unknown): v is ApprovalRequired {
@@ -565,9 +646,18 @@ async function waitForApproval(
   clock: Clock,
   where: string,
 ): Promise<{ ok: true; action: string } | { ok: false; code: number }> {
-  io.err(`bbs: this board needs a passkey's approval. Match code: ${pending.match_code} (the approving page shows the same code).`);
-  io.err(`bbs: approve with your security key ${where}${pending.url ? `: ${pending.url}` : ""}`);
-  io.err("bbs: waiting for approval...");
+  const viaPhone = await approveWithShoephone(config, pending, io);
+  if (viaPhone === "declined") {
+    io.err("bbs: not approved on the phone (declined or timed out); nothing done");
+    return { ok: false, code: EXIT.declined };
+  }
+  if (viaPhone === "approved") io.err("bbs: approved on the phone.");
+  else {
+    if (pending.shoephone && io.shoephone) io.err("bbs: falling back to a passkey approval.");
+    io.err(`bbs: this board needs a passkey's approval. Match code: ${pending.match_code} (the approving page shows the same code).`);
+    io.err(`bbs: approve with your security key ${where}${pending.url ? `: ${pending.url}` : ""}`);
+    io.err("bbs: waiting for approval...");
+  }
   const until = (pending.expires_at !== undefined ? Date.parse(pending.expires_at) : clock.now() + 10 * 60_000) + APPROVAL_GRACE_MS;
   const fail = (message: string): { ok: false; code: number } => {
     io.err(`bbs: ${message}; nothing done`);

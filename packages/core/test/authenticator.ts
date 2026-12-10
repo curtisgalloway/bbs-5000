@@ -143,6 +143,11 @@ export class SoftwareAuthenticator {
     return new SoftwareAuthenticator(alg, pair.privateKey, await crypto.subtle.exportKey("jwk", pair.publicKey), o);
   }
 
+  /** The credential's public key as a JWK (what Shoephone's `status` lists). */
+  publicJwk(): JsonWebKey {
+    return { ...this.#jwk };
+  }
+
   /** The credential's public key as a COSE_Key. */
   cose(): Uint8Array {
     const j = this.#jwk;
