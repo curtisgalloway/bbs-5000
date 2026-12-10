@@ -14,6 +14,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { configPath, run as bbs } from "../../packages/cli/src/main.ts";
 import { parseArgs } from "./args.ts";
+import { parseShoephone, type ShoephoneVars } from "./config.ts";
 import { EXIT, runSetup, type Deps, type RunResult, type WhoamiResult } from "./setup.ts";
 
 function realRun(cmd: string, args: readonly string[], opts: { stdin?: string; cwd: string }): Promise<RunResult> {
@@ -80,6 +81,23 @@ if (typeof parsed === "string") {
   process.exit(EXIT.usage);
 }
 
+let shoephone: ShoephoneVars | undefined;
+if (parsed.shoephoneFile) {
+  let text: string;
+  try {
+    text = readFileSync(parsed.shoephoneFile, "utf8");
+  } catch {
+    process.stderr.write(`setup: cannot read ${parsed.shoephoneFile}\n`);
+    process.exit(EXIT.usage);
+  }
+  const read = parseShoephone(text);
+  if (typeof read === "string") {
+    process.stderr.write(`setup: ${read}\n`);
+    process.exit(EXIT.usage);
+  }
+  shoephone = read;
+}
+
 const toStderr = parsed.json;
 const deps: Deps = {
   run: realRun,
@@ -120,6 +138,7 @@ const outcome = await runSetup(
     ...(parsed.approverAllowSynced ? { approverAllowSynced: true } : {}),
     ...(parsed.keepAdmin ? { keepAdmin: true } : {}),
     ...(parsed.appleAppIds ? { appleAppIds: parsed.appleAppIds } : {}),
+    ...(shoephone ? { shoephone } : {}),
     repoRoot,
     cliConfigPath: configPath(process.env),
   },

@@ -1110,3 +1110,114 @@ describe("attachments (issue #61)", () => {
     expect(String(err.mock.calls[0]?.[0])).toContain("not_found");
   });
 });
+
+describe("approval on the phone through Shoephone (design §12 item 18)", () => {
+  const env = { BBS_URL: "http://board.test", BBS_TOKEN: "t" };
+  const START = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const offer = {
+    service: "bbs-5000",
+    fields: [
+      { key: "action", value: "admin_user_add" },
+      { key: "handle", value: "curtis" },
+      { key: "user", value: "newbie" },
+    ],
+    service_nonce: "board-nonce-0123456789abcdef",
+  };
+  const required = {
+    status: "approval_required",
+    approval: "secret-approval-id",
+    match_code: "K7M2QX",
+    url: "https://app.example/approve#secret-approval-id",
+    expires_at: new Date(START + 5 * 60_000).toISOString(),
+    shoephone: offer,
+  };
+  const approved = { state: "approved", nonce: "ab".repeat(32), assertion: { id: "cred", response: {} }, device: "phone" };
+
+  function clock() {
+    let t = START;
+    return { now: () => t, sleep: async (ms: number) => void (t += ms) };
+  }
+
+  function board(shoephoneAnswer: Record<string, unknown> = { ok: true, value: { status: "approved", action: "admin_user_add" } }) {
+    const sent: { path: string; args: Record<string, unknown>; auth: string | null }[] = [];
+    let calls = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      const headers = new Headers(init.headers);
+      sent.push({ path, args: JSON.parse(String(init.body)) as Record<string, unknown>, auth: headers.get("authorization") });
+      if (path === "/api/bbs_admin_user_add") {
+        return new Response(JSON.stringify(calls++ === 0 ? { ok: true, value: required } : { ok: true, value: { handle: "newbie", token: "bbs_secret" } }));
+      }
+      if (path === "/api/approval/shoephone") return new Response(JSON.stringify(shoephoneAnswer), { status: shoephoneAnswer.ok ? 200 : 403 });
+      if (path === "/api/bbs_approval_status") {
+        return new Response(JSON.stringify({ ok: true, value: { status: shoephoneAnswer.ok ? "approved" : "pending", action: "admin_user_add", match_code: "K7M2QX" } }));
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+    return sent;
+  }
+
+  function io(answer: { code: number | null; stdout: string } | "missing") {
+    const out: string[] = [];
+    const err: string[] = [];
+    const ran: { args: string[]; stdin: string }[] = [];
+    return {
+      io: {
+        out: (t: string) => void out.push(t),
+        err: (t: string) => void err.push(t),
+        shoephone: async (args: string[], stdin: string) => {
+          ran.push({ args, stdin });
+          return answer;
+        },
+      },
+      out,
+      err,
+      ran,
+    };
+  }
+
+  it("sends the board's statement to shoephone attest, posts the phone's assertion, and finishes with no passkey link", async () => {
+    const sent = board();
+    const t = io({ code: 0, stdout: JSON.stringify(approved) });
+    expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(0);
+    expect(t.ran).toHaveLength(1);
+    expect(t.ran[0]?.args.slice(0, 4)).toEqual(["attest", "bbs-5000", "--statement", "-"]);
+    expect(t.ran[0]?.args).toContain("--json");
+    expect(JSON.parse(t.ran[0]?.stdin ?? "")).toEqual({ fields: offer.fields, service_nonce: offer.service_nonce });
+    const posted = sent.find((s) => s.path === "/api/approval/shoephone");
+    expect(posted?.args).toEqual({ approval: "secret-approval-id", nonce: approved.nonce, assertion: approved.assertion });
+    // The proof is the secret id and the phone's signature: the admin token is not sent with it.
+    expect(posted?.auth).toBeNull();
+    expect(sent.at(-1)).toMatchObject({ path: "/api/bbs_admin_user_add", args: { handle: "newbie", approval: "secret-approval-id" } });
+    expect(JSON.parse(t.out[0] ?? "")).toEqual({ handle: "newbie", token: "bbs_secret" });
+    const said = t.err.join("\n");
+    expect(said).toContain("approved on the phone");
+    expect(said).not.toContain("https://app.example/approve");
+  });
+
+  it("a decline or timeout on the phone exits 11 and does nothing more", async () => {
+    const sent = board();
+    const t = io({ code: 12, stdout: "" });
+    expect(await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock())).toBe(11);
+    expect(sent.map((s) => s.path)).toEqual(["/api/bbs_admin_user_add"]);
+    expect(t.out).toEqual([]);
+  });
+
+  it("falls back to the passkey link when shoephone is missing, cannot ask, or the board refuses the assertion", async () => {
+    for (const [answer, boardAnswer] of [
+      ["missing", undefined],
+      [{ code: 4, stdout: "" }, undefined],
+      [{ code: 0, stdout: JSON.stringify(approved) }, { ok: false, error: { code: "forbidden", message: "that passkey was not accepted" } }],
+    ] as const) {
+      board(boardAnswer as Record<string, unknown> | undefined);
+      // The status poll answers pending forever here, so the wait ends at expiry (exit 20).
+      const t = io(answer as { code: number | null; stdout: string } | "missing");
+      const code = await run(["admin", "user", "add", "newbie"], env, t.io, undefined, clock());
+      const said = t.err.join("\n");
+      expect(said).toContain("falling back to a passkey approval");
+      expect(said).toContain("https://app.example/approve#secret-approval-id");
+      expect(code).toBe(boardAnswer ? 20 : 0);
+      vi.unstubAllGlobals();
+    }
+  });
+});

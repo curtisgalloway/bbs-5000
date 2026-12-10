@@ -289,6 +289,12 @@ export const APPROVAL_START_PATH = "/api/web/approval/start";
 export const APPROVAL_FINISH_PATH = "/api/web/approval/finish";
 /** A person declines a request (issue #18): the same rules, and the secret approval id alone is the proof. */
 export const APPROVAL_DECLINE_PATH = "/api/web/approval/decline";
+/**
+ * The Shoephone app's approval (design §12 item 18), posted by the person's CLI:
+ * served on both hosts, no credential (the secret approval id and the phone's
+ * signature are the proof), JSON only.
+ */
+export const APPROVAL_SHOEPHONE_PATH = "/api/approval/shoephone";
 /** The page that approves a request with a passkey; the secret id rides in the URL fragment, which is never sent to a server. */
 export const APPROVE_PAGE_PATH = "/approve";
 /** The page's signed-in check: answers without a credential, and without the board when there is no cookie. */
@@ -447,7 +453,12 @@ export function summarizeUserAgent(userAgent: string | null): string {
  * protection off), for `BBS_APPROVER_ALLOW_SYNCED` as off (the weaker setting),
  * each with a warning.
  */
-export function approvalFromEnv(env: { BBS_REQUIRE_APPROVAL?: string | undefined; BBS_APPROVER_ALLOW_SYNCED?: string | undefined }): { required: boolean; allowSynced: boolean } {
+export function approvalFromEnv(env: {
+  BBS_REQUIRE_APPROVAL?: string | undefined;
+  BBS_APPROVER_ALLOW_SYNCED?: string | undefined;
+  BBS_SHOEPHONE_ORIGIN?: string | undefined;
+  BBS_SHOEPHONE_APPROVERS?: string | undefined;
+}): { required: boolean; allowSynced: boolean; shoephone?: { origin: string; approvers: unknown[] } } {
   const flag = (name: string, value: string | undefined, whenUnclear: boolean): boolean => {
     const v = value?.trim();
     if (v === undefined || v === "" || v === "0") return false;
@@ -458,5 +469,33 @@ export function approvalFromEnv(env: { BBS_REQUIRE_APPROVAL?: string | undefined
   return {
     required: flag("BBS_REQUIRE_APPROVAL", env.BBS_REQUIRE_APPROVAL, true),
     allowSynced: flag("BBS_APPROVER_ALLOW_SYNCED", env.BBS_APPROVER_ALLOW_SYNCED, false),
+    ...shoephoneFromEnv(env),
   };
+}
+
+/**
+ * The Shoephone approver settings (design §12 item 18) from their two vars:
+ * the daemon's origin and the pinned approver keys as JSON (Shoephone's
+ * `approvers` list). Both or neither; anything unreadable is left out with a
+ * warning, so the board falls back to passkeys rather than failing to start.
+ * The core checks each key's shape again.
+ */
+export function shoephoneFromEnv(env: { BBS_SHOEPHONE_ORIGIN?: string | undefined; BBS_SHOEPHONE_APPROVERS?: string | undefined }): {
+  shoephone?: { origin: string; approvers: unknown[] };
+} {
+  const origin = env.BBS_SHOEPHONE_ORIGIN?.trim();
+  const approvers = env.BBS_SHOEPHONE_APPROVERS?.trim();
+  if (!origin && !approvers) return {};
+  if (!origin || !approvers) {
+    console.warn("BBS_SHOEPHONE_ORIGIN and BBS_SHOEPHONE_APPROVERS go together; Shoephone approval is off");
+    return {};
+  }
+  try {
+    const list = JSON.parse(approvers) as unknown;
+    if (!Array.isArray(list)) throw new TypeError("not a list");
+    return { shoephone: { origin, approvers: list } };
+  } catch {
+    console.warn("BBS_SHOEPHONE_APPROVERS is not a JSON list; Shoephone approval is off");
+    return {};
+  }
 }

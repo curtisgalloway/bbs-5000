@@ -104,7 +104,18 @@ import {
   whoami,
 } from "./actions/human-admin.ts";
 import { adminStatus } from "./actions/admin-status.ts";
-import { approvals, approvalStartOptions, approvalStatus, checkApproval, findApproval, isOpen, pollApprovalId } from "./actions/approval.ts";
+import {
+  approvals,
+  approvalStartOptions,
+  approvalStatus,
+  checkApproval,
+  checkShoephoneApproval,
+  findApproval,
+  isOpen,
+  pollApprovalId,
+  validShoephone,
+  type ApprovalChecked,
+} from "./actions/approval.ts";
 import { approvalDecline } from "./actions/approval-decline.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
 import { inbox, post, read } from "./actions/messages.ts";
@@ -531,7 +542,11 @@ export class Board implements AuditExporter, ColdExporter {
     this.#sha256Bytes = options.sha256Bytes ?? sha256Bytes;
     this.#runtime = options.runtime;
     this.#server = serverInfo(options.server);
-    this.#approval = { required: options.approval?.required === true, allowSynced: options.approval?.allowSynced === true };
+    this.#approval = {
+      required: options.approval?.required === true,
+      allowSynced: options.approval?.allowSynced === true,
+      shoephone: validShoephone(options.approval?.shoephone),
+    };
     this.config = { ...DEFAULT_CONFIG, ...options.config };
     const problem = validateConfig(this.config);
     if (problem) throw new RangeError(`invalid board config: ${problem}`);
@@ -1055,8 +1070,41 @@ export class Board implements AuditExporter, ColdExporter {
     source?: string | undefined;
     requestId?: string | undefined;
   }): Promise<ActResult<Record<string, unknown>>> {
-    const source = (info.source ?? "unknown").slice(0, MAX_SOURCE_LENGTH);
     this.flushAuthWindows();
+    const env = { sql: this.#sql, sha256: this.#sha256, now: this.#now(), config: this.config, approval: this.#approval };
+    const checked = await checkApproval(env, { ...info, approval: info.approval ?? "" });
+    return this.#finishChecked(checked, info, "/api/web/approval/finish", "web");
+  }
+
+  /**
+   * The Shoephone app's assertion for an approval (`POST /api/approval/shoephone`,
+   * design §12 item 18), posted by the person's CLI after `shoephone attest`.
+   * The checks need Web Crypto and are reads (`checkShoephoneApproval`); then
+   * the same synchronous write as a passkey's finish, audited under the gated
+   * action's own name as the person, `via = cli`, with `passkey` naming the
+   * Shoephone device. Refusals go through the failed sign-in guards.
+   */
+  async approvalShoephone(info: {
+    approval: string | undefined;
+    nonce: unknown;
+    assertion: unknown;
+    source?: string | undefined;
+    requestId?: string | undefined;
+  }): Promise<ActResult<Record<string, unknown>>> {
+    this.flushAuthWindows();
+    const env = { sql: this.#sql, sha256: this.#sha256, now: this.#now(), config: this.config, approval: this.#approval };
+    const checked = await checkShoephoneApproval(env, { approval: info.approval ?? "", nonce: info.nonce, assertion: info.assertion });
+    return this.#finishChecked(checked, info, "/api/approval/shoephone", "cli");
+  }
+
+  /** The write half shared by a passkey's and a Shoephone approval's finish. */
+  #finishChecked(
+    checked: ApprovalChecked,
+    info: { source?: string | undefined; requestId?: string | undefined },
+    endpoint: string,
+    via: "web" | "cli",
+  ): ActResult<Record<string, unknown>> {
+    const source = (info.source ?? "unknown").slice(0, MAX_SOURCE_LENGTH);
     const deny = (
       reason: string,
       message?: string,
@@ -1067,13 +1115,11 @@ export class Board implements AuditExporter, ColdExporter {
       return refusal(
         code ?? known.code,
         message ?? known.message,
-        this.#denySignIn(source, { via: "web", requestId: info.requestId, endpoint: "/api/web/approval/finish" }, `approval_${reason}`, ANONYMOUS_ACTOR, extra),
+        this.#denySignIn(source, { via, requestId: info.requestId, endpoint }, `approval_${reason}`, ANONYMOUS_ACTOR, extra),
       );
     };
-    const env = { sql: this.#sql, sha256: this.#sha256, now: this.#now(), config: this.config, approval: this.#approval };
-    const checked = await checkApproval(env, { ...info, approval: info.approval ?? "" });
     if (!checked.ok) return deny(checked.reason, undefined, checked.extra);
-    const ctx: CallContext = { handle: checked.handle, via: "web", requestId: info.requestId };
+    const ctx: CallContext = { handle: checked.handle, via, requestId: info.requestId };
     const r = this.#run(ctx, checked.action, approvalFinish, checked.write, () => this.#loadActor(ctx), {
       userCall: true,
       // A refusal here is counted by the guards below, not given a row of its own.
@@ -2856,6 +2902,10 @@ function approvalRefusal(reason: string): { code: ErrorCode; message: string } {
       return { code: "forbidden", message: "you have no passkey left that can approve this" };
     case "passkey_synced":
       return { code: "forbidden", message: "this board accepts only a device-bound passkey for approvals, and that passkey can sync between devices" };
+    case "shoephone_off":
+      return { code: "not_found", message: "this board does not take Shoephone approvals; approve with a passkey at the link" };
+    case "shoephone_unavailable":
+      return { code: "forbidden", message: "this request cannot be shown in Shoephone; approve with a passkey at the link" };
     case "passkey_barred":
       return { code: "forbidden", message: "that passkey was registered while approval was required, so it cannot approve; register it again while approval is off" };
     default:

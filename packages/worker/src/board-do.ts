@@ -88,6 +88,9 @@ export interface Env extends AuditEnv, ReceiverEnv {
   BBS_REQUIRE_APPROVAL?: string;
   /** `1`: a passkey that syncs between devices may approve too (a stopgap; needs `BBS_REQUIRE_APPROVAL`). */
   BBS_APPROVER_ALLOW_SYNCED?: string;
+  /** Shoephone approval (design §12 item 18): the daemon's origin and the pinned approver keys (JSON). */
+  BBS_SHOEPHONE_ORIGIN?: string;
+  BBS_SHOEPHONE_APPROVERS?: string;
   /**
    * The native app's ids (`TEAMID.bundle.id`, comma-separated) that may use the web view's
    * passkeys, served at `/.well-known/apple-app-site-association` on the web host. Not a secret.
@@ -645,6 +648,19 @@ export class BoardDO extends DurableObject<Env> {
     requestId: string;
   }): Promise<ActResult<Record<string, unknown>>> {
     const result = await this.#board.approvalFinish(info);
+    await this.#syncAlarm();
+    return result;
+  }
+
+  /** The Shoephone app's assertion for an approval (item 18); see `Board.approvalShoephone`. */
+  async approvalShoephone(info: {
+    approval: string | undefined;
+    nonce: unknown;
+    assertion: unknown;
+    source: string;
+    requestId: string;
+  }): Promise<ActResult<Record<string, unknown>>> {
+    const result = await this.#board.approvalShoephone(info);
     await this.#syncAlarm();
     return result;
   }

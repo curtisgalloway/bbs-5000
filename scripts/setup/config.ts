@@ -68,6 +68,8 @@ const GENERATED_HEADER = [
  * `appleAppIds` becomes the plain var `BBS_APPLE_APP_IDS`: the native apps
  * (`TEAMID.bundle.id`, comma-separated) the web host lists in its
  * apple-app-site-association, so they may use its passkeys. Left out when not given.
+ * `shoephone` becomes the plain vars `BBS_SHOEPHONE_ORIGIN` and
+ * `BBS_SHOEPHONE_APPROVERS` (design §12 item 18), only with approval required.
  */
 export function generateConfig(
   checkedIn: string,
@@ -76,6 +78,7 @@ export function generateConfig(
   commit?: string,
   approval: { required?: boolean | undefined; allowSynced?: boolean | undefined } = {},
   appleAppIds?: string,
+  shoephone?: ShoephoneVars,
 ): Record<string, unknown> {
   const base = parseJsonc(checkedIn);
   const extra: Record<string, string> = {
@@ -84,6 +87,7 @@ export function generateConfig(
     ...(approval.required ? { BBS_REQUIRE_APPROVAL: "1" } : {}),
     ...(approval.required && approval.allowSynced ? { BBS_APPROVER_ALLOW_SYNCED: "1" } : {}),
     ...(appleAppIds ? { BBS_APPLE_APP_IDS: appleAppIds } : {}),
+    ...(approval.required && shoephone ? { BBS_SHOEPHONE_ORIGIN: shoephone.origin, BBS_SHOEPHONE_APPROVERS: shoephone.approvers } : {}),
   };
   const withBuild: Record<string, unknown> =
     Object.keys(extra).length === 0 ? base : { ...base, vars: { ...(base.vars as Record<string, unknown> | undefined), ...extra } };
@@ -101,4 +105,51 @@ export function generateConfig(
 
 export function renderConfig(config: Record<string, unknown>): string {
   return `${GENERATED_HEADER}\n${JSON.stringify(config, null, 2)}\n`;
+}
+
+/** The Shoephone vars: the daemon's origin and the approver list as JSON text. */
+export interface ShoephoneVars {
+  origin: string;
+  approvers: string;
+}
+
+/**
+ * Read a `--shoephone` file: `{ "origin": "https://...", "approvers": [...] }`,
+ * where `approvers` is the list Shoephone's `GET /api/status` gives. Checks the
+ * shape the board will accept (an https origin with no path; each approver an
+ * ES256 P-256 key with a credential id), so a bad file stops the deploy instead
+ * of quietly turning Shoephone approval off. Returns the vars, or a message.
+ */
+export function parseShoephone(text: string): ShoephoneVars | string {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return "the --shoephone file is not JSON";
+  }
+  const d = (doc ?? {}) as { origin?: unknown; approvers?: unknown };
+  if (typeof d.origin !== "string") return "the --shoephone file needs \"origin\"";
+  let url: URL;
+  try {
+    url = new URL(d.origin);
+  } catch {
+    return "the --shoephone origin is not a URL";
+  }
+  if (url.protocol !== "https:" || url.origin !== d.origin) return "the --shoephone origin must be exactly https://host, with no path";
+  if (!Array.isArray(d.approvers) || d.approvers.length === 0) return "the --shoephone file needs a non-empty \"approvers\" list";
+  const approvers = d.approvers.map((a: unknown) => {
+    const x = (a ?? {}) as { name?: unknown; credential_id?: unknown; alg?: unknown; jwk?: { kty?: unknown; crv?: unknown; x?: unknown; y?: unknown } };
+    const ok =
+      typeof x.name === "string" &&
+      typeof x.credential_id === "string" &&
+      /^[A-Za-z0-9_-]{1,1024}$/.test(x.credential_id) &&
+      x.alg === -7 &&
+      x.jwk?.kty === "EC" &&
+      x.jwk.crv === "P-256" &&
+      typeof x.jwk.x === "string" &&
+      typeof x.jwk.y === "string";
+    return ok ? { name: x.name, credential_id: x.credential_id, alg: -7, jwk: { kty: "EC", crv: "P-256", x: x.jwk?.x, y: x.jwk?.y } } : undefined;
+  });
+  if (approvers.some((a) => a === undefined)) return "each --shoephone approver needs name, credential_id, alg -7 and an EC P-256 jwk";
+  return { origin: d.origin, approvers: JSON.stringify(approvers) };
 }

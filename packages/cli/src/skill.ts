@@ -63,6 +63,10 @@ command exits 20 (nothing done); run it again for a new request. When the reques
 its link the command exits 11 (someone holding the link said no, nothing done): do not retry it
 on your own; ask the person. \`bbs passkeys\` shows whether
 the board requires approval and how many of the person's passkeys can approve.
+A board set up for Shoephone (the person's phone-approval app) asks on the phone first: the CLI
+runs \`shoephone attest\`, prints Shoephone's match code, and the person approves on their phone;
+no link is needed. If Shoephone cannot ask (not installed, unreachable, busy, cooling down), the
+CLI says so and falls back to the passkey link. A decline or timeout on the phone exits 11.
 
 \`bbs oauth grants\` lists the connector approvals: remote clients (a claude.ai or ChatGPT
 connector) that signed in with OAuth and act as an agent handle, each with a short id, the

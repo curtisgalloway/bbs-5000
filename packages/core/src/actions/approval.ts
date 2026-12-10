@@ -38,7 +38,16 @@
 import type { Sql } from "../sql.ts";
 import { asParams, reqString } from "../params.ts";
 import type { Sha256 } from "../audit.ts";
-import { denied, type ActionDef, type ActionOutcome, type ApprovalSettings, type BoardConfig, type Tx } from "../types.ts";
+import {
+  denied,
+  type ActionDef,
+  type ActionOutcome,
+  type ApprovalSettings,
+  type BoardConfig,
+  type ShoephoneApprover,
+  type ShoephoneSettings,
+  type Tx,
+} from "../types.ts";
 import { base64url } from "./common.ts";
 import {
   assertionSignatureHolds,
@@ -200,7 +209,8 @@ export interface ApprovalSpec {
  * scope; never the secret id, the nonce or the challenge.
  */
 export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
-  if (approverPasskeys(tx.sql, tx.actor.handle, tx.approval).length === 0) throw denied(NO_APPROVER);
+  // A pinned Shoephone approver is an approver too (item 18).
+  if (approverPasskeys(tx.sql, tx.actor.handle, tx.approval).length === 0 && !tx.approval.shoephone) throw denied(NO_APPROVER);
   const secret = base64url(tx.randomBytes(32));
   const nonce = base64url(tx.randomBytes(32));
   const id = `ap_${base64url(tx.randomBytes(9))}`;
@@ -238,7 +248,13 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
   armPrune(tx);
   return {
     // `approval` is the secret id for the person's own screen only, never in the audit row.
-    value: { status: "approval_required", approval: secret, match_code: matchCode, expires_at: expiresAt },
+    value: {
+      status: "approval_required",
+      approval: secret,
+      match_code: matchCode,
+      expires_at: expiresAt,
+      ...shoephoneOffer(tx.approval, JSON.stringify(spec.scope), nonce),
+    },
     audit: { targetType: "approval", targetId: id, detail: { action: spec.action, scope: spec.scope, expires_at: expiresAt } },
     auditAction: "approval_request",
   };
@@ -475,6 +491,158 @@ export async function checkApproval(
     if (err instanceof PasskeyError) {
       return { ok: false, reason: err.reason, ...(passkeyId !== undefined ? { extra: { passkey: passkeyId } } : {}) };
     }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Approval by the Shoephone app (design §12 item 18).
+//
+// The CLI hands the board's statement to `shoephone attest bbs-5000`; the
+// person approves on their phone; the CLI posts the phone's assertion here
+// with the secret approval id. The board rebuilds the statement from its own
+// stored scope and nonce, and verifies the assertion against an approver key
+// pinned at deploy time. The Shoephone daemon only relays: it never holds the
+// phone's key, so it cannot forge an approval.
+
+/** The service name the Shoephone daemon's `[attest]` table lists for this board. */
+export const SHOEPHONE_SERVICE = "bbs-5000";
+/** Shoephone's limits on a statement (its `crate::attest`). */
+const SHOEPHONE_MAX_FIELDS = 24;
+const SHOEPHONE_MAX_VALUE_BYTES = 512;
+const SHOEPHONE_RESERVED = new Set(["service", "service_nonce", "nonce"]);
+/** Characters Shoephone refuses on a line the person reads: controls, line separators, bidi marks. */
+const UNSAFE_CHAR = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+/** The deploy-time Shoephone settings, or undefined when any part is unusable (then only passkeys approve). */
+export function validShoephone(s: { origin?: unknown; approvers?: unknown } | undefined): ShoephoneSettings | undefined {
+  if (!s || typeof s.origin !== "string" || !Array.isArray(s.approvers)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(s.origin);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.origin !== s.origin) return undefined;
+  const approvers = (s.approvers as ShoephoneApprover[]).filter(
+    (a) =>
+      a !== null &&
+      typeof a === "object" &&
+      typeof a.name === "string" &&
+      /^[A-Za-z0-9_-]{1,1024}$/.test(String(a.credential_id)) &&
+      a.alg === -7 &&
+      a.jwk?.kty === "EC" &&
+      a.jwk.crv === "P-256" &&
+      typeof a.jwk.x === "string" &&
+      typeof a.jwk.y === "string",
+  ).map((a) => ({
+    name: a.name.slice(0, 40),
+    credential_id: a.credential_id,
+    alg: -7,
+    jwk: { kty: "EC", crv: "P-256", x: a.jwk.x as string, y: a.jwk.y as string },
+  }));
+  if (approvers.length === 0) return undefined;
+  return { origin: s.origin, rpId: url.hostname, approvers };
+}
+
+/**
+ * The statement's fields for a stored scope: one line per top-level key, in
+ * the scope's own order. A string is its own value (an empty one is `""`);
+ * anything else is its JSON. A character Shoephone would refuse is written as
+ * `\u{XXXX}`, so the phone shows it instead of hiding or obeying it. Undefined
+ * when the scope cannot be a statement (a key outside Shoephone's rules, too
+ * many keys, a value too long); the request is then approved by passkey only.
+ */
+export function shoephoneFields(scopeText: string): { key: string; value: string }[] | undefined {
+  const scope = JSON.parse(scopeText) as Record<string, unknown>;
+  const fields: { key: string; value: string }[] = [];
+  for (const [key, raw] of Object.entries(scope)) {
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(key) || SHOEPHONE_RESERVED.has(key)) return undefined;
+    let value = typeof raw === "string" ? raw : JSON.stringify(raw ?? null);
+    if (value === "") value = '""';
+    value = value.replace(UNSAFE_CHAR, (c) => `\\u{${(c.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}}`);
+    if (new TextEncoder().encode(value).length > SHOEPHONE_MAX_VALUE_BYTES) return undefined;
+    fields.push({ key, value });
+  }
+  if (fields.length === 0 || fields.length > SHOEPHONE_MAX_FIELDS) return undefined;
+  return fields;
+}
+
+/** The exact text the phone signs: Shoephone's `shoephone-attest-v1` statement. */
+export function shoephoneStatement(fields: { key: string; value: string }[], serviceNonce: string, daemonNonce: string): string {
+  return (
+    `shoephone-attest-v1\nservice=${SHOEPHONE_SERVICE}\n` +
+    fields.map((f) => `${f.key}=${f.value}\n`).join("") +
+    `service_nonce=${serviceNonce}\nnonce=${daemonNonce}\n`
+  );
+}
+
+/** The `shoephone` block of an `approval_required` answer, when the board has Shoephone approvers. */
+function shoephoneOffer(settings: ApprovalSettings, scopeText: string, nonce: string): { shoephone?: Record<string, unknown> } {
+  if (!settings.shoephone) return {};
+  const fields = shoephoneFields(scopeText);
+  if (!fields) return {};
+  return { shoephone: { service: SHOEPHONE_SERVICE, fields, service_nonce: nonce } };
+}
+
+function hexToBase64url(hex: string): string {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  return base64url(bytes);
+}
+
+/**
+ * The checks of a Shoephone approval, all reads (the one `await`): the request
+ * open; the board able to build its statement; `clientDataJSON` of type
+ * `webauthn.get` with Shoephone's exact origin and the challenge
+ * SHA-256(statement) rebuilt from the stored scope, the stored nonce and the
+ * daemon's nonce; the credential one of the pinned approvers; the request's
+ * person an active human; `rpIdHash` Shoephone's; user present and verified;
+ * not backup-eligible; and the ES256 signature. The daemon's nonce is only
+ * text in the statement: freshness comes from the board's own nonce, which
+ * one approval spends.
+ */
+export async function checkShoephoneApproval(
+  env: ApprovalEnv,
+  info: { approval: string; nonce: unknown; assertion: unknown },
+): Promise<ApprovalChecked> {
+  try {
+    const settings = env.approval.shoephone;
+    if (!settings) throw new PasskeyError("shoephone_off");
+    const max = env.config.passkeyMaxFieldBytes;
+    const cred = objectField(info.assertion);
+    const response = objectField(cred.response);
+    const credentialId = base64url(bytesField(cred.id, 1_023));
+    const clientData = bytesField(response.clientDataJSON, max);
+    const authenticatorData = bytesField(response.authenticatorData, max);
+    const signature = bytesField(response.signature, max);
+    if (typeof info.nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(info.nonce)) throw new PasskeyError("malformed_request");
+    const row = findApproval(env.sql, env.sha256, info.approval);
+    if (!row || !isOpen(row, env.now)) throw new PasskeyError("not_pending");
+    const fields = shoephoneFields(row.scope);
+    if (!fields) throw new PasskeyError("shoephone_unavailable");
+    const { challenge } = parseClientData(clientData, { type: "webauthn.get", origin: settings.origin });
+    const expected = hexToBase64url(env.sha256(shoephoneStatement(fields, row.nonce, info.nonce)));
+    if (challenge !== expected) throw new PasskeyError("wrong_challenge");
+    const approver = settings.approvers.find((a) => a.credential_id === credentialId);
+    if (!approver) throw new PasskeyError("unknown_credential");
+    const person = env.sql.one<{ kind: string; status: string }>("SELECT kind, status FROM users WHERE handle = ?", row.handle);
+    if (!person || person.kind !== "human" || person.status !== "active") throw new PasskeyError("account_not_active");
+    const auth = parseAuthData(authenticatorData, false);
+    if (auth.rpIdHashHex !== env.sha256(settings.rpId)) throw new PasskeyError("wrong_rp_id");
+    if (!auth.userPresent) throw new PasskeyError("user_not_present");
+    if (!auth.userVerified) throw new PasskeyError("user_not_verified");
+    if (auth.backupEligible) throw new PasskeyError("passkey_synced");
+    const key: PasskeyPublicKey = { alg: "ES256", jwk: approver.jwk };
+    if (!(await assertionSignatureHolds(key, authenticatorData, clientData, signature))) throw new PasskeyError("bad_signature");
+    return {
+      ok: true,
+      handle: row.handle,
+      action: row.action,
+      write: { approval: row.id, passkey: `shoephone:${approver.name}`.slice(0, 64), shoephone: true },
+    };
+  } catch (err) {
+    if (err instanceof PasskeyError) return { ok: false, reason: err.reason };
     throw err;
   }
 }

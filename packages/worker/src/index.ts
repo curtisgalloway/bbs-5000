@@ -114,6 +114,7 @@ import {
   OAUTH_TOKEN_PATH,
   APPROVAL_DECLINE_PATH,
   APPROVAL_FINISH_PATH,
+  APPROVAL_SHOEPHONE_PATH,
   APPROVAL_START_PATH,
   APPROVE_PAGE_PATH,
   MAX_PASSKEY_BYTES,
@@ -730,6 +731,35 @@ async function handleApprovalFinish(request: Request, env: Env, url: URL): Promi
       },
     });
   }
+  return json({ ok: true, value: { status: "approved", action: v.action, result: v.result } });
+}
+
+/**
+ * `POST /api/approval/shoephone { approval, nonce, assertion }` (design §12
+ * item 18): the person's CLI posts the Shoephone app's signed assertion and
+ * the daemon's nonce. Either host; no credential and no cookie (the secret
+ * approval id and the phone's signature are the proof), so no same-origin
+ * rule either: a browser's cross-site POST of JSON is preflighted, and nothing
+ * here answers a preflight. Answers like the passkey finish, except for a
+ * connector's consent, which only the consent page can complete.
+ */
+async function handleApprovalShoephone(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return json({ ok: false, error: { code: "bad_request", message: "use POST" } }, 405, { allow: "POST" });
+  const type = request.headers.get("content-type") ?? "";
+  if (!/^application\/json\b/i.test(type)) return json({ ok: false, error: { code: "bad_request", message: "send JSON" } }, 415);
+  const body = await passkeyBody(request);
+  if ("response" in body) return body.response;
+  const r = (await board(env).approvalShoephone({
+    approval: typeof body.args.approval === "string" ? body.args.approval : undefined,
+    nonce: body.args.nonce,
+    assertion: body.args.assertion,
+    source: signInSource(request.headers.get("cf-connecting-ip")),
+    requestId: crypto.randomUUID(),
+  })) as unknown as ActResult;
+  if (!r.ok) return passkeyRefusal(r.error);
+  const v = r.value as { status: string; action: string; result: Record<string, unknown> };
+  // A connector's redirect belongs to the consent page; the CLI never sees its code.
+  if (v.action === "oauth_decide") return json({ ok: true, value: { status: "approved", action: v.action } });
   return json({ ok: true, value: { status: "approved", action: v.action, result: v.result } });
 }
 
@@ -1407,6 +1437,7 @@ export default {
         if (url.pathname === PASSKEY_SIGNIN_FINISH_PATH) return await handlePasskeySigninFinish(request, env, url);
         return await handlePasskeyRegister(request, env, url, url.pathname === PASSKEY_REGISTER_START_PATH ? "start" : "finish");
       }
+      if (url.pathname === APPROVAL_SHOEPHONE_PATH) return await handleApprovalShoephone(request, env);
       if (url.pathname === APPROVAL_START_PATH || url.pathname === APPROVAL_FINISH_PATH || url.pathname === APPROVAL_DECLINE_PATH) {
         // The web host's alone: the relying party is the web view's exact hostname.
         if (isApiHost(url.hostname)) return notFound();

@@ -969,7 +969,10 @@ export interface BoardOptions {
    * that are gated (design §12), set once at deploy time and never changed by
    * any tool. Omitted: approval is off, which is how every unit test starts.
    */
-  approval?: Partial<ApprovalSettings>;
+  approval?: Partial<Omit<ApprovalSettings, "shoephone">> & {
+    /** As the deploy gave it; the board checks every approver's shape (item 18). */
+    shoephone?: { origin: string; approvers: unknown[] } | undefined;
+  };
 }
 
 /**
@@ -980,6 +983,31 @@ export interface BoardOptions {
 export interface ApprovalSettings {
   required: boolean;
   allowSynced: boolean;
+  /**
+   * Approval by the Shoephone app (design §12 item 18): the approver keys
+   * pinned at deploy time and the Shoephone origin their assertions carry.
+   * Absent: only passkeys approve.
+   */
+  shoephone?: ShoephoneSettings | undefined;
+}
+
+/** One Shoephone approver device, as Shoephone's `GET /api/status` lists it. */
+export interface ShoephoneApprover {
+  name: string;
+  /** The WebAuthn credential id, unpadded base64url. */
+  credential_id: string;
+  /** -7 (ES256): the only algorithm accepted. */
+  alg: number;
+  jwk: { kty: string } & Record<string, string>;
+}
+
+/** Deploy-time Shoephone settings (`BBS_SHOEPHONE_ORIGIN`, `BBS_SHOEPHONE_APPROVERS`). */
+export interface ShoephoneSettings {
+  /** The Shoephone daemon's exact origin, `https://approve.example.com`. */
+  origin: string;
+  /** Its hostname: the relying party id the assertions' authenticator data hashes. */
+  rpId: string;
+  approvers: ShoephoneApprover[];
 }
 
 /** What `bbs_whoami` reports of the server; at least `build`. */
