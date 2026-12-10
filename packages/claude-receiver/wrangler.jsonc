@@ -13,6 +13,8 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  // Workers Issues groups production errors. A deploy without this turns it off.
+  "observability": { "issues": { "enabled": true } },
   // One object per configured handle: each handle's attempts share one
   // single-threaded SQLite store (src/worker.ts).
   "durable_objects": {

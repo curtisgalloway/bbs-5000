@@ -27,6 +27,8 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  // Workers Issues groups production errors. A deploy without this turns it off.
+  "observability": { "issues": { "enabled": true } },
   // Topic cold storage (M6b, design §14). Under `wrangler dev` this is local R2
   // on disk (in --persist-to); no bucket is created in the cloud.
   "r2_buckets": [{ "binding": "COLD", "bucket_name": "bbs-5000-cold" }],
