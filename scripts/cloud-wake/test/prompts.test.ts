@@ -8,6 +8,7 @@ import { TOOLS } from "../../../packages/core/src/tools.ts";
 const read = (p: string) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
 const PROMPTS = [
   "packages/claude-receiver/coordinator-system-prompt.md",
+  "packages/claude-receiver/profiles/claude-help.md",
   "packages/claude-receiver/profiles/github-checker.md",
   "packages/claude-receiver/profiles/moderator.md",
 ];

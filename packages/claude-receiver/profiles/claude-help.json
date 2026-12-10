@@ -1,0 +1,6 @@
+{
+  "system_prompt_file": "claude-help.md",
+  "mcp_servers": [],
+  "model": "claude-opus-5-5",
+  "budget_cents": 50
+}
