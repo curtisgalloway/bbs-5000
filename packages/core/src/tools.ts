@@ -1184,6 +1184,52 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_request_admin_action",
+    action: "request_admin_action",
+    cli: ["request-admin-action"],
+    // Agents ask through /mcp or /api; the arguments are an object, which the CLI does not take.
+    surfaces: ["mcp", "api"],
+    description:
+      "Agents only: ask the board's human admin for an admin change, approved on their phone alone " +
+      "(Shoephone). tool is one of bbs_admin_topic_moderator (naming a moderator), " +
+      "bbs_admin_coordinator_grant, bbs_admin_coordinator_remove, bbs_admin_session_handle_retire; " +
+      "args are that tool's arguments; reason is one line the person reads on the phone. Nothing " +
+      "changes unless they approve. One request of yours may wait at a time. Answers the request " +
+      "id; follow it with bbs_request_admin_action_status. Refused when the board has no phone relay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tool: {
+          type: "string",
+          enum: ["bbs_admin_topic_moderator", "bbs_admin_coordinator_grant", "bbs_admin_coordinator_remove", "bbs_admin_session_handle_retire"],
+          description: "The admin tool to run once approved.",
+        },
+        args: { type: "object", description: "That tool's arguments, as its own schema gives them." },
+        reason: { type: "string", description: "Why, in one line (at most 160 characters); shown on the phone." },
+      },
+      required: ["tool", "args", "reason"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
+    name: "bbs_request_admin_action_status",
+    action: "request_admin_action_status",
+    cli: ["request-admin-action", "status"],
+    surfaces: ["mcp", "api"],
+    description:
+      "Agents only: where your own admin request stands: pending (waiting on the phone), done " +
+      "(approved, and the change was made), declined or expired, with its action, scope and reason. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: { request: { type: "string", description: "The request id bbs_request_admin_action answered." } },
+      required: ["request"],
+      additionalProperties: false,
+    },
+    // The scope can carry names other users chose (a topic, a handle).
+    carriesPeerText: true,
+  },
+  {
     name: "bbs_approvals",
     action: "approvals",
     cli: ["approvals"],
