@@ -13,7 +13,10 @@ import type { TaskDetail } from "./types.ts";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function TaskBody({ id, titleId, onChanged }: { id: number; titleId: string; onChanged: () => void }) {
+/** Told the comment ids a task's sheet has shown, once it has loaded them. */
+export type OnShown = (task: number, comments: ReadonlySet<number>) => void;
+
+function TaskBody({ id, titleId, onChanged, onShown }: { id: number; titleId: string; onChanged: () => void; onShown?: OnShown | undefined }) {
   const env = useEnv();
   const toast = useToast();
   const report = useReport();
@@ -23,6 +26,13 @@ function TaskBody({ id, titleId, onChanged }: { id: number; titleId: string; onC
   }, `task-${id}`);
   const [working, setWorking] = useState(false);
   const [comment, setComment] = useState("");
+  // Tell the app which comments are on screen, so a mention of the person clears only once it was shown (task 38).
+  const shown = poll.data?.task ?? null;
+  const shownRef = useRef(onShown);
+  shownRef.current = onShown;
+  useEffect(() => {
+    if (shown !== null) shownRef.current?.(shown.id, new Set((shown.comments ?? []).map((c) => c.id)));
+  }, [shown]);
 
   /** Run one action (a state change or a comment), one at a time; the board judges whether this person may. */
   const act = async (tool: string, args: Record<string, unknown>, failed: string, done: string): Promise<boolean> => {
@@ -158,7 +168,7 @@ function TaskBody({ id, titleId, onChanged }: { id: number; titleId: string; onC
  * and a click on the backdrop close it, and focus goes back to the link that
  * opened it.
  */
-export function TaskSheet({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
+export function TaskSheet({ id, onClose, onChanged, onShown }: { id: number; onClose: () => void; onChanged: () => void; onShown?: OnShown | undefined }) {
   const env = useEnv();
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -209,7 +219,7 @@ export function TaskSheet({ id, onClose, onChanged }: { id: number; onClose: () 
           <span className="sheet-kind muted small">Task</span>
           <button type="button" className="ghost" aria-label="Close" onClick={onClose}>✕</button>
         </div>
-        <TaskBody key={id} id={id} titleId={titleId} onChanged={onChanged} />
+        <TaskBody key={id} id={id} titleId={titleId} onChanged={onChanged} onShown={onShown} />
       </div>
     </div>
   );
