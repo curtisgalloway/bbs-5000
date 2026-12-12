@@ -699,9 +699,9 @@ export const topicCold: ActionDef = {
     const lastSeq = topicMaxSeq(tx, name);
     tx.sql.exec("INSERT OR REPLACE INTO cold_tasks (id, topic) SELECT id, topic FROM tasks WHERE topic = ?", name);
     const ids = "SELECT id FROM tasks WHERE topic = ?";
-    // Task-comment @mentions (task 38) go with their comments; nothing reads them for a cold topic.
-    tx.sql.exec(`DELETE FROM task_mentions WHERE task IN (${ids})`, name);
     const deleted = {
+      // Task-comment @mentions (task 38) go with their comments; a cold restore does not bring them back.
+      task_mentions: tx.sql.all(`DELETE FROM task_mentions WHERE task IN (${ids}) RETURNING handle`, name).length,
       mentions: tx.sql.all(`DELETE FROM message_mentions WHERE seq IN (SELECT seq FROM messages WHERE topic = ?) RETURNING seq`, name).length,
       timers: tx.sql.all(`DELETE FROM timers WHERE kind = 'lease' AND ref IN (SELECT CAST(id AS TEXT) FROM tasks WHERE topic = ?) RETURNING id`, name).length,
       comments: tx.sql.all(`DELETE FROM task_comments WHERE task IN (${ids}) RETURNING id`, name).length,

@@ -679,9 +679,11 @@ describe("task-comment @mentions in Needs you (board task 38)", () => {
     expect(link.textContent).toContain("which name do you want?");
   });
 
-  it("marks the task's mentions seen when the task opens, and they leave Needs you", async () => {
+  const shownComment = { id: 41, author: "bot", kind: "agent", state_change: null, created_at: mention.created_at, body: mention.body };
+
+  it("marks the task's mentions seen once the sheet shows them, and they leave Needs you", async () => {
     const t = task(7, "in_progress", { title: "Pick a name" });
-    const { fake } = start("#task/7", { tasks: [t], details: { 7: detail(t) }, taskMentions: [mention] });
+    const { fake } = start("#task/7", { tasks: [t], details: { 7: detail(t, { comments: [shownComment] }) }, taskMentions: [mention] });
     await waitFor(() => expect(fake.to("bbs_task_mentions_read")).toHaveLength(1));
     expect(fake.to("bbs_task_mentions_read")[0]?.args).toEqual({ task: 7 });
     await act(async () => {
@@ -691,6 +693,17 @@ describe("task-comment @mentions in Needs you (board task 38)", () => {
     await screen.findByRole("heading", { name: "Needs you" });
     expect(screen.queryByRole("region", { name: "@ Mentions in tasks" })).toBeNull();
     expect(fake.to("bbs_task_mentions_read")).toHaveLength(1);
+  });
+
+  it("leaves a mention pending when its comment is not among those the sheet shows", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const t = task(7, "in_progress", { title: "Pick a name" });
+    const { fake } = start("#task/7", { tasks: [t], details: { 7: detail(t) }, taskMentions: [mention] });
+    await screen.findByRole("heading", { name: /Pick a name/ });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(fake.to("bbs_task_mentions_read")).toHaveLength(0);
   });
 
   it("calls nothing when the opened task has no mention of the person", async () => {

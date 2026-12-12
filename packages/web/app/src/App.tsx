@@ -150,17 +150,26 @@ function Board({ me }: { me: Me }) {
       })),
     [patch],
   );
-  // Opening a task that @mentions the person marks those mentions seen on the board, and they leave
-  // "Needs you" at once (task 38). A failure leaves them waiting; the next open tries again.
-  const openTask = route.kind === "task" ? route.id : null;
-  const pendingInTask = openTask !== null && (board.data?.taskMentions ?? []).some((m) => m.task === openTask);
-  useEffect(() => {
-    if (openTask === null || !pendingInTask) return;
-    env
-      .call("bbs_task_mentions_read", { task: openTask })
-      .then(() => patch((d) => ({ ...d, taskMentions: d.taskMentions.filter((m) => m.task !== openTask) })))
-      .catch(() => undefined);
-  }, [openTask, pendingInTask, env, patch]);
+  // A task sheet that has shown the comments mentioning the person marks those mentions seen on the
+  // board, and they leave "Needs you" at once (task 38). Only when every pending mention's comment is on
+  // screen: one older than the sheet's comment window stays pending rather than clearing unseen. A
+  // failure leaves them waiting; the next showing tries again.
+  const pendingRef = useRef<TaskMention[]>([]);
+  pendingRef.current = board.data?.taskMentions ?? [];
+  const marking = useRef(new Set<number>());
+  const taskShown = useCallback(
+    (task: number, comments: ReadonlySet<number>) => {
+      const pending = pendingRef.current.filter((m) => m.task === task);
+      if (pending.length === 0 || marking.current.has(task) || !pending.every((m) => comments.has(m.comment))) return;
+      marking.current.add(task);
+      env
+        .call("bbs_task_mentions_read", { task })
+        .then(() => patch((d) => ({ ...d, taskMentions: d.taskMentions.filter((m) => m.task !== task) })))
+        .catch(() => undefined)
+        .finally(() => marking.current.delete(task));
+    },
+    [env, patch],
+  );
   const closeSheet = useCallback(() => {
     location.hash = closeTo.current;
   }, []);
@@ -188,7 +197,7 @@ function Board({ me }: { me: Me }) {
         {shown.kind === "tasks" ? <TasksView tasks={data?.tasks ?? null} error={board.error} /> : null}
         {shown.kind === "who" ? <WhoView users={data?.users ?? null} error={board.error} /> : null}
       </main>
-      {route.kind === "task" ? <TaskSheet id={route.id} onClose={closeSheet} onChanged={() => void reload()} /> : null}
+      {route.kind === "task" ? <TaskSheet id={route.id} onClose={closeSheet} onChanged={() => void reload()} onShown={taskShown} /> : null}
     </div>
   );
 }
