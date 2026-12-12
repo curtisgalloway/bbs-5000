@@ -146,7 +146,7 @@ import {
   type TokenValue,
 } from "./actions/oauth.ts";
 import { ASSERTION_TYPE, peekIssuer, verifyAssertion, type AuthMethod, type SigningAlg } from "./actions/client-auth.ts";
-import { mentions } from "./actions/mentions.ts";
+import { mentions, taskMentionsRead } from "./actions/mentions.ts";
 import { topicMarkRead } from "./actions/read-mark.ts";
 import {
   leaseCheck,
@@ -279,6 +279,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   admin_topic_purge: adminTopicPurgeBegin,
   topic_mark_read: topicMarkRead,
   mentions,
+  task_mentions_read: taskMentionsRead,
   topic_archive: topicArchive,
   topic_unarchive: topicUnarchive,
   topic_keep: topicKeep,

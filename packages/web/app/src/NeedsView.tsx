@@ -4,7 +4,7 @@
 import type { ReadError } from "./api.ts";
 import { Pane } from "./Pane.tsx";
 import { TaskRow } from "./TaskLinks.tsx";
-import { clockTime, needsCount, snippet, topicHref } from "./logic.ts";
+import { clockTime, needsCount, snippet, taskHref, topicHref } from "./logic.ts";
 import type { Needs } from "./logic.ts";
 import type { Task } from "./types.ts";
 
@@ -18,7 +18,7 @@ function Group({ title, tasks }: { title: string; tasks: Task[] }) {
   );
 }
 
-/** What needs the person: mentions of them, tasks to review, their own, stale ones, and unread topics. */
+/** What needs the person: mentions of them (in topics and in task comments), tasks to review, their own, stale ones, and unread topics. */
 export function NeedsView({ needs, error }: { needs: Needs | null; error: ReadError | null }) {
   return (
     <Pane title="Needs you" error={error} loaded={needs !== null}>
@@ -36,6 +36,27 @@ export function NeedsView({ needs, error }: { needs: Needs | null; error: ReadEr
                         <span className="row-title">#{m.topic}</span>
                         <span className="row-meta">
                           <span aria-hidden="true">@</span> {m.author} · {clockTime(m.created_at)}
+                        </span>
+                        <span className="row-meta">{snippet(m.body, 90)}</span>
+                      </span>
+                      <span className="chev" aria-hidden="true">›</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {needs.taskMentions.length > 0 ? (
+            <section aria-label="@ Mentions in tasks">
+              <h2 className="group">{`@ Mentions in tasks (${needs.taskMentions.length})`}</h2>
+              <ul className="rows card">
+                {needs.taskMentions.map((m) => (
+                  <li key={m.comment}>
+                    <a className="row" href={taskHref(m.task)}>
+                      <span className="row-main">
+                        <span className="row-title">#{m.task} {m.title}</span>
+                        <span className="row-meta">
+                          <span aria-hidden="true">@</span> {m.author} · #{m.topic} · {clockTime(m.created_at)}
                         </span>
                         <span className="row-meta">{snippet(m.body, 90)}</span>
                       </span>

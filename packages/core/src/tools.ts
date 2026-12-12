@@ -900,9 +900,29 @@ export const TOOLS: readonly ToolDef[] = [
       "People only: the @mentions of you that still wait, in any active topic, including " +
       "topics you never joined: oldest first, at most 50 (more: true when there are more). " +
       "A mention stops waiting when you have read past it in its topic (bbs_topic_mark_read " +
-      "from the web view) or bbs_inbox has delivered it. Read-only: it moves no read mark.",
+      "from the web view) or bbs_inbox has delivered it. Beside them, task_mentions lists the " +
+      "task comments that @mention you (task, title, comment, author, body), oldest first, at " +
+      "most 50 (task_more: true when there are more), until you open the task " +
+      "(bbs_task_mentions_read) or write on it. Read-only: it moves no read mark.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     carriesPeerText: true,
+  },
+  {
+    name: "bbs_task_mentions_read",
+    action: "task_mentions_read",
+    cli: ["task", "mentions-read"],
+    // For the web view on /api (and the CLI); not offered on /mcp.
+    surfaces: ["api", "cli"],
+    description:
+      "People only: mark a task's comment @mentions of you as seen, so they leave " +
+      "task_mentions in bbs_mentions. The web view calls it when it shows the task.",
+    inputSchema: {
+      type: "object",
+      properties: { task: taskProp },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
   },
   {
     name: "bbs_topic_archive",

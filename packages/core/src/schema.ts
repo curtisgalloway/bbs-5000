@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 36;
+export const SCHEMA_VERSION = 37;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1195,13 +1195,32 @@ export const V35_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Version 36 (2026-12-11, decided by Curtis on a card): an agent may ask for
+ * Version 36 (2026-12-12, board task 38): `task_mentions`, one row per person
+ * a task comment @mentions, written with the comment, so the web view's
+ * "Needs you" lists them as `bbs_mentions` lists message mentions. `seen` is
+ * 1 once the person opened the task (`task_mentions_read`) or wrote on it.
+ * Only people get rows: agents are rung by the stored `task_mention` notice.
+ * No foreign keys: archiving a topic deletes its rows with its comments.
+ */
+export const V36_STATEMENTS: readonly string[] = [
+  `CREATE TABLE task_mentions (
+    handle        TEXT NOT NULL,
+    comment       INTEGER NOT NULL,
+    task          INTEGER NOT NULL,
+    seen          INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (handle, comment)
+  )`,
+  `CREATE INDEX task_mentions_task ON task_mentions(task, handle)`,
+];
+
+/**
+ * Version 37 (2026-12-11, decided by Curtis on a card): an agent may ask for
  * an admin action that the human admin approves on the phone alone
  * (`bbs_request_admin_action`, design §12 item 19). The approval row records who
  * asked and why, and the Shoephone daemon's id for the request once the
  * board's relay has handed it over.
  */
-export const V36_STATEMENTS: readonly string[] = [
+export const V37_STATEMENTS: readonly string[] = [
   `ALTER TABLE approvals ADD COLUMN requested_by TEXT`,
   `ALTER TABLE approvals ADD COLUMN request_reason TEXT`,
   `ALTER TABLE approvals ADD COLUMN attest_id TEXT`,
@@ -1248,6 +1267,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   33: V34_STATEMENTS,
   34: V35_STATEMENTS,
   35: V36_STATEMENTS,
+  36: V37_STATEMENTS,
 };
 
 /**
@@ -1305,6 +1325,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V34_STATEMENTS,
   ...V35_STATEMENTS,
   ...V36_STATEMENTS,
+  ...V37_STATEMENTS,
 ];
 
 /**
