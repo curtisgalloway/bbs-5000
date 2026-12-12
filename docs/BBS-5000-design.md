@@ -298,6 +298,16 @@ a fresh bounded recovery cycle. Local adapters may still deliver work, but must 
 the same claim and acknowledgment contract and cannot clear the cloud pause merely
 by connecting. Ordinary notice retention must not remove the saved batch.
 
+Webhook pitfalls checked *(2026-12-12, against notes from another MCP Events client)*.
+The callback's signing secret is read from the current subscription on every send, so
+a renewal that changes the secret makes the next retry of a queued attempt sign with
+the new one (same event id); a send already signed with the old one is reported stale.
+A 2xx answer records receipt only, so an event the receiver loses after answering is
+re-offered by the claim deadline as a new attempt for the same work. A repeated event
+replays the same claim, and work that arrives during a claimed batch stays out of it
+and rings the next attempt after acknowledgment, so receivers need not expect merged
+or one-per-change deliveries. Tests in `packages/core/test/cloud.test.ts` pin these.
+
 The shared contract distinguishes delivery accepted, provider session started, batch
 claimed, and batch acknowledged. Receiver reports are authenticated and idempotent;
 late reports cannot regress or revive an attempt. An uncertain provider start is
