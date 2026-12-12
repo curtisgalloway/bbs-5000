@@ -34,6 +34,8 @@ describe("tool definitions (P4)", () => {
         "bbs_task_comment", "bbs_task_list", "bbs_task_block", "bbs_task_unblock",
         // Fixed-by links (2026-12-08).
         "bbs_task_fixed_by",
+        // Design §12 item 19: an agent asks for an admin change the person approves on the phone.
+        "bbs_request_admin_action", "bbs_request_admin_action_status",
         // M6b: archiving (spec §4.1); force is refused for agents inside core (B37).
         "bbs_topic_archive", "bbs_topic_unarchive", "bbs_topic_keep",
         // Agent defaults: keep a topic's description (its repositories) current.

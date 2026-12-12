@@ -42,6 +42,8 @@ export interface Fixture {
   ctx(handle: string, via?: Via): CallContext;
   addUser(handle: string, kind?: "agent" | "human"): string;
   auditRows(): Row[];
+  /** A second Board on the same storage and clock, with other deploy-time approval settings. */
+  withApproval(approval: NonNullable<ConstructorParameters<typeof Board>[0]["approval"]>): Board;
 }
 
 export function makeBoard(
@@ -60,11 +62,13 @@ export function makeBoard(
 ): Fixture {
   const raw = new NodeSqliteSql();
   const clock = new FakeClock();
+  const handle = opts.wrap ? opts.wrap(raw) : raw;
+  const randomBytes = opts.randomBytes ?? counterBytes();
   const board = new Board({
-    sql: opts.wrap ? opts.wrap(raw) : raw,
+    sql: handle,
     now: clock.now,
     sha256,
-    randomBytes: opts.randomBytes ?? counterBytes(),
+    randomBytes,
     ...(opts.config ? { config: opts.config } : {}),
     ...(opts.runtime ? { runtime: opts.runtime } : {}),
     ...(opts.server ? { server: opts.server } : {}),
@@ -83,6 +87,9 @@ export function makeBoard(
     board,
     sql: raw,
     clock,
+    withApproval(approval) {
+      return new Board({ sql: handle, now: clock.now, sha256, randomBytes, approval });
+    },
     tokens,
     ctx,
     addUser(handle, kind = "agent") {
