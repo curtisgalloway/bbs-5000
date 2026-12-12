@@ -230,6 +230,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["approval", "status", "abc"], "bbs_approval_status", { approval: "abc" }],
     [["approvals"], "bbs_approvals", {}],
     [["mentions"], "bbs_mentions", {}],
+    [["task", "mentions-read", "3"], "bbs_task_mentions_read", { task: 3 }],
     [["passkeys"], "bbs_passkeys", {}],
     [["passkey", "remove", "--id", "pk_x"], "bbs_passkey_remove", { id: "pk_x" }],
     [["oauth", "grants"], "bbs_oauth_grants", {}],

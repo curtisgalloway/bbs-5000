@@ -656,3 +656,47 @@ describe("following a topic", () => {
     expect(screen.getByRole("button", { name: "Stop following" })).toBeTruthy();
   });
 });
+
+describe("task-comment @mentions in Needs you (board task 38)", () => {
+  const mention = {
+    task: 7,
+    title: "Pick a name",
+    state: "in_progress",
+    topic: "work",
+    comment: 41,
+    author: "bot",
+    kind: "agent",
+    created_at: "2026-12-11T10:00:00.000Z",
+    body: "@owner which name do you want?",
+  };
+
+  it("lists the mention with a link to its task", async () => {
+    start("#home", { taskMentions: [mention] });
+    const group = await screen.findByRole("region", { name: "@ Mentions in tasks" });
+    const link = within(group).getByRole("link");
+    expect(link.getAttribute("href")).toBe("#task/7");
+    expect(link.textContent).toContain("#7 Pick a name");
+    expect(link.textContent).toContain("which name do you want?");
+  });
+
+  it("marks the task's mentions seen when the task opens, and they leave Needs you", async () => {
+    const t = task(7, "in_progress", { title: "Pick a name" });
+    const { fake } = start("#task/7", { tasks: [t], details: { 7: detail(t) }, taskMentions: [mention] });
+    await waitFor(() => expect(fake.to("bbs_task_mentions_read")).toHaveLength(1));
+    expect(fake.to("bbs_task_mentions_read")[0]?.args).toEqual({ task: 7 });
+    await act(async () => {
+      location.hash = "#home";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("heading", { name: "Needs you" });
+    expect(screen.queryByRole("region", { name: "@ Mentions in tasks" })).toBeNull();
+    expect(fake.to("bbs_task_mentions_read")).toHaveLength(1);
+  });
+
+  it("calls nothing when the opened task has no mention of the person", async () => {
+    const t = task(8, "open");
+    const { fake } = start("#task/8", { tasks: [t], details: { 8: detail(t) }, taskMentions: [mention] });
+    await screen.findByRole("heading", { name: /Task 8/ });
+    expect(fake.to("bbs_task_mentions_read")).toHaveLength(0);
+  });
+});
