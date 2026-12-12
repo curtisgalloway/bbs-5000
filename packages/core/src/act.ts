@@ -111,12 +111,15 @@ import {
   approvalStatus,
   checkApproval,
   checkShoephoneApproval,
+  checkShoephoneRelayed,
   findApproval,
   isOpen,
   pollApprovalId,
+  statementFields,
   validShoephone,
   type ApprovalChecked,
 } from "./actions/approval.ts";
+import { requestAdminAction, requestAdminActionStatus, shoephoneRelayUpdate, type RelayItem } from "./actions/admin-request.ts";
 import { approvalDecline } from "./actions/approval-decline.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
 import { inbox, post, read } from "./actions/messages.ts";
@@ -294,6 +297,8 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   web_session_revoke: webSessionRevoke,
   web_sign_out: webSignOut,
   approval_status: approvalStatus,
+  request_admin_action: requestAdminAction,
+  request_admin_action_status: requestAdminActionStatus,
   approvals,
   passkeys,
   passkey_remove: passkeyRemove,
@@ -1097,6 +1102,58 @@ export class Board implements AuditExporter, ColdExporter {
     const env = { sql: this.#sql, sha256: this.#sha256, now: this.#now(), config: this.config, approval: this.#approval };
     const checked = await checkShoephoneApproval(env, { approval: info.approval ?? "", nonce: info.nonce, assertion: info.assertion });
     return this.#finishChecked(checked, info, "/api/approval/shoephone", "cli");
+  }
+
+  /**
+   * Agents' admin requests the relay should act on now (design §12 item 19):
+   * pending and asked by an agent; unexpired, or already sent to the phone
+   * (polled until its answer closes it, at most an hour past expiry). Each carries the statement's fields
+   * as the board rebuilds them from its own row, and the daemon id once sent.
+   * A read: the relay's polling writes nothing.
+   */
+  relayOpen(): RelayItem[] {
+    if (!this.#approval.shoephone?.relay) return [];
+    const rows = this.#sql.all<{ id: string; scope: string; nonce: string; requested_by: string; request_reason: string | null; attest_id: string | null }>(
+      `SELECT id, scope, nonce, requested_by, request_reason, attest_id FROM approvals
+       WHERE requested_by IS NOT NULL AND state = 'pending'
+         AND (expires_at > ? OR (attest_id IS NOT NULL AND expires_at > ?))
+       ORDER BY created_at LIMIT 20`,
+      this.#now(),
+      // One sent to the phone is polled past its expiry until the phone's answer closes it.
+      this.#now() - 60 * 60_000,
+    );
+    const items: RelayItem[] = [];
+    for (const row of rows) {
+      const fields = statementFields(row);
+      if (!fields) continue;
+      items.push({
+        id: row.id,
+        service_nonce: row.nonce,
+        fields,
+        requested_by: row.requested_by,
+        reason: row.request_reason ?? "",
+        attest_id: row.attest_id,
+      });
+    }
+    return items;
+  }
+
+  /** The relay's bookkeeping (sent / declined / expired), a system write with its own audit row. */
+  relayUpdate(params: { id: string; outcome: "sent" | "declined" | "expired"; attest_id?: string }): ActResult<{ changed: number }> {
+    return this.#run(SYSTEM_CTX, shoephoneRelayUpdate.name, shoephoneRelayUpdate, params, () => SYSTEM_ACTOR) as ActResult<{ changed: number }>;
+  }
+
+  /**
+   * Shoephone answered an agent's request with the phone's assertion: the same
+   * checks as the person's CLI posting it (`checkShoephoneRelayed`: the pinned
+   * key's signature over the statement rebuilt from the board's row), then the
+   * same write, as the person, `via = cli`.
+   */
+  async relayApproved(info: { id: string; nonce: unknown; assertion: unknown }): Promise<ActResult<Record<string, unknown>>> {
+    this.flushAuthWindows();
+    const env = { sql: this.#sql, sha256: this.#sha256, now: this.#now(), config: this.config, approval: this.#approval };
+    const checked = await checkShoephoneRelayed(env, info);
+    return this.#finishChecked(checked, { source: "shoephone-relay" }, "shoephone-relay", "cli");
   }
 
   /** The write half shared by a passkey's and a Shoephone approval's finish. */

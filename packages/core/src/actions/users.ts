@@ -906,6 +906,19 @@ function revokeHash(tx: Tx, tokenHash: string, handle: string): NotificationWork
 }
 
 /**
+ * The board's one active human admin, read only (an agent's admin request is
+ * made as this person, design §12 item 19); undefined when there is not
+ * exactly one.
+ */
+export function soleHumanAdmin(tx: Tx): { handle: string; isCoordinator: boolean } | undefined {
+  const rows = tx.sql.all<{ handle: string; is_coordinator: number }>(
+    "SELECT handle, is_coordinator FROM users WHERE kind = 'human' AND is_admin = 1 AND status = 'active' AND retired_at IS NULL ORDER BY handle LIMIT 2",
+  );
+  const row = rows[0];
+  return rows.length === 1 && row ? { handle: row.handle, isCoordinator: Number(row.is_coordinator) === 1 } : undefined;
+}
+
+/**
  * B17: retire every human admin other than `keep`: clear `admin` and
  * `coordinator`, revoke its credential, and mark its unfinished tasks stale
  * with the coordinator notice (as for a kick). The account stays (its

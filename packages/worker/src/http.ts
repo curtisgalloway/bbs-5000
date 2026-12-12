@@ -8,6 +8,7 @@
  */
 
 import type { ErrorCode, ToolResult, UserKind, Via } from "@bbs-5000/core";
+import { relayConfig } from "./shoephone-relay.ts";
 
 /** Header a first-party client sends to say what it is (`cli`). */
 export const CLIENT_HEADER = "x-bbs-client";
@@ -458,7 +459,9 @@ export function approvalFromEnv(env: {
   BBS_APPROVER_ALLOW_SYNCED?: string | undefined;
   BBS_SHOEPHONE_ORIGIN?: string | undefined;
   BBS_SHOEPHONE_APPROVERS?: string | undefined;
-}): { required: boolean; allowSynced: boolean; shoephone?: { origin: string; approvers: unknown[] } } {
+  BBS_SHOEPHONE_ACCESS_ID?: string | undefined;
+  BBS_SHOEPHONE_ACCESS_SECRET?: string | undefined;
+}): { required: boolean; allowSynced: boolean; shoephone?: { origin: string; approvers: unknown[]; relay?: boolean } } {
   const flag = (name: string, value: string | undefined, whenUnclear: boolean): boolean => {
     const v = value?.trim();
     if (v === undefined || v === "" || v === "0") return false;
@@ -478,10 +481,17 @@ export function approvalFromEnv(env: {
  * the daemon's origin and the pinned approver keys as JSON (Shoephone's
  * `approvers` list). Both or neither; anything unreadable is left out with a
  * warning, so the board falls back to passkeys rather than failing to start.
- * The core checks each key's shape again.
+ * The core checks each key's shape again. With the Access service token in
+ * front of the daemon set too, the board's relay is on (design §12 item 19):
+ * agents may ask for admin changes the person approves on the phone.
  */
-export function shoephoneFromEnv(env: { BBS_SHOEPHONE_ORIGIN?: string | undefined; BBS_SHOEPHONE_APPROVERS?: string | undefined }): {
-  shoephone?: { origin: string; approvers: unknown[] };
+export function shoephoneFromEnv(env: {
+  BBS_SHOEPHONE_ORIGIN?: string | undefined;
+  BBS_SHOEPHONE_APPROVERS?: string | undefined;
+  BBS_SHOEPHONE_ACCESS_ID?: string | undefined;
+  BBS_SHOEPHONE_ACCESS_SECRET?: string | undefined;
+}): {
+  shoephone?: { origin: string; approvers: unknown[]; relay?: boolean };
 } {
   const origin = env.BBS_SHOEPHONE_ORIGIN?.trim();
   const approvers = env.BBS_SHOEPHONE_APPROVERS?.trim();
@@ -493,7 +503,8 @@ export function shoephoneFromEnv(env: { BBS_SHOEPHONE_ORIGIN?: string | undefine
   try {
     const list = JSON.parse(approvers) as unknown;
     if (!Array.isArray(list)) throw new TypeError("not a list");
-    return { shoephone: { origin, approvers: list } };
+    const relay = relayConfig(env) !== undefined;
+    return { shoephone: { origin, approvers: list, ...(relay ? { relay: true } : {}) } };
   } catch {
     console.warn("BBS_SHOEPHONE_APPROVERS is not a JSON list; Shoephone approval is off");
     return {};

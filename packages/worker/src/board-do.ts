@@ -40,6 +40,7 @@ import { ZULIP_FETCH_TIMEOUT_MS, runZulipMirror, type ZulipRunResult } from "./z
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
 import { R2ColdStore } from "./r2-cold-store.ts";
+import { RELAY_BACKOFF_MS, RELAY_POLL_MS, relayConfig, runShoephoneRelay, SHOEPHONE_FETCH_TIMEOUT_MS } from "./shoephone-relay.ts";
 import { auditSinkFromEnv, MAX_LEASE_MS, MIN_LEASE_MS, spansFromEnv, type AuditEnv } from "./env.ts";
 import {
   ALLOW_TEST_FAULTS,
@@ -99,6 +100,12 @@ export interface Env extends AuditEnv, ReceiverEnv {
   /** Shoephone approval (design §12 item 18): the daemon's origin and the pinned approver keys (JSON). */
   BBS_SHOEPHONE_ORIGIN?: string;
   BBS_SHOEPHONE_APPROVERS?: string;
+  /**
+   * The Cloudflare Access service token in front of the Shoephone daemon (design §12 item 19):
+   * with both set, the board relays agents' admin requests to the phone. The secret is a Worker secret.
+   */
+  BBS_SHOEPHONE_ACCESS_ID?: string;
+  BBS_SHOEPHONE_ACCESS_SECRET?: string;
   /**
    * The native app's ids (`TEAMID.bundle.id`, comma-separated) that may use the web view's
    * passkeys, served at `/.well-known/apple-app-site-association` on the web host. Not a secret.
@@ -260,7 +267,11 @@ export class BoardDO extends DurableObject<Env> {
       a === null ? b : b === null ? a : Math.min(a, b);
     const cloud = this.#inboxEventsEnabled() ? this.#board.cloudNextDue("mcp") : null;
     const receiver = receiverConfig(this.env) ? this.#board.cloudNextDue("receiver") : null;
-    const timer = earliest(earliest(ordinary, events), earliest(cloud, receiver));
+    // The relay's next round is fixed once set, so frequent requests do not keep pushing it back.
+    if (relayConfig(this.env) && this.#board.relayOpen().length > 0) this.#relayDue ??= Date.now() + RELAY_POLL_MS;
+    else this.#relayDue = null;
+    const relay = this.#relayDue;
+    const timer = earliest(earliest(earliest(ordinary, events), earliest(cloud, receiver)), relay);
     if (!this.#sink) return earliest(timer, cold);
     let exp = this.#board.nextAuditExportDue();
     if (exp !== null) exp = Math.max(exp, this.#exportNotBefore);
@@ -316,7 +327,39 @@ export class BoardDO extends DurableObject<Env> {
     await this.#deliverEvents();
     await this.#deliverInboxEvents();
     await this.#deliverReceiverEvents();
+    await this.#relayShoephone();
     await this.#syncAlarm();
+  }
+
+  /** When the Shoephone relay's next round is due; null when nothing is open (or not yet set in this instance). */
+  #relayDue: number | null = null;
+
+  /** Agents' admin requests to and from the person's phone (design §12 item 19); see `shoephone-relay.ts`. */
+  async #relayShoephone(): Promise<void> {
+    const cfg = relayConfig(this.env);
+    if (!cfg) return;
+    if (this.#relayDue !== null && this.#relayDue > Date.now()) return;
+    this.#relayDue = null;
+    try {
+      const run = await runShoephoneRelay(cfg, {
+        open: () => this.#board.relayOpen(),
+        update: (params) => {
+          const r = this.#board.relayUpdate(params);
+          if (!r.ok) console.warn(`shoephone relay update refused: ${r.error.code}`);
+        },
+        approved: async (info) => {
+          const r = await this.#board.relayApproved(info);
+          if (r.ok) this.#sendRings([r]);
+          return r.ok ? { ok: true } : { ok: false, why: r.error.message.slice(0, 120) };
+        },
+        fetch: (url, init) =>
+          fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(SHOEPHONE_FETCH_TIMEOUT_MS) }),
+        log: (line) => console.warn(line),
+      });
+      if (run.refused) this.#relayDue = Date.now() + RELAY_BACKOFF_MS;
+    } catch (err) {
+      console.error(`shoephone relay error: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   #eventsEnabled(): boolean {

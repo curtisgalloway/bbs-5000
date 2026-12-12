@@ -971,7 +971,7 @@ export interface BoardOptions {
    */
   approval?: Partial<Omit<ApprovalSettings, "shoephone">> & {
     /** As the deploy gave it; the board checks every approver's shape (item 18). */
-    shoephone?: { origin: string; approvers: unknown[] } | undefined;
+    shoephone?: { origin: string; approvers: unknown[]; relay?: boolean } | undefined;
   };
 }
 
@@ -1008,6 +1008,13 @@ export interface ShoephoneSettings {
   /** Its hostname: the relying party id the assertions' authenticator data hashes. */
   rpId: string;
   approvers: ShoephoneApprover[];
+  /**
+   * Whether the shell can send requests to Shoephone itself (it holds an
+   * Access service token for the daemon's tunnel), so an agent can ask for an
+   * admin action that the person approves on the phone alone
+   * (`bbs_request_admin_action`, design §12 item 19).
+   */
+  relay?: boolean;
 }
 
 /** What `bbs_whoami` reports of the server; at least `build`. */
@@ -1041,6 +1048,27 @@ export interface Tx {
   server?: ServerInfo;
   /** The deploy-time approval settings (passkeys as approvers). */
   approval: ApprovalSettings;
+  /**
+   * Set only by `request_admin_action` (design §12 item 19): the gated action
+   * runs as the person on an agent's behalf, so `requestApproval` records the
+   * agent and its reason, and applies the agents' limits instead of the person's.
+   */
+  asking?: AgentAsking;
+}
+
+/** An agent's admin request, as `requestApproval` records and limits it. */
+export interface AgentAsking {
+  /** The asking agent's handle (`approvals.requested_by`). */
+  by: string;
+  /** Its token's handle (`by`, or its parent for a session handle): the per-agent limit counts these together. */
+  token: string;
+  reason: string;
+  /** Requests one token may have waiting. */
+  perToken: number;
+  /** Agents' requests the board may have waiting at once. */
+  boardOpen: number;
+  /** Agents' requests the board may make in an hour. */
+  perHour: number;
 }
 
 export interface AuditTarget {

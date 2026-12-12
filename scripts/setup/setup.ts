@@ -96,6 +96,13 @@ export interface Options {
   /** The Shoephone daemon and its approver keys (design §12 item 18); written as `BBS_SHOEPHONE_ORIGIN` and `BBS_SHOEPHONE_APPROVERS`. */
   shoephone?: ShoephoneVars;
   /**
+   * The Cloudflare Access service token in front of the Shoephone daemon (design §12 item 19),
+   * from the environment: set as the Worker secrets `BBS_SHOEPHONE_ACCESS_ID` and
+   * `BBS_SHOEPHONE_ACCESS_SECRET`, which turn the board's relay on. Needs `shoephone`. Secrets
+   * stay across deploys, so a deploy without it leaves the relay as it was.
+   */
+  shoephoneAccess?: { id: string; secret: string };
+  /**
    * Leave the admin credential alone and do not check it: for a deploy from a
    * machine that holds no token. Never reads or writes the CLI config or calls
    * `bbs whoami`; refused with `rotateAdminToken`.
@@ -248,6 +255,9 @@ function dryRun(opts: Options, deps: Deps): Outcome {
     [wrangler("secret", "list", "-c", DEPLOY_CONFIG, "--format", "json")],
     [wrangler("secret", "bulk", "-c", DEPLOY_CONFIG), "standard input: {BBS_HUMAN_HANDLE: [redacted], BBS_HUMAN_TOKEN_SHA256: [redacted]}"],
   ];
+  if (opts.shoephoneAccess) {
+    cmds.push([wrangler("secret", "bulk", "-c", DEPLOY_CONFIG), "standard input: {BBS_SHOEPHONE_ACCESS_ID: [redacted], BBS_SHOEPHONE_ACCESS_SECRET: [redacted]}"]);
+  }
   if (opts.linkCli) cmds.push([[...LINK_ARGS]]);
   for (const [args, stdin] of cmds) {
     log(`  ${args[0] === "link" || args[0] === "run" ? "npm " : "npx "}${args.join(" ")}${stdin ? `   (${stdin})` : ""}`);
@@ -289,6 +299,9 @@ export async function runSetup(opts: Options, deps: Deps): Promise<Outcome> {
     if (he) throw new StepError(EXIT.usage, he);
     if (opts.approverAllowSynced && !opts.requireApproval) {
       throw new StepError(EXIT.usage, "--approver-allow-synced only means something with --require-approval");
+    }
+    if (opts.shoephoneAccess && !opts.shoephone) {
+      throw new StepError(EXIT.usage, "the Shoephone Access token (BBS_SHOEPHONE_ACCESS_ID, _SECRET) only means something with --shoephone");
     }
     if (opts.keepAdmin && opts.rotateAdminToken) {
       throw new StepError(EXIT.usage, "--keep-admin leaves the admin credential alone and --rotate-admin-token replaces it; give one");
@@ -377,6 +390,15 @@ async function live(opts: Options, deps: Deps): Promise<Outcome> {
     throw new StepError(EXIT.failed, `wrangler deploy failed (exit ${dep.code}): ${firstLine(dep.stderr || dep.stdout)}`);
   }
   log("Deployed the Worker.");
+  if (opts.shoephoneAccess) {
+    const access = JSON.stringify({ BBS_SHOEPHONE_ACCESS_ID: opts.shoephoneAccess.id, BBS_SHOEPHONE_ACCESS_SECRET: opts.shoephoneAccess.secret });
+    const put = await wr(deps, opts, wrangler("secret", "bulk", "-c", DEPLOY_CONFIG), access);
+    if (put.code !== 0) {
+      throw new StepError(EXIT.failed, `could not set the Shoephone Access secrets (exit ${put.code}). The Worker was deployed; run setup again.`);
+    }
+    log("Set the Worker secrets BBS_SHOEPHONE_ACCESS_ID and BBS_SHOEPHONE_ACCESS_SECRET: the board relays agents' admin requests to Shoephone.");
+    summary.shoephone_relay = true;
+  }
 
   // f (before e, because the CLI config needs the API URL). Where is it?
   let hosts: Hosts;

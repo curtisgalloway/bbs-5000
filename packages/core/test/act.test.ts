@@ -24,6 +24,21 @@ function sourceFiles(dir = SRC): string[] {
   );
 }
 
+/** Deploy-time approval settings of a board whose relay sends agents' admin requests to Shoephone. */
+export const RELAY_APPROVAL = {
+  required: true,
+  shoephone: {
+    origin: "https://approve.example",
+    relay: true,
+    approvers: [{ name: "phone", credential_id: "c2NlbmFyaW8", alg: -7, jwk: { kty: "EC", crv: "P-256", x: "x".repeat(43), y: "y".repeat(43) } }],
+  },
+};
+
+/** The board a scenario step runs on: `relay` steps on the same storage under `RELAY_APPROVAL`. */
+function boardOf(f: Fixture, s: { relay?: boolean }) {
+  return s.relay ? f.withApproval(RELAY_APPROVAL) : f.board;
+}
+
 /** Every public action once, with expected audit actor/target. */
 function scenario(f: Fixture) {
   // M5: a kicked user to reinstate (set up directly; the kick itself is M4a's).
@@ -97,6 +112,7 @@ function scenario(f: Fixture) {
     target: [string, string | null];
     audited: boolean;
     ctx?: CallContext;
+    relay?: boolean;
   }[] = [
     { as: "alice", action: "join", params: { role: "r" }, target: ["session", null], audited: true },
     { as: "alice", action: "topic_create", params: { name: "t" }, target: ["topic", "t"], audited: true },
@@ -169,6 +185,24 @@ function scenario(f: Fixture) {
     // Issue #54: an approval's status (a read; a request is made by the gated actions).
     { as: ADMIN, action: "approval_status", params: { approval: "ap-scenario-secret" }, target: ["approval", "ap_scenario"], audited: false },
     { as: ADMIN, action: "approvals", params: {}, target: ["user", ADMIN], audited: false },
+    // Design §12 item 19: an agent's admin request, sent to the phone by the board's relay
+    // (the same storage under a Board deployed with approval and a Shoephone relay).
+    {
+      as: "alice",
+      action: "request_admin_action",
+      params: { tool: "bbs_admin_topic_moderator", args: { topic: "t", handle: "bob" }, reason: "scenario" },
+      target: ["approval", null],
+      audited: true,
+      relay: true,
+    },
+    {
+      as: "alice",
+      action: "request_admin_action_status",
+      params: () => ({ request: String(f.sql.one<{ id: string }>("SELECT id FROM approvals WHERE requested_by = 'alice'")?.id) }),
+      target: ["approval", null],
+      audited: false,
+      relay: true,
+    },
     // Issue #54: passkeys (registration and sign-in are not tools).
     { as: ADMIN, action: "passkeys", params: {}, target: ["user", ADMIN], audited: false },
     { as: ADMIN, action: "passkey_remove", params: { id: "pk_scenario" }, target: ["passkey", "pk_scenario"], audited: true },
@@ -204,7 +238,7 @@ describe("act", () => {
     ok(f.board.act(f.ctx("bob"), "join", {}));
     for (const s of scenario(f)) {
       const before = f.auditRows().length;
-      const r = f.board.act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
+      const r = boardOf(f, s).act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
       expect(r.ok, `${s.action}: ${r.ok ? "" : r.error.message}`).toBe(true);
       const rows = f.auditRows().slice(before);
       expect(rows, s.action).toHaveLength(s.audited ? 1 : 0);
@@ -399,7 +433,7 @@ describe("guard: no table is written outside act", () => {
     if (!rec) throw new Error("no recorder");
     f.addUser("alice");
     f.addUser("bob");
-    for (const s of scenario(f)) f.board.act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
+    for (const s of scenario(f)) boardOf(f, s).act(s.ctx, s.action, typeof s.params === "function" ? s.params() : s.params);
     // Failures and denials too.
     f.board.act(f.ctx("alice"), "post", { topic: "missing", body: "x" });
     f.board.act(f.ctx("alice"), "audit", {});

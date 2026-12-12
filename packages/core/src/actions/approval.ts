@@ -158,10 +158,12 @@ export interface ApprovalRow {
   pairing: number | null;
   created_at: number;
   expires_at: number;
+  /** The agent that asked for this on the person's behalf (`bbs_request_admin_action`), or null. */
+  requested_by: string | null;
 }
 
 const APPROVAL_COLUMNS =
-  "a.id, a.handle, a.action, a.ref, a.scope, a.nonce, a.match_code, a.state, a.requested_via, a.pairing, a.created_at, a.expires_at";
+  "a.id, a.handle, a.action, a.ref, a.scope, a.nonce, a.match_code, a.state, a.requested_via, a.pairing, a.created_at, a.expires_at, a.requested_by";
 
 /**
  * The approval a secret id opens: the one whose stored hash it matches, or, for
@@ -217,33 +219,84 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
   const matchCode = randomCode(tx.randomBytes, MATCH_CODE_LENGTH);
   const expiresAt = Math.min(tx.now + tx.config.approvalTtlMs, spec.notAfter ?? Number.MAX_SAFE_INTEGER);
   const target = `${spec.action}:${spec.ref}`;
-  // A repeat of the same request replaces the older one, so re-running a command never piles up.
-  tx.sql.exec("DELETE FROM approvals WHERE handle = ? AND target = ? AND state = 'pending'", tx.actor.handle, target);
-  const inserted = tx.sql.all<{ id: string }>(
-    `INSERT INTO approvals
-       (id, id_hash, handle, action, ref, target, scope, nonce, match_code, requested_via, pairing, created_at, expires_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COUNT(*) FROM approvals WHERE handle = ? AND state = 'pending' AND expires_at > ?) < ?
-     RETURNING id`,
-    id,
-    tx.sha256(secret),
-    tx.actor.handle,
-    spec.action,
-    spec.ref,
-    target,
-    JSON.stringify(spec.scope),
-    nonce,
-    matchCode,
-    tx.ctx.via,
-    spec.pairing ?? null,
-    tx.now,
-    expiresAt,
-    tx.actor.handle,
-    tx.now,
-    tx.config.approvalsMaxPending,
-  );
-  if (inserted.length === 0) {
-    throw denied("too many approval requests are waiting; finish or let one expire first", "rate_limited");
+  const asking = tx.asking;
+  let inserted: { id: string }[];
+  if (!asking) {
+    // A repeat of the same request replaces the older one, so re-running a command never piles up.
+    // An agent's request (item 19) is never replaced by the person's, nor counted against the person's cap.
+    tx.sql.exec("DELETE FROM approvals WHERE handle = ? AND target = ? AND state = 'pending' AND requested_by IS NULL", tx.actor.handle, target);
+    inserted = tx.sql.all<{ id: string }>(
+      `INSERT INTO approvals
+         (id, id_hash, handle, action, ref, target, scope, nonce, match_code, requested_via, pairing, created_at, expires_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM approvals WHERE handle = ? AND state = 'pending' AND expires_at > ? AND requested_by IS NULL) < ?
+       RETURNING id`,
+      id,
+      tx.sha256(secret),
+      tx.actor.handle,
+      spec.action,
+      spec.ref,
+      target,
+      JSON.stringify(spec.scope),
+      nonce,
+      matchCode,
+      tx.ctx.via,
+      spec.pairing ?? null,
+      tx.now,
+      expiresAt,
+      tx.actor.handle,
+      tx.now,
+      tx.config.approvalsMaxPending,
+    );
+    if (inserted.length === 0) {
+      throw denied("too many approval requests are waiting; finish or let one expire first", "rate_limited");
+    }
+  } else {
+    // An agent's request replaces nothing: one waiting for the same change already is a refusal.
+    if (tx.sql.one("SELECT 1 AS x FROM approvals WHERE handle = ? AND target = ? AND state = 'pending' AND expires_at > ?", tx.actor.handle, target, tx.now)) {
+      throw denied("a request for that same change is already waiting", "conflict");
+    }
+    // The agents' limits are conditions of the INSERT: per token, waiting board-wide, and per hour.
+    inserted = tx.sql.all<{ id: string }>(
+      `INSERT INTO approvals
+         (id, id_hash, handle, action, ref, target, scope, nonce, match_code, requested_via, pairing, created_at, expires_at,
+          requested_by, request_reason)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND expires_at > ?
+                AND requested_by IN (SELECT handle FROM users WHERE handle = ? OR parent = ?)) < ?
+         AND (SELECT COUNT(*) FROM approvals WHERE state = 'pending' AND expires_at > ? AND requested_by IS NOT NULL) < ?
+         AND (SELECT COUNT(*) FROM approvals WHERE requested_by IS NOT NULL AND created_at > ?) < ?
+       RETURNING id`,
+      id,
+      tx.sha256(secret),
+      tx.actor.handle,
+      spec.action,
+      spec.ref,
+      target,
+      JSON.stringify(spec.scope),
+      nonce,
+      matchCode,
+      tx.ctx.via,
+      spec.pairing ?? null,
+      tx.now,
+      expiresAt,
+      asking.by,
+      asking.reason,
+      tx.now,
+      asking.token,
+      asking.token,
+      asking.perToken,
+      tx.now,
+      asking.boardOpen,
+      tx.now - 60 * 60_000,
+      asking.perHour,
+    );
+    if (inserted.length === 0) {
+      throw denied(
+        "admin requests are limited (one of yours waiting at a time, a few waiting on the board, six an hour); check yours with bbs_request_admin_action_status or try later",
+        "rate_limited",
+      );
+    }
   }
   armPrune(tx);
   return {
@@ -515,7 +568,7 @@ const SHOEPHONE_RESERVED = new Set(["service", "service_nonce", "nonce"]);
 const UNSAFE_CHAR = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
 /** The deploy-time Shoephone settings, or undefined when any part is unusable (then only passkeys approve). */
-export function validShoephone(s: { origin?: unknown; approvers?: unknown } | undefined): ShoephoneSettings | undefined {
+export function validShoephone(s: { origin?: unknown; approvers?: unknown; relay?: unknown } | undefined): ShoephoneSettings | undefined {
   if (!s || typeof s.origin !== "string" || !Array.isArray(s.approvers)) return undefined;
   let url: URL;
   try {
@@ -542,7 +595,7 @@ export function validShoephone(s: { origin?: unknown; approvers?: unknown } | un
     jwk: { kty: "EC", crv: "P-256", x: a.jwk.x as string, y: a.jwk.y as string },
   }));
   if (approvers.length === 0) return undefined;
-  return { origin: s.origin, rpId: url.hostname, approvers };
+  return { origin: s.origin, rpId: url.hostname, approvers, ...(s.relay === true ? { relay: true } : {}) };
 }
 
 /**
@@ -577,6 +630,18 @@ export function shoephoneStatement(fields: { key: string; value: string }[], ser
   );
 }
 
+/**
+ * The statement lines of a request: its scope's, then, for a request an agent
+ * made on the person's behalf, `requested_by=<agent>`, so the phone shows who
+ * asked and the signature covers it.
+ */
+export function statementFields(row: { scope: string; requested_by: string | null }): { key: string; value: string }[] | undefined {
+  const fields = shoephoneFields(row.scope);
+  if (!fields || row.requested_by === null) return fields;
+  if (fields.length >= SHOEPHONE_MAX_FIELDS || fields.some((f) => f.key === "requested_by")) return undefined;
+  return [...fields, { key: "requested_by", value: row.requested_by }];
+}
+
 /** The `shoephone` block of an `approval_required` answer, when the board has Shoephone approvers. */
 function shoephoneOffer(settings: ApprovalSettings, scopeText: string, nonce: string): { shoephone?: Record<string, unknown> } {
   if (!settings.shoephone) return {};
@@ -606,6 +671,29 @@ export async function checkShoephoneApproval(
   env: ApprovalEnv,
   info: { approval: string; nonce: unknown; assertion: unknown },
 ): Promise<ApprovalChecked> {
+  return checkShoephoneRow(env, () => findApproval(env.sql, env.sha256, info.approval), info);
+}
+
+/**
+ * The same checks for a request the board sent to Shoephone itself (an agent's
+ * `bbs_request_admin_action`), found by its public id: only such a request, never a
+ * person's own, which is finished with its secret id.
+ */
+export async function checkShoephoneRelayed(
+  env: ApprovalEnv,
+  info: { id: string; nonce: unknown; assertion: unknown },
+): Promise<ApprovalChecked> {
+  return checkShoephoneRow(env, () => {
+    const row = env.sql.one<ApprovalRow>(`SELECT ${APPROVAL_COLUMNS} FROM approvals a WHERE a.id = ? AND a.requested_by IS NOT NULL`, info.id);
+    return row ? { ...row, created_at: Number(row.created_at), expires_at: Number(row.expires_at) } : undefined;
+  }, info);
+}
+
+async function checkShoephoneRow(
+  env: ApprovalEnv,
+  find: () => ApprovalRow | undefined,
+  info: { nonce: unknown; assertion: unknown },
+): Promise<ApprovalChecked> {
   try {
     const settings = env.approval.shoephone;
     if (!settings) throw new PasskeyError("shoephone_off");
@@ -617,9 +705,9 @@ export async function checkShoephoneApproval(
     const authenticatorData = bytesField(response.authenticatorData, max);
     const signature = bytesField(response.signature, max);
     if (typeof info.nonce !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(info.nonce)) throw new PasskeyError("malformed_request");
-    const row = findApproval(env.sql, env.sha256, info.approval);
+    const row = find();
     if (!row || !isOpen(row, env.now)) throw new PasskeyError("not_pending");
-    const fields = shoephoneFields(row.scope);
+    const fields = statementFields(row);
     if (!fields) throw new PasskeyError("shoephone_unavailable");
     const { challenge } = parseClientData(clientData, { type: "webauthn.get", origin: settings.origin });
     const expected = hexToBase64url(env.sha256(shoephoneStatement(fields, row.nonce, info.nonce)));

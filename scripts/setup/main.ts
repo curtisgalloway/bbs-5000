@@ -98,6 +98,16 @@ if (parsed.shoephoneFile) {
   shoephone = read;
 }
 
+// The Access service token in front of the Shoephone daemon (design §12 item 19) comes
+// through the environment, like the Cloudflare token, never an argument.
+const accessId = process.env.BBS_SHOEPHONE_ACCESS_ID?.trim();
+const accessSecret = process.env.BBS_SHOEPHONE_ACCESS_SECRET?.trim();
+if (Boolean(accessId) !== Boolean(accessSecret)) {
+  process.stderr.write("setup: BBS_SHOEPHONE_ACCESS_ID and BBS_SHOEPHONE_ACCESS_SECRET go together\n");
+  process.exit(EXIT.usage);
+}
+const shoephoneAccess = accessId && accessSecret ? { id: accessId, secret: accessSecret } : undefined;
+
 const toStderr = parsed.json;
 const deps: Deps = {
   run: realRun,
@@ -139,6 +149,7 @@ const outcome = await runSetup(
     ...(parsed.keepAdmin ? { keepAdmin: true } : {}),
     ...(parsed.appleAppIds ? { appleAppIds: parsed.appleAppIds } : {}),
     ...(shoephone ? { shoephone } : {}),
+    ...(shoephoneAccess ? { shoephoneAccess } : {}),
     repoRoot,
     cliConfigPath: configPath(process.env),
   },
