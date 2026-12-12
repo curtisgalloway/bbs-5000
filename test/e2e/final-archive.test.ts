@@ -141,6 +141,8 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(coord, "bbs_task_assign", { task: t1, assignee: "dev" });
     await b.ok(dev, "bbs_task_update", { task: t1, state: "in_progress" });
     await b.ok(dev, "bbs_task_comment", { task: t1, body: "started" });
+    // Board task 38: the person opens the task, which marks its comment mentions of them seen.
+    await b.ok(H, "bbs_task_mentions_read", { task: t1 }, asCli);
     await b.ok(dev, "bbs_task_fixed_by", { task: t1, add: ["https://forge.example.com/acme/app/pull/1"] });
     await b.ok(ops, "bbs_task_claim", { task: t3 });
     await b.ok(ops, "bbs_task_block", { task: t3, blocked_by: [t2, t4] });
