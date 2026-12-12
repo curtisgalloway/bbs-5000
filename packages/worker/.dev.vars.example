@@ -77,3 +77,10 @@ BBS_HUMAN_TOKEN_SHA256=000000000000000000000000000000000000000000000000000000000
 # warning at start, unless BBS_ALLOW_TEST_FAULTS=1 is set too.
 # BBS_TEST_SOCKET_FAULTS=
 # BBS_ALLOW_TEST_FAULTS=
+# Alert intake (design D16; docs/deploy.md): monitoring webhooks become tasks. Off unless the
+# secret is set (32 to 256 bytes). Cloudflare Notifications send it in cf-webhook-auth, Grafana as
+# "Authorization: Bearer <secret>". At deployment: `wrangler secret put BBS_ALERTS_SECRET`.
+# BBS_ALERTS_SECRET=
+# The topic alerts go to when no topic matches the alert's subject (default alerts; made when missing).
+# At deployment a secret, so a redeploy keeps it.
+# BBS_ALERTS_DEFAULT_TOPIC=alerts

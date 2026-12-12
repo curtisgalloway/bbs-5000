@@ -78,6 +78,7 @@ import { socketFaultsFromEnv } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
+import { ALERTS_PATHS, handleAlerts } from "./alert-intake.ts";
 import { callback as githubCallback, webhook as githubWebhook, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
 import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
 import {
@@ -1224,6 +1225,32 @@ async function handleGithub(request: Request, env: Env, url: URL): Promise<Respo
   ));
 }
 
+/**
+ * The alert intake's routes (design D16), on the API host only (`localhost`
+ * under `wrangler dev` too): monitoring services post here with a shared
+ * secret. Unset secret, 404; the module checks the secret before the body.
+ */
+async function handleAlertIntake(request: Request, env: Env, url: URL): Promise<Response> {
+  const host = url.hostname.toLowerCase();
+  if (!isApiHost(host) && host !== "localhost" && host !== "127.0.0.1") return notFound();
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  const b = board(env);
+  const answer = await handleAlerts(
+    {
+      method: request.method,
+      path: url.pathname,
+      topic: url.searchParams.get("topic"),
+      headers: request.headers,
+      // Read with a cap whatever content-length says.
+      readBody: async (max) => (Number.isFinite(declared) && declared <= max ? readCappedBytes(request.body, max) : { ok: false }),
+    },
+    env.BBS_ALERTS_SECRET,
+    env.BBS_ALERTS_DEFAULT_TOPIC,
+    { deliver: (input) => b.alertsDeliver(input) },
+  );
+  return json(answer.body, answer.status, answer.headers ?? {});
+}
+
 /** Experimental operator endpoints, deliberately absent from the model's tools. */
 async function handleEventsOperator(request: Request, env: Env): Promise<Response> {
   if (env.BBS_MCP_EVENTS_TEST !== "1" || !validateMcpEventEncryptionKey(env.BBS_MCP_EVENTS_KEY)) return notFound();
@@ -1405,6 +1432,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (GITHUB_PATHS.has(url.pathname)) return await handleGithub(request, env, url);
+      if (ALERTS_PATHS.has(url.pathname)) return await handleAlertIntake(request, env, url);
       if (isApiHost(url.hostname) && !isApiPath(url.pathname)) return notFound();
       if (url.pathname === "/health") return json(healthBody(env));
       if (url.pathname === APPLE_ASSOCIATION_PATH) {

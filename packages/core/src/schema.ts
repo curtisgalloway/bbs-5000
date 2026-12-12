@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 34;
+export const SCHEMA_VERSION = 35;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1167,6 +1167,34 @@ export const V34_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 35 (2026-12-11, design D16): the alert intake. `alert_tasks` is one
+ * row per alert key (an issue id, a correlation id or a Grafana fingerprint,
+ * prefixed with its source): the task it filed, how often it fired, when the
+ * source said it resolved and when the task last got a "seen again" comment
+ * (at most one an hour). `task_id` is NULL for an alert the board-wide hourly
+ * cap kept from filing. `alert_floods` is the one "Alert flood" task per hour
+ * and how many alerts it stands in for.
+ */
+export const V35_STATEMENTS: readonly string[] = [
+  `CREATE TABLE alert_tasks (
+    key           TEXT PRIMARY KEY,
+    source        TEXT NOT NULL,
+    task_id       INTEGER,
+    topic         TEXT NOT NULL,
+    first_at      INTEGER NOT NULL,
+    last_at       INTEGER NOT NULL,
+    count         INTEGER NOT NULL DEFAULT 1,
+    resolved_at   INTEGER,
+    commented_at  INTEGER NOT NULL
+  )`,
+  `CREATE TABLE alert_floods (
+    hour_start    INTEGER PRIMARY KEY,
+    task_id       INTEGER NOT NULL,
+    suppressed    INTEGER NOT NULL
+  )`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1204,6 +1232,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   31: V32_STATEMENTS,
   32: V33_STATEMENTS,
   33: V34_STATEMENTS,
+  34: V35_STATEMENTS,
 };
 
 /**
@@ -1259,6 +1288,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V32_STATEMENTS,
   ...V33_STATEMENTS,
   ...V34_STATEMENTS,
+  ...V35_STATEMENTS,
 ];
 
 /**

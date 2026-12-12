@@ -777,6 +777,8 @@ describe("upgrading from schema version 9 and the configuration", () => {
       "DROP TABLE discord_threads",
       "DROP TABLE discord_cursors",
       "DROP TABLE discord_mirror",
+      "DROP TABLE alert_tasks",
+      "DROP TABLE alert_floods",
       "ALTER TABLE message_mentions DROP COLUMN handed_to",
       "ALTER TABLE topics DROP COLUMN closers",
       "ALTER TABLE topics DROP COLUMN review_prompt",
