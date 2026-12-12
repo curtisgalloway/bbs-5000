@@ -33,6 +33,7 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
+import type { AlertsAnswer } from "./alert-intake.ts";
 import type { DeliverAnswer } from "./github-relay.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { ZULIP_FETCH_TIMEOUT_MS, runZulipMirror, type ZulipRunResult } from "./zulip-mirror.ts";
@@ -86,6 +87,13 @@ export interface Env extends AuditEnv, ReceiverEnv {
    * Read once at start; no tool changes it. Not a secret.
    */
   BBS_REQUIRE_APPROVAL?: string;
+  /**
+   * The alert intake's shared secret (design D16), 32 to 256 UTF-8 bytes; a Worker secret.
+   * Unset or of another length, `/alerts/*` is a 404.
+   */
+  BBS_ALERTS_SECRET?: string;
+  /** The topic alerts go to when none matches (default `alerts`); set as a Worker secret so setup keeps it. */
+  BBS_ALERTS_DEFAULT_TOPIC?: string;
   /** `1`: a passkey that syncs between devices may approve too (a stopgap; needs `BBS_REQUIRE_APPROVAL`). */
   BBS_APPROVER_ALLOW_SYNCED?: string;
   /** Shoephone approval (design §12 item 18): the daemon's origin and the pinned approver keys (JSON). */
@@ -391,6 +399,18 @@ export class BoardDO extends DurableObject<Env> {
     return r.ok
       ? { ok: true, value: r.value as Record<string, unknown> }
       : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
+  }
+
+  /** The alert intake (design D16): one authenticated delivery, normalized by the Worker. */
+  async alertsDeliver(input: Parameters<Board["alertIntakeDeliver"]>[0]): Promise<AlertsAnswer> {
+    const r = this.#board.alertIntakeDeliver(input);
+    if (r.ok && r.auditSeq !== undefined) {
+      this.#sendRings([r]);
+      await this.#syncAlarm();
+    }
+    return r.ok
+      ? { ok: true, value: r.value as unknown as Record<string, unknown> }
+      : { ok: false, status: r.error.code === "bad_request" ? 400 : 503, message: r.error.message };
   }
 
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */

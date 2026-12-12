@@ -95,6 +95,7 @@ import {
 } from "./audit-export.ts";
 import { auditRead } from "./actions/audit-read.ts";
 import { adminZulipMirror, zulipMirrorDue, zulipMirrorFinish, zulipMirrorPending, type ZulipFinishInput, type ZulipMirrorPending } from "./actions/zulip.ts";
+import { alertIntakeDeliver, type AlertFiled, type AlertIntakeInput } from "./actions/alerts.ts";
 import { adminGithubRelay, githubRelayConnect, githubRelayDeliver, githubRelayPlan, githubRelaySecret, githubSetupTopic, type GithubConnectInput, type GithubDeliverInput } from "./actions/github.ts";
 import { adminDiscordMirror, discordMirrorDue, discordMirrorFinish, discordMirrorPending, type DiscordFinishInput, type DiscordMirrorPending } from "./actions/discord.ts";
 import {
@@ -1386,6 +1387,19 @@ export class Board implements AuditExporter, ColdExporter {
     return this.#run(
       SYSTEM_CTX, githubRelayDeliver.name, githubRelayDeliver, params, () => SYSTEM_ACTOR,
     ) as ActResult<{ posted: boolean; seq?: number }>;
+  }
+
+  /**
+   * The alert intake (design D16): the alerts of one authenticated delivery,
+   * normalized by the Worker. One audited transaction; an empty list writes nothing.
+   */
+  alertIntakeDeliver(params: AlertIntakeInput): ActResult<{ filed: AlertFiled[]; dropped?: number }> {
+    if (Array.isArray(params.alerts) && params.alerts.length === 0) {
+      return { ok: true, value: { filed: [] }, notifications: [], auditSeq: undefined };
+    }
+    return this.#run(
+      SYSTEM_CTX, alertIntakeDeliver.name, alertIntakeDeliver, params, () => SYSTEM_ACTOR,
+    ) as ActResult<{ filed: AlertFiled[]; dropped?: number }>;
   }
 
   /** The Discord mirror (design D14): true when it is on and a message waits. A read. */
