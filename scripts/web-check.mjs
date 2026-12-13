@@ -864,7 +864,8 @@ try {
     // every run, so the checks below fail if a button looks ready while a call is in flight.
     await p.route(/\/api\/bbs_approvals$/, async (route) => {
       await sleep(2000);
-      await route.continue();
+      // The page may have closed during the wait; nothing is left to answer then.
+      await route.continue().catch(() => {});
     });
     const approvalErrors = [];
     p.on("dialog", (d) => {
