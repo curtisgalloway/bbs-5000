@@ -6,7 +6,7 @@
  * repository root is a local marketplace (`.claude-plugin/marketplace.json`)
  * listing `packages/adapter` as the plugin `bbs`; the plugin declares the
  * adapter as MCP server and channel `bbs` and its hooks (the busy/idle ones,
- * `SessionStart`, `PostToolBatch`; issue #100). Claude Code's
+ * `SessionStart`, `PostToolBatch`, `PreToolUse`; issue #100 and the "now doing" status). Claude Code's
  * own check is `claude plugin validate`, run by hand (CI has no `claude`).
  * Manifest fields: https://code.claude.com/docs/en/plugins-reference (read
  * 2026-11-21).
@@ -111,8 +111,9 @@ describe("plugin packaging (G2, B12)", () => {
       }
       // The two that answer the model wait for the adapter, so they carry a timeout (seconds); the tool-batch one never blocks the model.
       if (event === "SessionStart" || event === "Stop") expect(timeout).toBeGreaterThan(5);
+      else if (event === "PreToolUse") expect(timeout).toBe(5);
       else expect(timeout).toBeUndefined();
-      if (event === "PostToolBatch") expect(background).toBe(true);
+      if (event === "PostToolBatch" || event === "PreToolUse") expect(background).toBe(true);
       else expect(background).toBeUndefined();
       seen.push(name);
     }

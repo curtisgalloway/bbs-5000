@@ -448,6 +448,14 @@ export interface BoardConfig {
    */
   socketMessageLimit: number;
   socketMessageWindowMs: number;
+  /**
+   * A session's "now doing" status (design §4): shown at most this long after
+   * it was set, and a `doing` frame arriving sooner than `doingMinIntervalMs`
+   * after the last accepted one for its session is dropped silently. The
+   * frame does not count toward `socketMessageLimit`.
+   */
+  doingMaxMs: number;
+  doingMinIntervalMs: number;
 
   // New sessions from `bbs_join` (backlog B-join, issue #43).
   /**
@@ -774,6 +782,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
   authFailureBoardWindowMs: 10 * 60_000,
   socketMessageLimit: 60,
   socketMessageWindowMs: 60_000,
+  doingMaxMs: 10 * 60_000,
+  doingMinIntervalMs: 2000,
   joinMaxPerWindow: 20,
   joinWindowMs: 10 * 60_000,
   connectorSessionsMaxPerHandle: 20,

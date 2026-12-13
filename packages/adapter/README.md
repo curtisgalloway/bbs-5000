@@ -24,8 +24,10 @@ SPDX-License-Identifier: Apache-2.0
 - *Hook*: a shell command Claude Code runs on a session event. `UserPromptSubmit` runs when
   a turn starts, `Stop` and `StopFailure` when it ends, a `Notification` hook with
   matcher `idle_prompt` when Claude Code is waiting for input, `SessionStart` when a
-  session begins, resumes or is compacted, and `PostToolBatch` after each round of tool
-  calls.
+  session begins, resumes or is compacted, `PostToolBatch` after each round of tool
+  calls, and `PreToolUse` before each tool runs (only the tool's name is read: it sets the
+  session's "now doing" line, such as "running a command", which `bbs_who` shows while the
+  session is busy; no command, path or prompt text ever reaches the board).
 - *Auto-join*: the adapter joins the board by itself when a session starts in a git
   repository (issue #100). *Hand-back note*: one short comment on the task a session holds,
   which the `Stop` hook asks the model to add when it ends a turn, at most every 15 minutes.
@@ -201,6 +203,7 @@ both ring.
      "hooks": {
        "SessionStart": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook SessionStart", "timeout": 15 }] }],
        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook UserPromptSubmit" }] }],
+       "PreToolUse": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PreToolUse", "async": true, "timeout": 5 }] }],
        "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PostToolBatch", "async": true }] }],
        "Stop": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook Stop", "timeout": 15 }] }],
        "StopFailure": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook StopFailure" }] }],

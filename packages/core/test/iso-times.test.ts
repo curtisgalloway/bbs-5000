@@ -225,6 +225,8 @@ function scenarioRings(into: Results, tag: string, budget: number, results: ("tu
     ok(f.board.act(f.ctx("bob"), "inbox", {}));
   }
   ok(f.board.socketAct(ws, "session_state", { state: "busy" }));
+  // The session's "now doing" status, so `bbs_who` carries `doing_at` through the converter.
+  expect(f.board.socketDoing("bob", session, "running a command")).toBe(true);
   ok(f.board.act(f.ctx("alice"), "post", { topic: "work", body: "while busy" }));
   collect(f, into, tag, { agent: "alice", other: "bob" });
   return f;

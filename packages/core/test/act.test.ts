@@ -476,6 +476,13 @@ describe("guard: no table is written outside act", () => {
     oauthGuardFlow(f);
     f.clock.advance(2 * 24 * 60 * 60_000);
     f.board.runDueTimers();
+    // A session's "now doing" status (design §4): written with no audit row, refused ones write nothing.
+    const doingSession = (f.board.act(f.ctx("alice"), "join", {}) as { value: { session: string } }).value.session;
+    f.board.socketAct({ handle: "alice", via: "ws" }, "socket_open", {});
+    f.board.socketAct({ handle: "alice", via: "ws", session: doingSession }, "socket_hello", { state: "busy" });
+    expect(f.board.socketDoing("alice", doingSession, "running a command")).toBe(true);
+    expect(f.board.socketDoing("alice", doingSession, "editing files")).toBe(false);
+    expect(f.board.socketDoing("bob", doingSession, "editing files")).toBe(false);
 
     const writes = rec.log.filter((s) => s.write);
     expect(writes.length).toBeGreaterThan(20);
@@ -497,7 +504,11 @@ describe("guard: no table is written outside act", () => {
       "UPDATE tasks SET lease_expires_at = ? WHERE assignee = ? AND state = 'in_progress'",
       // A call made with a connector's access token marks its grant used (issue #55).
       "UPDATE oauth_grants SET last_used_at = ? WHERE id = ?",
+      // A session's "now doing" status: ephemeral fixed phrases, several a minute (design §4, 2026-12-12).
+      "UPDATE sessions SET doing = ?, doing_at = ? WHERE id = ?",
     ];
+    // The status write must actually have run unaudited in this scenario, or the allowance above proves nothing.
+    expect(writes.some((s) => s.sql === "UPDATE sessions SET doing = ?, doing_at = ? WHERE id = ?")).toBe(true);
     const byTx = new Map<number, string[]>();
     for (const s of writes) byTx.set(s.transaction, [...(byTx.get(s.transaction) ?? []), s.sql]);
     let unaudited = 0;

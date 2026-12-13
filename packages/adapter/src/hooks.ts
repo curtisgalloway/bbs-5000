@@ -33,7 +33,9 @@
  * socket open after sending its line and reads one reply line,
  * `{"output":"<text>"}` or `{}`, which it prints. `PostToolBatch` sends
  * `{"event":"PostToolBatch","work":true|false}`, whether the batch used a tool
- * other than the board's own. See `hand-back.ts` and `session-start.ts`.
+ * other than the board's own. `PreToolUse` sends `{"event":"PreToolUse","tool":"<name>"}`,
+ * the name of the tool about to run and nothing from its input, for the session's "now doing"
+ * status (`doing.ts`). See `hand-back.ts` and `session-start.ts`.
  *
  * Chosen over the alternatives: a hook cannot reach the adapter's stdio; a
  * hook calling the board directly would need the token in the hook's
@@ -110,7 +112,7 @@ export function promptOrigin(input: string): PromptOrigin | undefined {
 }
 
 /** Events the hook command also sends that carry no busy/idle state. */
-export const HOOK_EXTRA_EVENTS = ["SessionStart", "PostToolBatch"] as const;
+export const HOOK_EXTRA_EVENTS = ["SessionStart", "PostToolBatch", "PreToolUse"] as const;
 
 /** What the adapter does for the events that need more than a state change (issue #100). */
 export interface HookHandlers {
@@ -118,11 +120,16 @@ export interface HookHandlers {
   turnStarted?(): void;
   /** A `PostToolBatch` that was work. */
   worked?(): void;
+  /** A `PreToolUse`: the name of the tool about to run (the board's "now doing" status, `doing.ts`). */
+  toolUsed?(toolName: string): void;
   /** `SessionStart` with its `source`: the text for the model, or undefined. */
   sessionStart?(source: unknown): Promise<string | undefined>;
   /** `Stop` with the input's `stop_hook_active`: the instruction that keeps the model going, or undefined to let it stop. */
   stop?(stopHookActive: boolean): Promise<string | undefined>;
 }
+
+/** The longest tool name carried from a `PreToolUse` hook to the adapter. */
+export const MAX_TOOL_NAME = 200;
 
 /** The longest the adapter spends answering one hook, however its handler behaves. */
 const ANSWER_MAX_MS = 8000;
@@ -269,6 +276,7 @@ export class HookListener implements StateSource {
           work?: unknown;
           source?: unknown;
           stop_hook_active?: unknown;
+          tool?: unknown;
         };
         if (typeof m.event !== "string") continue;
         const origin = originOf(m);
@@ -277,7 +285,9 @@ export class HookListener implements StateSource {
           ...(origin ? { origin: "doorbells" in origin ? "doorbell" : "prompt" } : {}),
         });
         if (m.event === "UserPromptSubmit") this.#handlers.turnStarted?.();
-        if (m.event === "PostToolBatch") {
+        if (m.event === "PreToolUse") {
+          if (typeof m.tool === "string") this.#handlers.toolUsed?.(m.tool.slice(0, MAX_TOOL_NAME));
+        } else if (m.event === "PostToolBatch") {
           if (m.work === true) this.#handlers.worked?.();
         } else if (m.event === "SessionStart") {
           const text = await this.#answer(() => this.#handlers.sessionStart?.(m.source));

@@ -119,7 +119,7 @@ export const connectorIdle: ActionDef = {
       );
       const expires = Math.max(Number(row.last) + tx.config.connectorSessionIdleMs, cloudOwner?.until_at ?? 0);
       if (expires <= tx.now) {
-        tx.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE id = ?", tx.now, row.id);
+        tx.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE id = ?", tx.now, row.id);
         ended.push(row.id);
       } else if (next === null || expires < next) {
         next = expires;
@@ -390,6 +390,7 @@ export const join: ActionDef = {
           ),
           ...(tx.ctx.oauthGrant !== undefined ? { note: SESSION_NOTE } : {}),
           ...cloudMode(tx,me),
+          ...socketFeatures(tx),
         },
         audit: { targetType: "session", targetId: session, session, detail },
       };
@@ -414,7 +415,7 @@ export const join: ActionDef = {
     const replaced = viaGrant
       ? []
       : tx.sql.all<{ id: string }>(
-          "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
+          "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
           tx.now,
           me,
         );
@@ -567,6 +568,7 @@ export const join: ActionDef = {
         wake: "none",
         ...(viaGrant ? { note: SESSION_NOTE } : {}),
         ...cloudMode(tx,me),
+        ...socketFeatures(tx),
         ...(sessionHandle !== undefined && parent !== undefined
           ? { note: viaGrant ? connectorHandleNote(me, parent) : sessionHandleNote(me, parent) }
           : {}),
@@ -583,6 +585,18 @@ export const join: ActionDef = {
     };
   },
 };
+
+/**
+ * What the adapter socket accepts beyond the first protocol (design §4): `doing`, a session's
+ * "now doing" status frame. Only a join over `/api`, the adapter's own, carries it, so an
+ * adapter sends a `doing` frame only to a board that said it understands it (an older board
+ * closes a socket on a frame type it does not know).
+ */
+export const SOCKET_FEATURES: readonly string[] = ["doing"];
+
+function socketFeatures(tx: Tx): { socket_features?: readonly string[] } {
+  return tx.ctx.via === "api" ? { socket_features: SOCKET_FEATURES } : {};
+}
 
 /** `bbs_role_set`: your own role, or anyone's if you are a coordinator. */
 export const roleSet: ActionDef = {
@@ -628,7 +642,10 @@ export const roleSet: ActionDef = {
  * of the handle: a connector handle has one per chat, any other handle at most
  * one, because its join ends the others. Each carries `wake`: `adapter` when an
  * adapter socket is open for that session, else `none` (nothing will ring it).
- * Neither shows a session id. A session handle (issue #98) has `parent`, the
+ * Neither shows a session id. `doing` and `doing_at` (a fixed phrase and when it was set,
+ * design §4) are on the user row, from the newest live session, and on a session, only while
+ * that session is busy with its socket open and the status is under `doingMaxMs` old;
+ * otherwise both are left out. A session handle (issue #98) has `parent`, the
  * handle whose token it was made under, so a reader can group them; a retired
  * one (status `retired`) is left out unless `include_retired` is set. A token's
  * handle that has session handles carries `session_handles`, how many are
@@ -675,9 +692,11 @@ export const who: ActionDef = {
         model: string | null;
         attached_at: number;
         ws_open: number;
+        doing: string | null;
+        doing_at: number | null;
         last_active_at: number | null;
       }>(
-        `SELECT state, machine, os, model, attached_at, ws_open,
+        `SELECT state, machine, os, model, attached_at, ws_open, doing, doing_at,
                 (SELECT MAX(ts) FROM audit WHERE session = sessions.id) AS last_active_at
          FROM sessions WHERE handle = ? AND state <> 'gone'
          ORDER BY attached_at DESC, id`,
@@ -694,6 +713,16 @@ export const who: ActionDef = {
               )?.n ?? 0,
             )
           : 0;
+      // The status of one session, only while it is true: busy, an adapter socket open, set within `doingMaxMs`.
+      const doingOf = (r: (typeof live)[number] | undefined): { doing?: string; doing_at?: number } =>
+        r !== undefined &&
+        r.state === "busy" &&
+        Number(r.ws_open) === 1 &&
+        r.doing !== null &&
+        r.doing_at !== null &&
+        Number(r.doing_at) > tx.now - tx.config.doingMaxMs
+          ? { doing: r.doing, doing_at: Number(r.doing_at) }
+          : {};
       const moderates = tx.sql
         .all<{ name: string }>("SELECT name FROM topics WHERE moderator = ? AND state = 'active' ORDER BY name", u.handle)
         .map((r) => r.name);
@@ -715,6 +744,7 @@ export const who: ActionDef = {
         machine: session?.machine ?? null,
         os: session?.os ?? null,
         model: session?.model ?? null,
+        ...doingOf(live[0]),
         sessions: live.map((r) => ({
           state: r.state,
           machine: r.machine,
@@ -722,6 +752,7 @@ export const who: ActionDef = {
           model: r.model,
           attached_at: Number(r.attached_at),
           wake: wakeOf(r.ws_open),
+          ...doingOf(r),
           ...(r.last_active_at === null ? {} : { last_active_at: Number(r.last_active_at) }),
         })),
         ...("level" in u ? { level: u.level } : {}),

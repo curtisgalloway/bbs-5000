@@ -6,6 +6,9 @@
     "UserPromptSubmit": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "UserPromptSubmit"]}] }
     ],
+    "PreToolUse": [
+      { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PreToolUse"], "async": true, "timeout": 5}] }
+    ],
     "PostToolBatch": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PostToolBatch"], "async": true}] }
     ],

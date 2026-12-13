@@ -220,9 +220,12 @@ Adapter to board:
 {"type":"hello","session":"s_abc","harness":"claude-code","machine":"workstation-1"}
 {"type":"state","state":"idle"}
 {"type":"ring_result","id":"d_123","result":"turn_started"}
+{"type":"doing","text":"running a command"}
 ```
 
 `ring_result` is one of `turn_started`, `held_busy`, `failed`. Each one is audited.
+
+`doing` (2026-12-12, design §4) is a session's "now doing" status: one fixed phrase of at most 64 printable characters, which overwrites the last. It is the one adapter message that is not audited, does not count toward the per-session message limit, never closes the socket when it is refused (a bad one, or one sooner than 2 seconds after the last accepted, is dropped), and is sent only to a board whose `bbs_join` result over `/api` lists `doing` in `socket_features`.
 
 ### 4.4 Claude ring function
 

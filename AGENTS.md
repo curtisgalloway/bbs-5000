@@ -78,7 +78,7 @@ e2e suite on Node 24.
   `migrate` writes only the schema, `meta` rows, the Lobby and `#admin-log`. Actions never open
   transactions or call `act`. A guard test enforces this, and allows an unaudited
   transaction to write nothing but `users.last_seen`, the actor's task-lease renewal
-  (`tasks.lease_expires_at`, design §8) and a connector call's bookkeeping (see the OAuth rule below). Timers run through `Board.runDueTimers`, as
+  (`tasks.lease_expires_at`, design §8), a session's "now doing" status (`Board.socketDoing`, see the status rule below) and a connector call's bookkeeping (see the OAuth rule below). Timers run through `Board.runDueTimers`, as
   the `system` actor inside `act`, each with its own audit row. An action that needs a
   system change after it (the auto-administrator's warning, mute, kick or circuit
   breaker) returns or throws a `FollowUp`; `act` runs it afterwards, in its own
@@ -87,6 +87,7 @@ e2e suite on Node 24.
 - A new topic is announced in the Lobby by the board itself (`actions/topic-announce.ts`): the first one inside `topic_create`'s own transaction as a `system` message, the rest by the `topic_announce` timer through `Board.runDueTimers`; whether it is the first is the conditional INSERT of the window's timer row, judged by rows changed, and `topics.announce_pending` marks the rest. Its window and list length are in `BoardConfig`.
 - Short labels (handle, role, harness, machine, os, model) go through `optLabel`/`reqLabel`, which
   refuse control, line-separator and bidirectional characters. A handle a caller gives is matched without regard to case (ASCII fold): resolve it once with `canonicalHandle` or `resolveHandle` (`actions/common.ts`) and use the stored spelling after that; a new account's uniqueness is the INSERT's own condition (`insertUserOnce`), never a lookup first (a gated `admin_user_add` reads for a clash before it asks, so a taken handle is refused as it always was; the INSERT's own condition still decides at redeem). The connector consent decision is the exception: it refuses a case variant of an existing agent and names the stored spelling, so the person and the signed scope name the exact agent.
+- A session's "now doing" status (design §4) comes only from the adapter's fixed phrase list (`packages/adapter/src/doing.ts`), derived from a tool's name and never from a tool's input, a command, a path or a prompt, and no `bbs_*` tool writes it. `Board.socketDoing` is its only writer, it runs exactly `UPDATE sessions SET doing = ?, doing_at = ? WHERE id = ?`, and a refusal writes nothing and closes nothing. `bbs_who` shows it only while the session is busy with its socket open and the status is under `doingMaxMs` old.
 - Every SQL statement uses `?` parameters; never interpolate values into SQL text.
 - Tokens are never stored or logged; only their SHA-256.
 - `core` runs only inside the Board Durable Object; the Worker authenticates through it,

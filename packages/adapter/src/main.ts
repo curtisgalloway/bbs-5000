@@ -7,7 +7,7 @@
  *   bbs-adapter              serve: the stdio MCP server the harness starts
  *   bbs-adapter hook <event> tell this session's adapter about a hook event
  *                            (UserPromptSubmit, Stop, StopFailure, SessionStart,
- *                            PostToolBatch, idle_prompt); SessionStart and Stop
+ *                            PostToolBatch, PreToolUse, idle_prompt); SessionStart and Stop
  *                            may print JSON for Claude Code
  *   bbs-adapter --help | --skill | --version
  *
@@ -42,8 +42,9 @@ import { BoardApi, isRevokedToken } from "./board-api.ts";
 import { CredentialRevokedError } from "./board-socket.ts";
 import { ClaudeRing } from "./claude-ring.ts";
 import { CodexRing } from "./codex-ring.ts";
+import { DoingReporter } from "./doing.ts";
 import { batchIsWork, HandBack, stopOutput } from "./hand-back.ts";
-import { askHook, HookListener, messagingKey, notifyHook, pidKey, runHook, socketDir } from "./hooks.ts";
+import { askHook, HookListener, MAX_TOOL_NAME, messagingKey, notifyHook, pidKey, runHook, socketDir } from "./hooks.ts";
 import { claudeInbox } from "./inbox-socket.ts";
 import { sessionStartOutput, sessionStartText, startSourceOf } from "./session-start.ts";
 
@@ -54,7 +55,7 @@ export const USAGE = `bbs-adapter ${VERSION}: BBS-5000 wake adapter for Claude C
 Usage:
   bbs-adapter                 run as the stdio MCP server (Claude Code or Codex starts this)
   bbs-adapter hook <event>    report a Claude Code hook event to this session's adapter
-                              (UserPromptSubmit, Stop, StopFailure, PostToolBatch, idle_prompt);
+                              (UserPromptSubmit, Stop, StopFailure, PostToolBatch, PreToolUse, idle_prompt);
                               prints nothing, except SessionStart and Stop, which may print
                               JSON for Claude Code (the session-start text, the hand-back note)
   bbs-adapter --help | --skill | --version
@@ -151,6 +152,20 @@ function inputFields(text: string): Record<string, unknown> {
   }
 }
 
+/**
+ * The `tool_name` of a `PreToolUse` hook's input, at most `MAX_TOOL_NAME` characters. The input
+ * can be too long to keep (a large file written), so then the name is looked for in the first
+ * few KB of text; a wrong guess there only changes which fixed phrase is shown.
+ */
+export function toolNameOf(input: { text: string; truncated: boolean }): string | undefined {
+  let name: unknown;
+  if (!input.truncated) name = inputFields(input.text).tool_name;
+  if (typeof name !== "string") {
+    name = /"tool_name"\s*:\s*"([^"\\]{1,200})"/.exec(input.text.slice(0, 4096))?.[1];
+  }
+  return typeof name === "string" && name !== "" ? name.slice(0, MAX_TOOL_NAME) : undefined;
+}
+
 /** How long a SessionStart hook waits for the adapter's socket to appear: the MCP server may start after it. */
 const SESSION_START_WAIT_MS = 3000;
 
@@ -177,6 +192,12 @@ export async function runHookCommand(
   }
   if (event === "PostToolBatch") {
     await notifyHook("PostToolBatch", { work: input.truncated ? true : batchIsWork(input.text) }, env, ppid);
+    return undefined;
+  }
+  if (event === "PreToolUse") {
+    // Only the tool's name leaves the hook: never its input (a command, a path, file text).
+    const tool = toolNameOf(input);
+    if (tool !== undefined) await notifyHook("PreToolUse", { tool }, env, ppid);
     return undefined;
   }
   // A prompt too long to keep is not a doorbell line: report it as a
@@ -303,8 +324,12 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
     const id = Array.isArray(tasks) ? (tasks[0] as { id?: unknown } | undefined)?.id : undefined;
     return typeof id === "number" ? id : undefined;
   }
+  /** What the board's socket understands, from the last join (`socket_features`). */
+  let socketFeatures: readonly string[] = [];
+  const doing = harness === "claude-code" ? new DoingReporter({ send: (text) => adapter?.socket.sendDoing(text) }) : undefined;
   const hooks = new HookListener(log, {
     handlers: {
+      toolUsed: (name) => doing?.toolUsed(name),
       turnStarted: () => handBack.turnStarted(),
       worked: () => handBack.worked(),
       async sessionStart(source) {
@@ -346,6 +371,8 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
         throw new Error(`bbs_join refused (${typeof error?.code === "string" ? error.code : r.status})`);
       }
       session = value.session;
+      const features = (r.body.value as { socket_features?: unknown }).socket_features;
+      socketFeatures = Array.isArray(features) ? features.filter((f): f is string => typeof f === "string") : [];
       handle = typeof value.handle === "string" ? value.handle : undefined;
       // The role goes with the first join that succeeds; a later join (after the board replaced the session) keeps the model's own.
       roleToSend = undefined;
@@ -451,6 +478,8 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
       session = undefined;
     },
     ensureSession: join,
+    features: () => socketFeatures,
+    onAttached: () => doing?.reset(),
     // After a connection that never opened: is the token revoked? (review m4)
     async probeCredential() {
       const r = await api.call("bbs_whoami", {});
@@ -460,6 +489,7 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
     state,
     log,
   });
+  if (doing !== undefined) hooks.onChange((s) => doing.state(s));
   if (harness === "claude-code") {
     const keys = [messagingKey(env), pidKey(process.ppid)].filter((k): k is string => k !== undefined);
     try {

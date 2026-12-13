@@ -88,6 +88,12 @@ export interface BoardSocketOptions {
   machine?: string | undefined;
   /** The harness's state now, sent in `hello`. */
   state(): SessionState;
+  /**
+   * What the board said its socket understands beyond the first protocol (the `socket_features` of
+   * the last `bbs_join`); a `doing` frame goes only to a board that listed it, since an older
+   * board closes a socket on a frame type it does not know.
+   */
+  features?(): readonly string[];
   onDoorbell(d: Doorbell): void;
   onAttached?(): void;
   onStopped?(why: string): void;
@@ -173,6 +179,12 @@ export class BoardSocket {
   /** Tell the board busy/idle; dropped while disconnected (`hello` carries it on reconnect). */
   sendState(state: SessionState): void {
     this.#send({ type: "state", state });
+  }
+
+  /** Tell the board what the session is doing now (`doing.ts`); dropped while disconnected or when the board did not list `doing`. */
+  sendDoing(text: string): void {
+    if (this.#o.features?.().includes("doing") !== true) return;
+    this.#send({ type: "doing", text });
   }
 
   sendRingResult(id: string, result: RingResult, confirmed?: boolean): void {

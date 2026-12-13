@@ -329,7 +329,7 @@ function deleteGrant(tx: Tx, id: string): { existed: boolean; ended: string[] } 
   const existed = sql.all<{ id: string }>("DELETE FROM oauth_grants WHERE id = ? RETURNING id", id).length > 0;
   const ended = sql
     .all<{ id: string }>(
-      "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE grant_id = ? AND state <> 'gone' RETURNING id",
+      "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE grant_id = ? AND state <> 'gone' RETURNING id",
       tx.now,
       id,
     )
@@ -338,7 +338,7 @@ function deleteGrant(tx: Tx, id: string): { existed: boolean; ended: string[] } 
     ended.push(
       ...sql
         .all<{ id: string }>(
-          `UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ?
+          `UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ?
            WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
              AND via_grant = 1 AND grant_id IS NULL AND state <> 'gone'
              AND NOT EXISTS (SELECT 1 FROM oauth_grants WHERE handle = ?)
