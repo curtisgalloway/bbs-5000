@@ -101,6 +101,43 @@ const HOSTILE = `<img src=x onerror="alert('xss')"> & <script>alert(2)</script>`
 const asCli = { "x-bbs-client": "cli" };
 
 
+/**
+ * Keep what a failed wait leaves behind (issue #73): a screenshot, the page's HTML and the
+ * page's recent requests (`watchRequests`), written beside the screenshots under a name for
+ * the step. CI uploads the directory when the job fails. Never throws: the original error matters more.
+ */
+async function keepEvidence(page, step) {
+  const base = join(outDir, `failed-${step.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`);
+  await page.screenshot({ path: `${base}.png`, fullPage: true }).catch(() => {});
+  await page.content().then((html) => writeFileSync(`${base}.html`, html)).catch(() => {});
+  const requests = requestLogs.get(page) ?? [];
+  try {
+    writeFileSync(`${base}-requests.json`, JSON.stringify(requests, null, 2));
+  } catch {
+    // The directory may be gone; the error message still says what failed.
+  }
+}
+
+/** The last requests of each watched page: method, path, status (or the failure) and how long each took. */
+const requestLogs = new WeakMap();
+function watchRequests(page) {
+  const log = [];
+  requestLogs.set(page, log);
+  const started = new WeakMap();
+  const add = (entry) => {
+    log.push(entry);
+    if (log.length > 200) log.shift();
+  };
+  page.on("request", (r) => started.set(r, Date.now()));
+  page.on("requestfinished", async (r) => {
+    const res = await r.response().catch(() => null);
+    add({ method: r.method(), path: new URL(r.url()).pathname, status: res?.status() ?? null, ms: Date.now() - (started.get(r) ?? Date.now()) });
+  });
+  page.on("requestfailed", (r) => {
+    add({ method: r.method(), path: new URL(r.url()).pathname, failed: r.failure()?.errorText ?? "failed", ms: Date.now() - (started.get(r) ?? Date.now()) });
+  });
+}
+
 function check(cond, what) {
   if (!cond) throw new Error(`check failed: ${what}`);
   console.log(`ok: ${what}`);
@@ -529,6 +566,7 @@ try {
     const localUrl = server.url.replace("127.0.0.1", "localhost");
     const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 } });
     const p = await ctx.newPage();
+    watchRequests(p);
     const passkeyErrors = [];
     await p.addInitScript(() => {
       const credentials = navigator.credentials;
@@ -573,6 +611,7 @@ try {
       try {
         await p.waitForFunction((l) => document.getElementById("passkey-list")?.textContent?.includes(l), label, { timeout: 15_000 });
       } catch (err) {
+        await keepEvidence(p, `passkeys-add-${label}`);
         throw new Error(`adding "${label}" did not show: ${await p.textContent("#passkey-status")} (${passkeyErrors.join(" | ")})`, { cause: err });
       }
     };
@@ -819,6 +858,14 @@ try {
     const localUrl = server.url.replace("127.0.0.1", "localhost");
     const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 } });
     const p = await ctx.newPage();
+    watchRequests(p);
+    // Issue #73: the page redraws the passkey list before its call ends (it still reads the open
+    // approvals), and a click in that gap used to be ignored. Slowing that read makes the gap wide on
+    // every run, so the checks below fail if a button looks ready while a call is in flight.
+    await p.route(/\/api\/bbs_approvals$/, async (route) => {
+      await sleep(2000);
+      await route.continue();
+    });
     const approvalErrors = [];
     p.on("dialog", (d) => {
       dialogs.push(d.message());
@@ -860,6 +907,7 @@ try {
       try {
         await p.waitForFunction((l) => document.getElementById("passkey-list")?.textContent?.includes(l), label, { timeout: 15_000 });
       } catch (err) {
+        await keepEvidence(p, `approval-add-${label}`);
         throw new Error(`approval: adding "${label}" did not show: ${await p.textContent("#passkey-status")} (${approvalErrors.join(" | ")})`, { cause: err });
       }
     };
