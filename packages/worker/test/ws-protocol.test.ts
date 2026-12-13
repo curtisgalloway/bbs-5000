@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { deriveVia, provisionalVia } from "../src/http.ts";
-import { anySocketFault, closeReason, MAX_SOCKET_MESSAGE, messageBytes, parseAdapterMessage, parseSocketFaults, socketFaultsFromEnv } from "../src/ws-protocol.ts";
+import { anySocketFault, closeReason, isWaitingAttachment, MAX_SOCKET_MESSAGE, messageBytes, parseAdapterMessage, parseSocketFaults, parseWaitingClientMessage, socketFaultsFromEnv } from "../src/ws-protocol.ts";
 import { COUNT_OVERRIDES, SPAN_OVERRIDES } from "../src/env.ts";
 
 describe("adapter protocol (spec §4.3)", () => {
@@ -121,5 +121,30 @@ describe("test-only settings never reach a deployment (F, B55)", () => {
     }
     // Every override the Board DO reads is documented there.
     for (const name of [...Object.keys(SPAN_OVERRIDES), ...Object.keys(COUNT_OVERRIDES)]) expect(text, name).toContain(name);
+  });
+});
+
+describe("waiting reports and the waiting-list socket (issue #14)", () => {
+  it("parses a session's waiting report, alone or in its hello, and refuses anything else", () => {
+    expect(parseAdapterMessage('{"type":"waiting","waiting":"permission"}')).toEqual({ type: "waiting", waiting: "permission" });
+    expect(parseAdapterMessage('{"type":"waiting","waiting":"none"}')).toEqual({ type: "waiting", waiting: "none" });
+    expect(parseAdapterMessage('{"type":"hello","session":"s_1","waiting":"question"}')).toEqual({ type: "hello", session: "s_1", waiting: "question" });
+    expect(parseAdapterMessage('{"type":"waiting","waiting":"Allow rm -rf?"}')).toEqual({ error: "bad waiting" });
+    expect(parseAdapterMessage('{"type":"waiting"}')).toEqual({ error: "bad waiting" });
+    expect(parseAdapterMessage('{"type":"hello","session":"s_1","waiting":true}')).toEqual({ error: "bad waiting" });
+  });
+
+  it("takes only a snapshot request from a waiting-list client", () => {
+    expect(parseWaitingClientMessage('{"type":"snapshot"}')).toEqual({ type: "snapshot" });
+    expect(parseWaitingClientMessage('{"type":"state","state":"idle"}')).toEqual({ error: "unknown message type" });
+    expect(parseWaitingClientMessage("nope")).toEqual({ error: "not JSON" });
+    expect(parseWaitingClientMessage(new ArrayBuffer(2))).toEqual({ error: "binary messages are not accepted" });
+    expect(parseWaitingClientMessage(`{"type":"snapshot","pad":"${"x".repeat(300)}"}`)).toEqual({ error: "message too large" });
+  });
+
+  it("tells a waiting-list socket's attachment from an adapter socket's", () => {
+    expect(isWaitingAttachment({ waiting: true, viewer: { handle: "p", kind: "human" }, cred: { type: "web", handle: "p", id: "w" }, openedAt: 1 })).toBe(true);
+    expect(isWaitingAttachment({ handle: "a", session: null, openedAt: 1 })).toBe(false);
+    expect(isWaitingAttachment(null)).toBe(false);
   });
 });

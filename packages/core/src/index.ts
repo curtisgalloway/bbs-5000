@@ -22,7 +22,19 @@ export {
   type OAuthTokenParams,
   type OAuthTokenResult,
   type PublicAction,
+  type WaitingCredential,
 } from "./act.ts";
+export {
+  updateFor as waitingUpdateFor,
+  waitingFor,
+  waitingFrame,
+  WAITING_KINDS,
+  WAITING_TOKEN_PREFIX,
+  type WaitingItem,
+  type WaitingKind,
+  type WaitingUpdate,
+  type WaitingViewer,
+} from "./actions/waiting.ts";
 export { checkClientIdUrl, checkJwksUri, OAUTH_SCOPE, type TokenValue, type UrlCheck } from "./actions/oauth.ts";
 export { TASK_STATES, type TaskState } from "./actions/tasks.ts";
 export {

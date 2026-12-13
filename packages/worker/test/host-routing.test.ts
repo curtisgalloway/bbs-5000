@@ -149,3 +149,37 @@ describe("the GitHub relay's routes", () => {
     expect(r.githubDeliver).not.toHaveBeenCalled();
   });
 });
+
+describe("the waiting list's routes (issue #14)", () => {
+  it("signs in /api/waiting through the board, asking for waiting-list tokens too, on either host", async () => {
+    for (const host of ["api.example.com", "app.example.com"]) {
+      const r = await call(`https://${host}/api/waiting`, { headers: { authorization: "Bearer bbsw_x" } });
+      expect(r.res.status, host).toBe(401);
+      expect(r.authenticate, host).toHaveBeenCalledOnce();
+      expect((r.authenticate.mock.calls[0] as unknown[])[1]).toMatchObject({ waitingToken: true, endpoint: "/api/waiting" });
+    }
+  });
+
+  it("refuses a method other than GET or POST without signing in", async () => {
+    const r = await call("https://api.example.com/api/waiting", { method: "DELETE" });
+    expect(r.res.status).toBe(405);
+    expect(r.authenticate).not.toHaveBeenCalled();
+  });
+
+  it("wants an upgrade on the WebSocket path", async () => {
+    const r = await call("https://api.example.com/api/waiting/ws");
+    expect(r.res.status).toBe(426);
+    expect(r.authenticate).not.toHaveBeenCalled();
+  });
+
+  it("refuses the session cookie on a cross-site request, a GET or an upgrade from another origin", async () => {
+    const cookie = "__Host-bbs-session=abc";
+    const get = await call("https://app.example.com/api/waiting", { headers: { cookie } });
+    expect(get.res.status).toBe(403);
+    const crossPost = await call("https://app.example.com/api/waiting", { method: "POST", headers: { cookie, origin: "https://evil.example" } });
+    expect(crossPost.res.status).toBe(403);
+    const upgrade = await call("https://app.example.com/api/waiting/ws", { headers: { cookie, upgrade: "websocket", origin: "https://evil.example" } });
+    expect(upgrade.res.status).toBe(403);
+    for (const r of [get, crossPost, upgrade]) expect(r.authenticate).not.toHaveBeenCalled();
+  });
+});
