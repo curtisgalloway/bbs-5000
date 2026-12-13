@@ -17,7 +17,7 @@ import { ToastProvider, useToast } from "./toast.tsx";
 import { TopicView } from "./TopicView.tsx";
 import { REFRESH_MS, usePoll } from "./usePoll.ts";
 import { WhoView } from "./WhoView.tsx";
-import type { Me, Message, Task, Topic, User } from "./types.ts";
+import type { Me, Message, Task, TaskMention, Topic, User } from "./types.ts";
 
 export interface AppProps {
   /** The board's call; the real one posts to `/api`. Tests pass their own. */
@@ -44,6 +44,8 @@ function useRoute(): Route {
 interface BoardData {
   /** The person's pending @mentions (`bbs_mentions`), read with the rest. */
   mentions: Message[];
+  /** Task comments that @mention the person (`bbs_mentions`'s `task_mentions`, task 38). */
+  taskMentions: TaskMention[];
   topics: Topic[];
   tasks: Task[];
   users: User[];
@@ -90,10 +92,19 @@ function Board({ me }: { me: Me }) {
       whoDue ? env.call<{ users: User[] }>("bbs_who", {}) : null,
       // The mentions are an extra: a board without the tool yet, or a failed read, must not
       // take the topics, tasks and people down with it, so it counts as none waiting.
-      env.call<{ mentions: Message[] }>("bbs_mentions", {}).catch(() => ({ mentions: [] as Message[] })),
+      env
+        .call<{ mentions: Message[]; task_mentions?: TaskMention[] }>("bbs_mentions", {})
+        .catch(() => ({ mentions: [] as Message[], task_mentions: [] as TaskMention[] })),
     ]);
     if (w !== null) lastWho.current = { at: Date.now(), users: w.users };
-    return { mentions: m.mentions ?? [], topics: t.topics, tasks: k.tasks, users: lastWho.current?.users ?? [] };
+    return {
+      mentions: m.mentions ?? [],
+      // Absent from a board older than task 38.
+      taskMentions: m.task_mentions ?? [],
+      topics: t.topics,
+      tasks: k.tasks,
+      users: lastWho.current?.users ?? [],
+    };
   }, "board");
   const { reload, patch } = board;
 
@@ -139,12 +150,32 @@ function Board({ me }: { me: Me }) {
       })),
     [patch],
   );
+  // A task sheet that has shown the comments mentioning the person marks those mentions seen on the
+  // board, and they leave "Needs you" at once (task 38). Only when every pending mention's comment is on
+  // screen: one older than the sheet's comment window stays pending rather than clearing unseen. A
+  // failure leaves them waiting; the next showing tries again.
+  const pendingRef = useRef<TaskMention[]>([]);
+  pendingRef.current = board.data?.taskMentions ?? [];
+  const marking = useRef(new Set<number>());
+  const taskShown = useCallback(
+    (task: number, comments: ReadonlySet<number>) => {
+      const pending = pendingRef.current.filter((m) => m.task === task);
+      if (pending.length === 0 || marking.current.has(task) || !pending.every((m) => comments.has(m.comment))) return;
+      marking.current.add(task);
+      env
+        .call("bbs_task_mentions_read", { task })
+        .then(() => patch((d) => ({ ...d, taskMentions: d.taskMentions.filter((m) => m.task !== task) })))
+        .catch(() => undefined)
+        .finally(() => marking.current.delete(task));
+    },
+    [env, patch],
+  );
   const closeSheet = useCallback(() => {
     location.hash = closeTo.current;
   }, []);
 
   const data = board.data;
-  const needs = data ? computeNeeds(data.tasks, data.topics, me.handle, data.mentions) : null;
+  const needs = data ? computeNeeds(data.tasks, data.topics, me.handle, data.mentions, data.taskMentions) : null;
   const view = shown.kind === "topic" ? "topic" : shown.kind === "task" ? "tasks" : shown.kind === "root" ? "home" : shown.kind;
   const topic = shown.kind === "topic" ? (data?.topics.find((t) => t.name === shown.name) ?? null) : null;
 
@@ -166,7 +197,7 @@ function Board({ me }: { me: Me }) {
         {shown.kind === "tasks" ? <TasksView tasks={data?.tasks ?? null} error={board.error} /> : null}
         {shown.kind === "who" ? <WhoView users={data?.users ?? null} error={board.error} /> : null}
       </main>
-      {route.kind === "task" ? <TaskSheet id={route.id} onClose={closeSheet} onChanged={() => void reload()} /> : null}
+      {route.kind === "task" ? <TaskSheet id={route.id} onClose={closeSheet} onChanged={() => void reload()} onShown={taskShown} /> : null}
     </div>
   );
 }

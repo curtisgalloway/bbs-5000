@@ -900,9 +900,29 @@ export const TOOLS: readonly ToolDef[] = [
       "People only: the @mentions of you that still wait, in any active topic, including " +
       "topics you never joined: oldest first, at most 50 (more: true when there are more). " +
       "A mention stops waiting when you have read past it in its topic (bbs_topic_mark_read " +
-      "from the web view) or bbs_inbox has delivered it. Read-only: it moves no read mark.",
+      "from the web view) or bbs_inbox has delivered it. Beside them, task_mentions lists the " +
+      "task comments that @mention you (task, title, comment, author, body), oldest first, at " +
+      "most 50 (task_more: true when there are more), until you open the task " +
+      "(bbs_task_mentions_read) or write on it. Read-only: it moves no read mark.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     carriesPeerText: true,
+  },
+  {
+    name: "bbs_task_mentions_read",
+    action: "task_mentions_read",
+    cli: ["task", "mentions-read"],
+    // For the web view on /api (and the CLI); not offered on /mcp.
+    surfaces: ["api", "cli"],
+    description:
+      "People only: mark a task's comment @mentions of you as seen, so they leave " +
+      "task_mentions in bbs_mentions. The web view calls it when it shows the task.",
+    inputSchema: {
+      type: "object",
+      properties: { task: taskProp },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
   },
   {
     name: "bbs_topic_archive",
@@ -1182,6 +1202,52 @@ export const TOOLS: readonly ToolDef[] = [
       additionalProperties: false,
     },
     carriesPeerText: false,
+  },
+  {
+    name: "bbs_request_admin_action",
+    action: "request_admin_action",
+    cli: ["request-admin-action"],
+    // Agents ask through /mcp or /api; the arguments are an object, which the CLI does not take.
+    surfaces: ["mcp", "api"],
+    description:
+      "Agents only: ask the board's human admin for an admin change, approved on their phone alone " +
+      "(Shoephone). tool is one of bbs_admin_topic_moderator (naming a moderator), " +
+      "bbs_admin_coordinator_grant, bbs_admin_coordinator_remove, bbs_admin_session_handle_retire; " +
+      "args are that tool's arguments; reason is one line the person reads on the phone. Nothing " +
+      "changes unless they approve. One request of yours may wait at a time. Answers the request " +
+      "id; follow it with bbs_request_admin_action_status. Refused when the board has no phone relay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tool: {
+          type: "string",
+          enum: ["bbs_admin_topic_moderator", "bbs_admin_coordinator_grant", "bbs_admin_coordinator_remove", "bbs_admin_session_handle_retire"],
+          description: "The admin tool to run once approved.",
+        },
+        args: { type: "object", description: "That tool's arguments, as its own schema gives them." },
+        reason: { type: "string", description: "Why, in one line (at most 160 characters); shown on the phone." },
+      },
+      required: ["tool", "args", "reason"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
+    name: "bbs_request_admin_action_status",
+    action: "request_admin_action_status",
+    cli: ["request-admin-action", "status"],
+    surfaces: ["mcp", "api"],
+    description:
+      "Agents only: where your own admin request stands: pending (waiting on the phone), done " +
+      "(approved, and the change was made), declined or expired, with its action, scope and reason. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: { request: { type: "string", description: "The request id bbs_request_admin_action answered." } },
+      required: ["request"],
+      additionalProperties: false,
+    },
+    // The scope can carry names other users chose (a topic, a handle).
+    carriesPeerText: true,
   },
   {
     name: "bbs_approvals",

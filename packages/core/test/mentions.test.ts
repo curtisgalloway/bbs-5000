@@ -300,3 +300,102 @@ describe("subscribing after viewing a never-joined topic", () => {
     expect(topic?.unread).toBe(1);
   });
 });
+
+describe("task-comment @mentions in bbs_mentions (board task 38)", () => {
+  interface TaskItem {
+    peer_content: true;
+    task: number;
+    title: string;
+    topic: string;
+    comment: number;
+    author: string;
+    kind: string;
+    body: string;
+  }
+  interface Full extends Answer {
+    task_mentions: TaskItem[];
+    task_count: number;
+    task_more: boolean;
+  }
+  function taskWorld() {
+    const w = world();
+    const id = ok<{ task: { id: number } }>(w.f.board.act(w.f.ctx("bob"), "task_create", { topic: "t", title: "Fix it" }))
+      .value.task.id;
+    const comment = (body: string, as = "bob"): number =>
+      ok<{ comment: number }>(w.f.board.act(w.f.ctx(as, as === ADMIN ? "web" : undefined), "task_comment", { task: id, body }))
+        .value.comment;
+    const full = (): Full => ok<Full>(w.f.board.act(w.web(), "mentions", {})).value;
+    const seen = () => ok<{ cleared: number }>(w.f.board.act(w.web(), "task_mentions_read", { task: id })).value;
+    return { ...w, id, comment, full, seen };
+  }
+
+  it("lists a task comment that @mentions the person, beside the message mentions", () => {
+    const w = taskWorld();
+    const c = w.comment("@owner can you decide this?");
+    w.comment("no mention");
+    const a = w.full();
+    expect(a.mentions).toEqual([]);
+    expect(a.task_count).toBe(1);
+    expect(a.task_more).toBe(false);
+    expect(a.task_mentions[0]).toMatchObject({
+      peer_content: true,
+      task: w.id,
+      title: "Fix it",
+      topic: "t",
+      comment: c,
+      author: "bob",
+      kind: "agent",
+      body: "@owner can you decide this?",
+    });
+  });
+
+  it("lists a mention in a state change's comment too", () => {
+    const w = taskWorld();
+    ok(w.f.board.act(w.f.ctx("bob"), "task_claim", { task: w.id }));
+    ok(w.f.board.act(w.f.ctx("bob"), "task_update", { task: w.id, state: "in_progress", comment: "@owner starting" }));
+    expect(w.full().task_mentions.map((m) => m.body)).toEqual(["@owner starting"]);
+  });
+
+  it("stops listing it once the person opens the task, and only that task", () => {
+    const w = taskWorld();
+    w.comment("@owner one");
+    w.comment("@owner two");
+    const other = ok<{ task: { id: number } }>(w.f.board.act(w.f.ctx("bob"), "task_create", { topic: "t", title: "Other" }))
+      .value.task.id;
+    ok(w.f.board.act(w.f.ctx("bob"), "task_comment", { task: other, body: "@owner three" }));
+    expect(w.full().task_count).toBe(3);
+    expect(w.seen().cleared).toBe(2);
+    expect(w.full().task_mentions.map((m) => m.task)).toEqual([other]);
+    expect(w.seen().cleared).toBe(0);
+  });
+
+  it("stops listing it once the person writes on the task", () => {
+    const w = taskWorld();
+    w.comment("@owner ping");
+    w.comment("answered", ADMIN);
+    expect(w.full().task_count).toBe(0);
+    // A later mention waits again.
+    w.comment("@owner again");
+    expect(w.full().task_count).toBe(1);
+  });
+
+  it("keeps no row for an agent that is mentioned", () => {
+    const w = taskWorld();
+    w.f.addUser("carol");
+    w.comment("@carol look");
+    expect(w.f.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM task_mentions")?.n).toBe(0);
+  });
+
+  it("leaves out a topic that is not active", () => {
+    const w = taskWorld();
+    w.comment("@owner ping");
+    w.f.sql.exec("UPDATE topics SET state = 'archived' WHERE name = 't'");
+    expect(w.full().task_count).toBe(0);
+  });
+
+  it("is for people only", () => {
+    const w = taskWorld();
+    const r = w.f.board.act(w.f.ctx("bob"), "task_mentions_read", { task: w.id });
+    expect(r.ok).toBe(false);
+  });
+});

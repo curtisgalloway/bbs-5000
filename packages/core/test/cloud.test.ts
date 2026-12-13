@@ -282,6 +282,57 @@ describe("cloud edge-case regressions", () => {
   });
 });
 
+describe("webhook delivery pitfalls (renewal secrets, lost deliveries, duplicates)", () => {
+  it("signs a retry with the renewed callback secret, keeping the same event id", () => {
+    // A receiver that changes its signing secret on renewal must not strand a
+    // delivery queued under the old one: each retry reads the current ciphertext.
+    const f = setup({ cloudClaimDeadlineMs: 5000 });
+    f.post();
+    const first = f.delivery();
+    expect(first.encryptedDelivery).toBe("encrypted");
+    value(f.board.cloudSubscribe(f.context, { ...f.sub, encryptedDelivery: "renewed" }));
+    expect(f.board.cloudSubscriptionAllowed(first)).toBe(false);
+    expect(value(f.board.cloudFinishDelivery({ id: first.id, attempt: first.attempt, status: "retry" })).disposition).toBe("retry");
+    f.clock.advance(f.board.config.eventsRetryBaseMs);
+    const retry = value(f.board.cloudClaimDeliveries()).deliveries[0]!;
+    expect(retry).toMatchObject({ id: first.id, eventId: first.eventId, encryptedDelivery: "renewed", attempt: first.attempt + 1 });
+    expect(f.board.cloudSubscriptionAllowed(retry)).toBe(true);
+    // A late answer to the old send cannot overwrite the current try.
+    expect(value(f.board.cloudFinishDelivery({ id: first.id, attempt: first.attempt, status: "delivered" })).disposition).toBe("stale");
+  });
+  it("re-offers work whose webhook was accepted but never claimed, under a new event id", () => {
+    // A 2xx only records receipt. If the receiver loses the event after
+    // answering, the claim deadline starts a new attempt for the same work.
+    const f = setup();
+    f.post("needs an answer");
+    const first = f.delivery();
+    value(f.board.cloudFinishDelivery({ id: first.id, attempt: first.attempt, status: "delivered" }));
+    f.clock.advance(1001);
+    value(f.board.cloudClaimDeliveries());
+    f.clock.advance(100);
+    const second = value(f.board.cloudClaimDeliveries()).deliveries[0]!;
+    expect(second.eventId).not.toBe(first.eventId);
+    expect(second.doorbellId).toBe(first.doorbellId);
+    expect(f.claim(second).wake).toEqual([expect.objectContaining({ body: "needs an answer" })]);
+  });
+  it("treats a duplicate delivery of one event as the same claim, and keeps later arrivals for the next attempt", () => {
+    const f = setup();
+    f.post("first");
+    const d = f.delivery();
+    const batch = f.claim(d);
+    f.post("second");
+    // The same event delivered twice: the same execution's retry replays the batch.
+    const again = f.claim(d);
+    expect(again.batch_id).toBe(batch.batch_id);
+    expect(again.item_ids).toEqual(batch.item_ids);
+    expect(batch.wake).toEqual([expect.objectContaining({ body: "first" })]);
+    value(f.board.act(f.ctx, "inbox_ack", { batch_id: batch.batch_id, fence: batch.fence, dispositions: dispositions(batch) }));
+    // The arrival during processing was not merged into the acknowledged batch.
+    const next = f.claim(f.delivery(), "next", "next");
+    expect(next.wake).toEqual([expect.objectContaining({ body: "second" })]);
+  });
+});
+
 describe("cloud integration guards",()=>{
   it("pins the designated idle session across subscription refresh and releases it after expiry",()=>{
     const f=setup();

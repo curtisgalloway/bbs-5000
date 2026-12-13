@@ -449,6 +449,23 @@ describe("setup: --keep-admin", () => {
     expect(text).not.toContain("Done. Next:");
   });
 
+  it("with the Shoephone Access token: sets its two secrets after the deploy, and never logs the secret (design §12 item 19)", async () => {
+    const w = world({ secrets: ADMIN_LISTED, files: SAVED });
+    const shoephone = { origin: "https://approve.example", approvers: "[]" };
+    const r = await runSetup(
+      opts({ domain: "example.com", keepAdmin: true, requireApproval: true, shoephone, shoephoneAccess: { id: "id.access", secret: "s3cret-access" } }),
+      w.deps,
+    );
+    expect(r.code).toBe(EXIT.ok);
+    const puts = w.calls.filter((c) => sub(c).startsWith("secret bulk"));
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(String(puts[0]?.stdin))).toEqual({ BBS_SHOEPHONE_ACCESS_ID: "id.access", BBS_SHOEPHONE_ACCESS_SECRET: "s3cret-access" });
+    expect(r.summary.shoephone_relay).toBe(true);
+    expect(w.logs.join("\n")).not.toContain("s3cret");
+    const without = await runSetup(opts({ domain: "example.com", shoephoneAccess: { id: "a", secret: "b" } }), world().deps);
+    expect(without.code).toBe(EXIT.usage);
+  });
+
   it("does not compare --handle with the board's admin", async () => {
     const w = world({ secrets: ADMIN_LISTED });
     const r = await runSetup(opts({ domain: "example.com", keepAdmin: true, handle: "someone-else" }), w.deps);

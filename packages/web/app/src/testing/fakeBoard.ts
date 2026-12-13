@@ -5,7 +5,7 @@
 
 import { vi } from "vitest";
 import type { CallFn } from "../api.ts";
-import type { Me, Message, Task, TaskDetail, Topic, User } from "../types.ts";
+import type { Me, Message, Task, TaskDetail, TaskMention, Topic, User } from "../types.ts";
 
 export const HOSTILE = `<img src=x onerror="alert(1)"><script>alert(2)</script>"'&`;
 
@@ -14,6 +14,8 @@ export interface FakeData {
   topics: Topic[];
   /** The person's pending @mentions, as `bbs_mentions` answers. */
   mentions: Message[];
+  /** The person's pending task-comment @mentions, as `bbs_mentions` answers them under `task_mentions`. */
+  taskMentions: TaskMention[];
   messages: Message[];
   readState: string;
   tasks: Task[];
@@ -83,6 +85,7 @@ export function fakeBoard(over: Partial<FakeData> = {}, handlers: Record<string,
     me: { handle: "owner", kind: "human", admin: true, coordinator: false },
     topics: [topic("work")],
     mentions: [],
+    taskMentions: [],
     messages: [],
     readState: "active",
     tasks: [],
@@ -114,7 +117,18 @@ export function fakeBoard(over: Partial<FakeData> = {}, handlers: Record<string,
         return { topic: args.topic, level: args.level, previous };
       }
       case "bbs_mentions":
-        return { mentions: data.mentions, count: data.mentions.length, more: false };
+        return {
+          mentions: data.mentions,
+          count: data.mentions.length,
+          more: false,
+          task_mentions: data.taskMentions,
+          task_count: data.taskMentions.length,
+          task_more: false,
+        };
+      case "bbs_task_mentions_read":
+        // As the board does: opening the task clears its mentions of the person.
+        data.taskMentions = data.taskMentions.filter((m) => m.task !== args.task);
+        return { task: args.task, cleared: 1 };
       case "bbs_read":
         return { messages: data.messages, state: data.readState };
       case "bbs_task_list": {

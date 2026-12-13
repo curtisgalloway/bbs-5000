@@ -258,6 +258,9 @@ describe("/mcp", () => {
       "bbs_join",
       "bbs_post",
       "bbs_read",
+      // Design §12 item 19: an agent asks for an admin change the person approves on the phone.
+      "bbs_request_admin_action",
+      "bbs_request_admin_action_status",
       "bbs_role_set",
       "bbs_subscribe",
       "bbs_task_assign",

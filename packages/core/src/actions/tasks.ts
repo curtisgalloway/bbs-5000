@@ -292,6 +292,8 @@ function addComment(
     tx.now,
   );
   if (!row) throw new BbsError("internal", "comment insert returned no row");
+  // A person who writes on a task has seen it: their @mentions on it stop waiting in "Needs you" (task 38).
+  tx.sql.exec("UPDATE task_mentions SET seen = 1 WHERE task = ? AND handle = ? AND seen = 0", task, author);
   return Number(row.id);
 }
 
@@ -429,9 +431,38 @@ export function cancelForArchive(
  */
 function mentionNotices(tx: Tx, task: TaskRow, body: string, notices: Notices): void {
   if (body === "") return;
-  for (const handle of findMentions(tx, body)) {
+  const mentioned = findMentions(tx, body);
+  recordPersonMentions(tx, task, mentioned);
+  for (const handle of mentioned) {
     if (handle === task.assignee) continue;
     notices.add(handle, "mentioned", "task_mention", task, true);
+  }
+}
+
+/**
+ * Keep each person the comment just written @mentions in `task_mentions`, so the web view's "Needs you"
+ * shows it until they open the task (board task 38): a stored notice is only read by `bbs_inbox`, which
+ * the web view never calls. The comment is the actor's newest on the task, written just before this in
+ * the same transaction. The assignee counts too: the task is on their list, but not the question.
+ */
+function recordPersonMentions(tx: Tx, task: TaskRow, mentioned: Iterable<string>): void {
+  const people = [...mentioned].filter(
+    (h) => h !== tx.actor.handle && tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", h)?.kind === "human",
+  );
+  if (people.length === 0) return;
+  const comment = tx.sql.one<{ id: number | null }>(
+    "SELECT MAX(id) AS id FROM task_comments WHERE task = ? AND author = ?",
+    task.id,
+    tx.actor.handle,
+  )?.id;
+  if (comment === null || comment === undefined) return;
+  for (const handle of people) {
+    tx.sql.exec(
+      "INSERT OR IGNORE INTO task_mentions (handle, comment, task) VALUES (?, ?, ?)",
+      handle,
+      Number(comment),
+      task.id,
+    );
   }
 }
 

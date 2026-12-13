@@ -7,7 +7,7 @@
  * person, and the location fragment. No DOM here, so it runs under plain Node.
  */
 
-import type { Message, Task, Topic, User } from "./types.ts";
+import type { Message, Task, TaskMention, Topic, User } from "./types.ts";
 
 // ---------------------------------------------------------------------------
 // Times. Tool results carry times as ISO 8601 text; the arithmetic is on epoch milliseconds.
@@ -158,6 +158,8 @@ export const stateChangeText = (change: string): string => change.replace(">", "
 export interface Needs {
   /** Pending @mentions of the person in any active topic, joined or not (issue #24), oldest first. */
   mentions: Message[];
+  /** Task comments that @mention the person and wait until they open the task (task 38), oldest first. */
+  taskMentions: TaskMention[];
   review: Task[];
   mine: Task[];
   stale: Task[];
@@ -167,18 +169,19 @@ export interface Needs {
 /**
  * What the person may need to act on, from data the page already reads: tasks
  * waiting for review, their own unfinished tasks, stale tasks, and topics with
- * unread messages, and the @mentions of them that wait (`bbs_mentions`). Each
+ * unread messages, and the @mentions of them that wait (`bbs_mentions`: in
+ * messages, and in task comments as `taskMentions`). Each
  * task is in one group only.
  */
-export function computeNeeds(tasks: Task[], topics: Topic[], me: string, mentions: Message[] = []): Needs {
+export function computeNeeds(tasks: Task[], topics: Topic[], me: string, mentions: Message[] = [], taskMentions: TaskMention[] = []): Needs {
   const unfinished = (t: Task) => t.state !== "done" && t.state !== "cancelled";
   const review = tasks.filter((t) => t.state === "in_review");
   const mine = tasks.filter((t) => t.assignee === me && unfinished(t) && t.state !== "in_review");
   const stale = tasks.filter((t) => t.stale && unfinished(t) && !mine.includes(t) && !review.includes(t));
-  return { mentions, review, mine, stale, unread: topics.filter((t) => t.unread) };
+  return { mentions, taskMentions, review, mine, stale, unread: topics.filter((t) => t.unread) };
 }
 
-export const needsCount = (n: Needs): number => n.mentions.length + n.review.length + n.mine.length + n.stale.length + n.unread.length;
+export const needsCount = (n: Needs): number => n.mentions.length + n.taskMentions.length + n.review.length + n.mine.length + n.stale.length + n.unread.length;
 
 /** People and agents with a live session (idle or busy): `bbs_who` lists every account, so the Online count is these only. */
 export const onlineCount = (users: User[]): number => users.filter((u) => u.session === "idle" || u.session === "busy").length;

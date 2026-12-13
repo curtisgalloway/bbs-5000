@@ -33,12 +33,14 @@ import {
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
 import { deliverInboxEvent } from "./inbox-events.ts";
+import type { AlertsAnswer } from "./alert-intake.ts";
 import type { DeliverAnswer } from "./github-relay.ts";
 import { DISCORD_FETCH_TIMEOUT_MS, runDiscordMirror, type DiscordRunResult } from "./discord-mirror.ts";
 import { ZULIP_FETCH_TIMEOUT_MS, runZulipMirror, type ZulipRunResult } from "./zulip-mirror.ts";
 import { deliverReceiverStart, receiverConfig, type ReceiverEnv } from "./cloud-receiver.ts";
 import { approvalFromEnv } from "./http.ts";
 import { R2ColdStore } from "./r2-cold-store.ts";
+import { RELAY_BACKOFF_MS, RELAY_POLL_MS, relayConfig, runShoephoneRelay, SHOEPHONE_FETCH_TIMEOUT_MS } from "./shoephone-relay.ts";
 import { auditSinkFromEnv, MAX_LEASE_MS, MIN_LEASE_MS, spansFromEnv, type AuditEnv } from "./env.ts";
 import {
   ALLOW_TEST_FAULTS,
@@ -86,11 +88,24 @@ export interface Env extends AuditEnv, ReceiverEnv {
    * Read once at start; no tool changes it. Not a secret.
    */
   BBS_REQUIRE_APPROVAL?: string;
+  /**
+   * The alert intake's shared secret (design D16), 32 to 256 UTF-8 bytes; a Worker secret.
+   * Unset or of another length, `/alerts/*` is a 404.
+   */
+  BBS_ALERTS_SECRET?: string;
+  /** The topic alerts go to when none matches (default `alerts`); set as a Worker secret so setup keeps it. */
+  BBS_ALERTS_DEFAULT_TOPIC?: string;
   /** `1`: a passkey that syncs between devices may approve too (a stopgap; needs `BBS_REQUIRE_APPROVAL`). */
   BBS_APPROVER_ALLOW_SYNCED?: string;
   /** Shoephone approval (design §12 item 18): the daemon's origin and the pinned approver keys (JSON). */
   BBS_SHOEPHONE_ORIGIN?: string;
   BBS_SHOEPHONE_APPROVERS?: string;
+  /**
+   * The Cloudflare Access service token in front of the Shoephone daemon (design §12 item 19):
+   * with both set, the board relays agents' admin requests to the phone. The secret is a Worker secret.
+   */
+  BBS_SHOEPHONE_ACCESS_ID?: string;
+  BBS_SHOEPHONE_ACCESS_SECRET?: string;
   /**
    * The native app's ids (`TEAMID.bundle.id`, comma-separated) that may use the web view's
    * passkeys, served at `/.well-known/apple-app-site-association` on the web host. Not a secret.
@@ -252,7 +267,11 @@ export class BoardDO extends DurableObject<Env> {
       a === null ? b : b === null ? a : Math.min(a, b);
     const cloud = this.#inboxEventsEnabled() ? this.#board.cloudNextDue("mcp") : null;
     const receiver = receiverConfig(this.env) ? this.#board.cloudNextDue("receiver") : null;
-    const timer = earliest(earliest(ordinary, events), earliest(cloud, receiver));
+    // The relay's next round is fixed once set, so frequent requests do not keep pushing it back.
+    if (relayConfig(this.env) && this.#board.relayOpen().length > 0) this.#relayDue ??= Date.now() + RELAY_POLL_MS;
+    else this.#relayDue = null;
+    const relay = this.#relayDue;
+    const timer = earliest(earliest(earliest(ordinary, events), earliest(cloud, receiver)), relay);
     if (!this.#sink) return earliest(timer, cold);
     let exp = this.#board.nextAuditExportDue();
     if (exp !== null) exp = Math.max(exp, this.#exportNotBefore);
@@ -308,7 +327,39 @@ export class BoardDO extends DurableObject<Env> {
     await this.#deliverEvents();
     await this.#deliverInboxEvents();
     await this.#deliverReceiverEvents();
+    await this.#relayShoephone();
     await this.#syncAlarm();
+  }
+
+  /** When the Shoephone relay's next round is due; null when nothing is open (or not yet set in this instance). */
+  #relayDue: number | null = null;
+
+  /** Agents' admin requests to and from the person's phone (design §12 item 19); see `shoephone-relay.ts`. */
+  async #relayShoephone(): Promise<void> {
+    const cfg = relayConfig(this.env);
+    if (!cfg) return;
+    if (this.#relayDue !== null && this.#relayDue > Date.now()) return;
+    this.#relayDue = null;
+    try {
+      const run = await runShoephoneRelay(cfg, {
+        open: () => this.#board.relayOpen(),
+        update: (params) => {
+          const r = this.#board.relayUpdate(params);
+          if (!r.ok) console.warn(`shoephone relay update refused: ${r.error.code}`);
+        },
+        approved: async (info) => {
+          const r = await this.#board.relayApproved(info);
+          if (r.ok) this.#sendRings([r]);
+          return r.ok ? { ok: true } : { ok: false, why: r.error.message.slice(0, 120) };
+        },
+        fetch: (url, init) =>
+          fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(SHOEPHONE_FETCH_TIMEOUT_MS) }),
+        log: (line) => console.warn(line),
+      });
+      if (run.refused) this.#relayDue = Date.now() + RELAY_BACKOFF_MS;
+    } catch (err) {
+      console.error(`shoephone relay error: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   #eventsEnabled(): boolean {
@@ -391,6 +442,18 @@ export class BoardDO extends DurableObject<Env> {
     return r.ok
       ? { ok: true, value: r.value as Record<string, unknown> }
       : { ok: false, status: r.error.code === "bad_request" ? 400 : 409, message: r.error.message };
+  }
+
+  /** The alert intake (design D16): one authenticated delivery, normalized by the Worker. */
+  async alertsDeliver(input: Parameters<Board["alertIntakeDeliver"]>[0]): Promise<AlertsAnswer> {
+    const r = this.#board.alertIntakeDeliver(input);
+    if (r.ok && r.auditSeq !== undefined) {
+      this.#sendRings([r]);
+      await this.#syncAlarm();
+    }
+    return r.ok
+      ? { ok: true, value: r.value as unknown as Record<string, unknown> }
+      : { ok: false, status: r.error.code === "bad_request" ? 400 : 503, message: r.error.message };
   }
 
   /** True while a Discord mirror run is sending; the next cron tick then does nothing. */

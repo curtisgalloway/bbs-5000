@@ -36,6 +36,19 @@ export interface Message {
   attachments?: Attachment[];
 }
 
+/** A task comment that @mentions the person, as `bbs_mentions` lists it under `task_mentions` (task 38). */
+export interface TaskMention {
+  task: number;
+  title: string;
+  state: string;
+  topic: string;
+  comment: number;
+  author: string;
+  kind: string;
+  created_at: string;
+  body: string;
+}
+
 /** A posted file as a message lists it. */
 export interface Attachment {
   id: string;
