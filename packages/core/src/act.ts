@@ -575,6 +575,7 @@ export class Board implements AuditExporter, ColdExporter {
   #waitingVersionNow = 0;
   #waitingPending: { before: WaitingItem[]; update: WaitingUpdate }[] = [];
   #waitingResync = false;
+  readonly #waitingStore: BoardOptions["waitingStore"];
 
   /** The shell's runtime facts (G5), read only by `bbs_admin_status`. */
   readonly #runtime: RuntimeFacts | undefined;
@@ -589,6 +590,7 @@ export class Board implements AuditExporter, ColdExporter {
     this.#sha256 = options.sha256;
     this.#randomBytes = options.randomBytes ?? defaultRandomBytes;
     this.#sha256Bytes = options.sha256Bytes ?? sha256Bytes;
+    this.#waitingStore = options.waitingStore;
     this.#runtime = options.runtime;
     this.#server = serverInfo(options.server);
     this.#approval = {
@@ -695,6 +697,15 @@ export class Board implements AuditExporter, ColdExporter {
   }
 
   /** Forget the changes no socket will be sent (none is open), so they do not pile up. */
+  /** The soonest `expires_at` on the waiting list last handed out, when one is still ahead (issue #14), so the alarm can drop it on time. */
+  waitingNextExpiry(): number | null {
+    let soonest: number | null = null;
+    for (const i of this.#waitingList ?? []) {
+      if (i.expires_at !== null && (soonest === null || i.expires_at < soonest)) soonest = i.expires_at;
+    }
+    return soonest;
+  }
+
   waitingDiscard(): void {
     this.#waitingResync = false;
     this.#waitingPending = [];
@@ -726,7 +737,20 @@ export class Board implements AuditExporter, ColdExporter {
    */
   #waitingAdopt(items: readonly WaitingItem[]): number {
     const before = this.#waitingList;
-    if (before !== undefined && JSON.stringify(before) === JSON.stringify(items)) return this.#waitingVersionNow;
+    const json = JSON.stringify(items);
+    if (before !== undefined && JSON.stringify(before) === json) return this.#waitingVersionNow;
+    const digest = this.#sha256(json);
+    if (before === undefined) {
+      // The first list since a restart: the stored version still holds if the list is the same,
+      // so a socket that slept through the restart needs nothing new.
+      const stored = this.#waitingStore?.load();
+      if (stored !== undefined && stored.digest === digest) {
+        this.#waitingList = [...items];
+        this.#waitingVersionNow = stored.version;
+        return stored.version;
+      }
+      if (stored !== undefined) this.#waitingVersionNow = Math.max(this.#waitingVersionNow, stored.version);
+    }
     const base = this.#waitingVersionNow;
     const version = Math.max(base + 1, this.#now());
     if (before === undefined) {
@@ -740,6 +764,7 @@ export class Board implements AuditExporter, ColdExporter {
     }
     this.#waitingList = [...items];
     this.#waitingVersionNow = version;
+    this.#waitingStore?.save({ digest, version });
     return version;
   }
 

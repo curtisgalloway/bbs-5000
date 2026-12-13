@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Adapter } from "../src/adapter.ts";
 import type { SocketLike } from "../src/board-socket.ts";
-import { HookListener, messagingKey, notifyHook, runHook } from "../src/hooks.ts";
+import { HookListener, messagingKey, notifyHook, runHook, WAITING_MAX_MS } from "../src/hooks.ts";
 
 const tmp: string[] = [];
 afterEach(() => {
@@ -97,10 +97,18 @@ describe("waiting on a person (issue #14)", () => {
     fire();
     expect(now).toBe(10 * 60_000);
     expect(l.current()).toBe("busy");
-    // Re-armed a full span ahead, never in a tight loop.
+    // Re-armed once, for the waiting limit, never in a tight loop.
     expect(timers).toHaveLength(1);
-    expect(timers[0]!.at).toBe(20 * 60_000);
+    expect(timers[0]!.at).toBe(WAITING_MAX_MS);
     l.event("Stop");
+    expect(l.current()).toBe("idle");
+    expect(l.waiting()).toBeNull();
+    // A prompt the person interrupted (Esc: no hook fires) ends at the waiting limit.
+    l.event("UserPromptSubmit");
+    l.waitingEvent("AskUserQuestion");
+    const asked = now;
+    while (timers.length > 0 && l.current() === "busy") fire();
+    expect(now - asked).toBe(WAITING_MAX_MS);
     expect(l.current()).toBe("idle");
     expect(l.waiting()).toBeNull();
   });

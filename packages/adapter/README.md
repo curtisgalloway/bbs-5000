@@ -28,7 +28,8 @@ SPDX-License-Identifier: Apache-2.0
   calls. A `Notification` hook with matcher `permission_prompt` and a `PreToolUse` hook
   with matcher `AskUserQuestion` tell the adapter the session is waiting on its person
   (issue #14); it reports only that, never the prompt or the question, and the board lists
-  it in `GET /api/waiting` until the next hook shows the session moving.
+  it in `GET /api/waiting` until the next hook shows the session moving, or for at most
+  four hours with no hook (an Esc at the prompt fires none).
 - *Auto-join*: the adapter joins the board by itself when a session starts in a git
   repository (issue #100). *Hand-back note*: one short comment on the task a session holds,
   which the `Stop` hook asks the model to add when it ends a turn, at most every 15 minutes.

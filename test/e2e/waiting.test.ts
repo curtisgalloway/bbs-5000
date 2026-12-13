@@ -135,14 +135,37 @@ describe("the waiting list (issue #14)", () => {
     feed.send({ type: "snapshot" });
     expect(await feed.next(4)).toEqual({ type: "snapshot", version: removed.version, items: [] });
 
-    // Revoking the token closes its socket at the next change.
+    // Revoking the token closes its socket at once, with no change to the list needed.
     await call(human, "bbs_waiting_token_revoke", { id: wtId }, asCli);
-    adapter.send({ type: "waiting", waiting: "question" });
     const deadline = Date.now() + 10_000;
     while (!feed.closed && Date.now() < deadline) await sleep(25);
     expect(feed.closed?.code).toBe(4004);
     expect((await fetch(`${server.url}/api/waiting`, { headers: { authorization: `Bearer ${wt}` } })).status).toBe(401);
     // The web feed carries on.
+    adapter.send({ type: "waiting", waiting: "question" });
     expect((await webFeed.next(3)).added).toEqual([expect.objectContaining({ kind: "question" })]);
+  });
+
+  it("closes a socket that asks for snapshots too fast, and caps the sockets one handle holds", async () => {
+    const { token } = await call(human, "bbs_waiting_token_create", { label: "widget" }, asCli);
+    const headers = { authorization: `Bearer ${token}` };
+    const fast = await Feed.connect(headers);
+    await fast.next(1);
+    fast.send({ type: "snapshot" });
+    await fast.next(2);
+    fast.send({ type: "snapshot" });
+    const deadline = Date.now() + 10_000;
+    while (!fast.closed && Date.now() < deadline) await sleep(25);
+    expect(fast.closed?.code).toBe(4008);
+
+    // Five sockets per handle (the web feed above is the person's too, if still open; close it all first).
+    for (const s of open.splice(0)) s.close();
+    await sleep(200);
+    const five: Feed[] = [];
+    for (let i = 0; i < 5; i += 1) five.push(await Feed.connect(headers));
+    await expect(Feed.connect(headers)).rejects.toThrow();
+    five[0]!.close();
+    await sleep(200);
+    await Feed.connect(headers);
   });
 });

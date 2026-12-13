@@ -27,6 +27,8 @@ export const CLOSE = {
    * replaced. Do not reconnect with this token.
    */
   credentialRevoked: 4004,
+  /** A waiting-list client asked for snapshots faster than `waitingSnapshotMinMs` (issue #14). Reconnect after a pause. */
+  tooFast: 4008,
 } as const;
 
 /** What a session may report it waits on a person for (issue #14); `none` clears it. */
@@ -220,6 +222,8 @@ export interface WaitingSocketAttachment {
     | { type: "waiting"; handle: string; hash: string }
     | { type: "web"; handle: string; id: string };
   openedAt: number;
+  /** When this socket last asked for a snapshot (ms), for `waitingSnapshotMinMs`. */
+  snapshotAt?: number;
 }
 
 /** Whether a socket's attachment is a waiting-list socket's. */

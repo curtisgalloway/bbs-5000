@@ -149,10 +149,12 @@ export function revokePasskeySessions(tx: Tx, passkey: string): string[] {
 /**
  * Delete every web session of `handle` (a kick, a retired or a rotated credential), and the
  * pairings that handle approved which no browser has claimed yet, so an approval made with the
- * old credential cannot become a session afterwards. Returns how many sessions.
+ * old credential cannot become a session afterwards. The person's waiting-list tokens
+ * (issue #14) go too: they were made under the same credential. Returns how many sessions.
  */
 export function revokeWebSessions(tx: Tx, handle: string): number {
   tx.sql.exec("DELETE FROM web_pairings WHERE approved_by = ? AND state = 'approved'", handle);
+  tx.sql.exec("DELETE FROM waiting_tokens WHERE handle = ?", handle);
   return tx.sql.all<{ id: string }>("DELETE FROM web_sessions WHERE handle = ? RETURNING id", handle).length;
 }
 

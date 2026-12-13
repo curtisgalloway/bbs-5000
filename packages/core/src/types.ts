@@ -609,6 +609,10 @@ export interface BoardConfig {
   waitingTokensPerUser: number;
   /** Most waiting-list WebSockets open at once, board-wide (issue #14); an upgrade past it is refused. */
   waitingSocketsMax: number;
+  /** Open waiting-list WebSockets one handle may hold, under `waitingSocketsMax` (issue #14). */
+  waitingSocketsPerHandle: number;
+  /** The least time between two `{"type":"snapshot"}` requests on one waiting-list socket; a faster one closes it. */
+  waitingSnapshotMinMs: number;
   /** A passkey challenge lives this long (5 minutes), and is single use. */
   passkeyChallengeTtlMs: number;
   /** Most live sign-in challenges board-wide; a start past it is refused as `rate_limited`. */
@@ -822,6 +826,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
   passkeysPerUser: 10,
   waitingTokensPerUser: 10,
   waitingSocketsMax: 50,
+  waitingSocketsPerHandle: 5,
+  waitingSnapshotMinMs: 2000,
   passkeyChallengeTtlMs: 5 * 60_000,
   passkeySigninMaxPending: 50,
   passkeySigninMaxPerSource: 5,
@@ -956,6 +962,14 @@ export interface BoardOptions {
   randomBytes?: (n: number) => Uint8Array;
   /** Synchronous SHA-256 of bytes, lowercase hex, for attachments. Defaults to `sha256-bytes.ts`. */
   sha256Bytes?: (data: Uint8Array) => string;
+  /**
+   * Where the waiting list's last version and a digest of its items outlive a
+   * restart (issue #14), so a Durable Object woken from hibernation keeps the
+   * version its sockets already hold when the list has not changed. Not board
+   * data (a cache of a derived value): the Board DO keeps it in its key-value
+   * storage, outside the audited tables. Without it, a restart takes a new version.
+   */
+  waitingStore?: { load(): { digest: string; version: number } | undefined; save(v: { digest: string; version: number }): void };
   config?: Partial<BoardConfig>;
   /**
    * What the shell running the board knows and `core` does not (G5): the

@@ -377,11 +377,11 @@ export const waitingTokenRevoke: ActionDef = {
   },
 };
 
-/** The person a waiting-list token belongs to, while it holds (owner active, not kicked); read-only. */
+/** The person a waiting-list token belongs to, while it holds (owner not kicked, not retired); read-only. */
 export function waitingTokenOwner(sql: Sql, tokenHash: string): string | undefined {
   return sql.one<{ handle: string }>(
     `SELECT w.handle FROM waiting_tokens w JOIN users u ON u.handle = w.handle
-     WHERE w.token_hash = ? AND u.kind = 'human' AND u.status <> 'kicked'`,
+     WHERE w.token_hash = ? AND u.kind = 'human' AND u.status <> 'kicked' AND u.retired_at IS NULL`,
     tokenHash,
   )?.handle;
 }

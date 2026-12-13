@@ -85,6 +85,14 @@ export type WaitingKind = "permission" | "question";
  */
 export const BUSY_MAX_MS = 10 * 60_000;
 
+/**
+ * The longest a reported permission prompt or question holds the session busy
+ * with no hook event (issue #14 review). A person who presses Esc at the prompt
+ * interrupts the turn, and no hook says so, so without a limit the session would
+ * stay busy, and listed as waiting, until its next prompt.
+ */
+export const WAITING_MAX_MS = 4 * 60 * 60_000;
+
 /** Where a `UserPromptSubmit` turn came from, from the hook's input (B57). */
 export type PromptOrigin = { doorbells: string[] } | { origin: "prompt" };
 
@@ -146,6 +154,7 @@ const ANSWER_MAX_MS = 8000;
 export interface HookListenerOptions {
   handlers?: HookHandlers;
   busyMaxMs?: number;
+  waitingMaxMs?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -189,6 +198,7 @@ export class HookListener implements StateSource {
   /** The names this listener published and the socket each points to (never a successor's). */
   readonly #paths: { link: string; real: string }[] = [];
   readonly #busyMaxMs: number;
+  readonly #waitingMaxMs: number;
   readonly #setTimer: (fn: () => void, ms: number) => unknown;
   readonly #clearTimer: (t: unknown) => void;
   #busyTimer: unknown;
@@ -210,6 +220,7 @@ export class HookListener implements StateSource {
     this.#now = o.now ?? Date.now;
     this.#handlers = o.handlers ?? {};
     this.#busyMaxMs = o.busyMaxMs ?? BUSY_MAX_MS;
+    this.#waitingMaxMs = o.waitingMaxMs ?? WAITING_MAX_MS;
     this.#setTimer = o.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref());
     this.#clearTimer = o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
   }
@@ -291,12 +302,15 @@ export class HookListener implements StateSource {
       this.#busyTimer = undefined;
       if (this.#state !== "busy") return;
       const quiet = this.#now() - this.#lastEventAt;
-      // A prompt or a question can wait on the person for hours: still busy, not idle (issue #14).
-      if (quiet < this.#busyMaxMs || this.#waiting !== null) {
-        this.#armBusyTimer(quiet < this.#busyMaxMs ? this.#busyMaxMs - quiet : this.#busyMaxMs);
+      // A prompt or a question can wait on the person for hours: still busy, not idle,
+      // up to `waitingMaxMs` (issue #14).
+      const limit = this.#waiting !== null ? Math.max(this.#busyMaxMs, this.#waitingMaxMs) : this.#busyMaxMs;
+      if (quiet < limit) {
+        this.#armBusyTimer(limit - quiet);
         return;
       }
-      this.#log("busy_expired", { quiet_ms: quiet });
+      this.#log("busy_expired", { quiet_ms: quiet, ...(this.#waiting !== null ? { waiting: this.#waiting } : {}) });
+      this.#setWaiting(null);
       this.#set("idle");
     }, ms);
   }

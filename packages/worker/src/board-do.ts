@@ -179,6 +179,8 @@ export interface Env extends AuditEnv, ReceiverEnv {
 
 /** After an export run, the next one waits at least this long (no alarm loop). */
 const EXPORT_MIN_GAP_MS = 1_000;
+/** The key-value storage key of the waiting list's last version and digest (issue #14). */
+const WAITING_STORE_KEY = "waiting:version";
 
 const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
 const sha256Bytes = (d: Uint8Array): string => createHash("sha256").update(d).digest("hex");
@@ -226,6 +228,11 @@ export class BoardDO extends DurableObject<Env> {
       now: Date.now,
       sha256,
       sha256Bytes,
+      // The waiting list's version outlives hibernation in key-value storage (issue #14).
+      waitingStore: {
+        load: () => ctx.storage.kv.get<{ digest: string; version: number }>(WAITING_STORE_KEY),
+        save: (v) => ctx.storage.kv.put(WAITING_STORE_KEY, v),
+      },
       config: problem ? {} : spans.config,
       server: { build: env.BBS_BUILD_ID, commit: env.BBS_GIT_COMMIT },
       approval: approvalFromEnv(env),
@@ -285,7 +292,10 @@ export class BoardDO extends DurableObject<Env> {
     if (relayConfig(this.env) && this.#board.relayOpen().length > 0) this.#relayDue ??= Date.now() + RELAY_POLL_MS;
     else this.#relayDue = null;
     const relay = this.#relayDue;
-    const timer = earliest(earliest(earliest(ordinary, events), earliest(cloud, receiver)), relay);
+    // An item that leaves the list only by time passing (an approval's expiry) still reaches the sockets (issue #14).
+    const waitingOpen = this.ctx.getWebSockets(WAITING_TAG).some((ws) => ws.readyState === WebSocket.OPEN);
+    const waitingDue = waitingOpen ? this.#board.waitingNextExpiry() : null;
+    const timer = earliest(earliest(earliest(earliest(ordinary, events), earliest(cloud, receiver)), relay), waitingDue);
     if (!this.#sink) return earliest(timer, cold);
     let exp = this.#board.nextAuditExportDue();
     if (exp !== null) exp = Math.max(exp, this.#exportNotBefore);
@@ -1079,12 +1089,19 @@ export class BoardDO extends DurableObject<Env> {
     if (!this.#board.waitingCredential(att.cred)) {
       return new Response(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "credential no longer valid" } }), { status: 401 });
     }
-    const open = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN).length;
-    if (open >= this.#board.config.waitingSocketsMax) {
-      return new Response(
-        JSON.stringify({ ok: false, error: { code: "rate_limited", message: "too many waiting-list sockets are open" } }),
-        { status: 503, headers: { "retry-after": "60" } },
-      );
+    const open = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN);
+    const mine = open.filter((ws) => {
+      const a = ws.deserializeAttachment() as unknown;
+      return isWaitingAttachment(a) && a.viewer.handle === att.viewer.handle;
+    }).length;
+    if (open.length >= this.#board.config.waitingSocketsMax || mine >= this.#board.config.waitingSocketsPerHandle) {
+      const message = mine >= this.#board.config.waitingSocketsPerHandle
+        ? "too many waiting-list sockets are open for this handle"
+        : "too many waiting-list sockets are open";
+      return new Response(JSON.stringify({ ok: false, error: { code: "rate_limited", message } }), {
+        status: 503,
+        headers: { "retry-after": "60" },
+      });
     }
     // Earlier sockets get any change first, so the new one's snapshot is the version they reach too.
     this.#publishWaiting();
@@ -1104,10 +1121,16 @@ export class BoardDO extends DurableObject<Env> {
       ws.close(CLOSE.protocol, closeReason(msg.error));
       return;
     }
+    const now = Date.now();
+    if (att.snapshotAt !== undefined && now - att.snapshotAt < this.#board.config.waitingSnapshotMinMs) {
+      ws.close(CLOSE.tooFast, "snapshot requests too fast");
+      return;
+    }
     if (!this.#board.waitingCredential(att.cred)) {
       ws.close(CLOSE.credentialRevoked, "credential revoked");
       return;
     }
+    ws.serializeAttachment({ ...att, snapshotAt: now });
     this.#publishWaiting();
     const view = this.#board.waitingView(att.viewer);
     try {
@@ -1130,12 +1153,8 @@ export class BoardDO extends DurableObject<Env> {
       this.#board.waitingDiscard();
       return;
     }
-    const { resync, updates } = this.#board.waitingPublish();
-    if (!resync && updates.length === 0) return;
-    // The whole list once (an agent sees all), filtered per socket below.
-    const all: { version: number; items: WaitingItem[] } | undefined = resync
-      ? this.#board.waitingView({ handle: "system", kind: "agent" })
-      : undefined;
+    // Credentials first, on every pass: a revoked token's socket closes with the write that revoked it.
+    const live: { ws: WebSocket; att: WaitingSocketAttachment }[] = [];
     for (const ws of sockets) {
       const att = ws.deserializeAttachment() as unknown;
       if (!isWaitingAttachment(att)) continue;
@@ -1147,6 +1166,15 @@ export class BoardDO extends DurableObject<Env> {
         }
         continue;
       }
+      live.push({ ws, att });
+    }
+    const { resync, updates } = this.#board.waitingPublish();
+    if (!resync && updates.length === 0) return;
+    // The whole list once (an agent sees all), filtered per socket below.
+    const all: { version: number; items: WaitingItem[] } | undefined = resync
+      ? this.#board.waitingView({ handle: "system", kind: "agent" })
+      : undefined;
+    for (const { ws, att } of live) {
       try {
         if (all !== undefined) {
           ws.send(waitingFrame({ type: "snapshot", version: all.version, items: waitingFor(all.items, att.viewer) }));

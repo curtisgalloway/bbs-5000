@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { Board } from "../src/act.ts";
 import { computeWaiting, diffWaiting, updateFor, type WaitingItem } from "../src/actions/waiting.ts";
 import type { ActResult, CallContext } from "../src/types.ts";
 import { ADMIN, makeBoard, sha256, type Fixture } from "./helpers.ts";
@@ -188,6 +189,41 @@ describe("the waiting list (issue #14)", () => {
     expect(w.board.waitingPublish()).toMatchObject({ resync: true, updates: [] });
   });
 
+  it("keeps its version across a restart when the list is the same, with a store (hibernation)", () => {
+    const w = world();
+    let stored: { digest: string; version: number } | undefined;
+    const store = { load: () => stored, save: (v: { digest: string; version: number }) => (stored = v) };
+    const restart = () => new Board({ sql: w.sql, now: w.clock.now, sha256, waitingStore: store });
+    ok(w.board.socketAct(w.ws, "session_waiting", { waiting: "permission" }));
+    const one = restart();
+    const first = one.waitingView({ handle: ADMIN, kind: "human" });
+    expect(stored?.version).toBe(first.version);
+    w.clock.advance(5000);
+    const two = restart();
+    // Same list: the same version, and nothing for the sockets.
+    expect(two.waitingView({ handle: ADMIN, kind: "human" }).version).toBe(first.version);
+    expect(two.waitingPublish()).toEqual({ resync: false, updates: [] });
+    // A change while asleep: a later version and a snapshot.
+    ok(w.board.socketAct(w.ws, "session_waiting", { waiting: "none" }));
+    const three = restart();
+    expect(three.waitingView({ handle: ADMIN, kind: "human" }).version).toBeGreaterThan(first.version);
+    expect(three.waitingPublish().resync).toBe(true);
+  });
+
+  it("names the soonest expiry on the list, so the alarm can drop it", () => {
+    const w = world();
+    expect(w.board.waitingNextExpiry()).toBeNull();
+    w.sql.exec(
+      `INSERT INTO approvals (id, id_hash, handle, action, ref, target, scope, nonce, match_code, requested_via, created_at, expires_at, requested_by)
+       VALUES ('ap_1', 'h1', ?, 'admin_topic_moderator', 'proj', 'proj', '{}', 'n', '123456', 'mcp', ?, ?, 'alice')`,
+      ADMIN,
+      w.clock.now(),
+      w.clock.now() + 60_000,
+    );
+    w.board.waitingView({ handle: ADMIN, kind: "human" });
+    expect(w.board.waitingNextExpiry()).toBe(w.clock.now() + 60_000);
+  });
+
   it("filters an update per viewer and keeps its versions", () => {
     const item = (id: string, forWhom: string | null): WaitingItem => ({
       id, kind: "blocked", who: null, for: forWhom, reason: id, waiting_since_at: 1, link: null, topic: null, task: null, expires_at: null,
@@ -236,6 +272,21 @@ describe("waiting-list tokens (issue #14)", () => {
     ok(f.board.act(f.ctx(ADMIN), "waiting_token_revoke", { id }));
     expect(f.board.authenticate(token, { via: "api", waitingToken: true })).toMatchObject({ ok: false });
     expect(f.board.waitingCredential({ type: "waiting", handle: ADMIN, hash: sha256(token) })).toBe(false);
+  });
+
+  it("stop working when their person is retired or rotates their credential", () => {
+    const f = makeBoard();
+    const { token } = ok(f.board.act<{ id: string; token: string }>(f.ctx(ADMIN), "waiting_token_create", {})).value;
+    const cred = { type: "waiting" as const, handle: ADMIN, hash: sha256(token) };
+    expect(f.board.waitingCredential(cred)).toBe(true);
+    f.sql.exec("UPDATE users SET retired_at = ? WHERE handle = ?", f.clock.now(), ADMIN);
+    expect(f.board.waitingCredential(cred)).toBe(false);
+    f.sql.exec("UPDATE users SET retired_at = NULL WHERE handle = ?", ADMIN);
+    expect(f.board.waitingCredential(cred)).toBe(true);
+    // A rotated credential (the bootstrap with a new hash) takes the waiting tokens with it.
+    ok(f.board.bootstrapHuman(ADMIN, sha256("a new credential")));
+    expect(f.sql.all("SELECT id FROM waiting_tokens WHERE handle = ?", ADMIN)).toEqual([]);
+    expect(f.board.waitingCredential(cred)).toBe(false);
   });
 
   it("checks the other credentials a waiting-list socket can hold", () => {

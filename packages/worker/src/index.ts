@@ -1489,7 +1489,10 @@ async function handleWaitingWs(request: Request, env: Env, url: URL): Promise<Re
   const forwarded = new Request("https://board.internal/waiting", {
     headers: { upgrade: "websocket", [WAITING_VIEWER_HEADER]: JSON.stringify(authed.attachment) },
   });
-  return board(env).fetch(forwarded);
+  const res = await board(env).fetch(forwarded);
+  // A sliding web session renewed by this sign-in gets its cookie back, as every cookie call does.
+  if (authed.renewCookie === undefined || res.status !== 101 || res.webSocket === null) return res;
+  return new Response(null, { status: 101, webSocket: res.webSocket, headers: { "set-cookie": authed.renewCookie } });
 }
 
 /**
