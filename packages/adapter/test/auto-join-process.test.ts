@@ -34,6 +34,8 @@ let board: Server;
 let boardUrl: string;
 let seen: Seen[] = [];
 let joinStatus = 200;
+/** How long the fake board takes to answer a join (issue #85: a tool call during the start-up join). */
+let joinDelayMs = 0;
 const clients: Client[] = [];
 
 beforeAll(async () => {
@@ -48,6 +50,14 @@ beforeAll(async () => {
       seen.push({ tool, body, session: typeof session === "string" ? session : undefined });
       res.setHeader("content-type", "application/json");
       if (tool === "bbs_join") {
+        if (joinDelayMs > 0) {
+          const answer = (): void => {
+            joinDelayMs = 0;
+            res.end(JSON.stringify({ ok: true, value: { handle: "proj-abcd", parent: "proj", session: "s_one", first_join: true, wake: "none" } }));
+          };
+          setTimeout(answer, joinDelayMs);
+          return;
+        }
         if (joinStatus !== 200) {
           res.statusCode = joinStatus;
           res.end(JSON.stringify({ ok: false, error: { code: "internal", message: "down" } }));
@@ -72,6 +82,7 @@ afterEach(async () => {
   for (const c of clients.splice(0)) await c.close().catch(() => undefined);
   seen = [];
   joinStatus = 200;
+  joinDelayMs = 0;
 });
 
 let n = 0;
@@ -163,6 +174,21 @@ describe("the adapter process at start (issue #100)", () => {
     expect(await until(() => a.log().some((l) => l.ev === "joined"))).toBe(true);
     // The token goes in a header only, never in the join's body.
     expect(JSON.stringify(body)).not.toContain(TOKEN);
+  }, 30_000);
+
+  it("a tool call while the start-up join is still in flight waits for it instead of joining a second time (issue #85)", async () => {
+    // A second join with the same harness session would end the first one's session, under which the
+    // socket may already be attaching; on a slow board the session then showed wake none for a while.
+    joinDelayMs = 1500;
+    const a = await start(folder("slow-join", true));
+    expect(await until(() => joins().length > 0)).toBe(true);
+    const r = await a.client.callTool({ name: "bbs_inbox", arguments: {} });
+    expect(r.isError).toBeFalsy();
+    expect(joins()).toHaveLength(1);
+    // The call went out under the session the start-up join made.
+    expect(seen.find((s) => s.tool === "bbs_inbox")?.session).toBe("s_one");
+    await sleep(500);
+    expect(joins()).toHaveLength(1);
   }, 30_000);
 
   it("takes the directory from CLAUDE_PROJECT_DIR, not the adapter's own working directory", async () => {

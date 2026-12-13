@@ -361,6 +361,15 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
   // took it, this one joins again only when its model uses the board.
   const calls = {
     async prepareCall(call?: { name: string; args: unknown }) {
+      // A tool call that arrives while the start-up join is in flight waits for it (issue #85):
+      // a second join with the same harness session would end the first one's session, under
+      // which the socket may already be attaching. A failed start-up join settles this too,
+      // and the call then joins by itself as before; a join that hangs is waited for 10 s at most.
+      // After a timeout the wait is settled for good, so only the first call pays it.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([firstJoin, new Promise<void>((resolve) => (timer = setTimeout(resolve, 10_000)).unref())]);
+      clearTimeout(timer);
+      settleFirstJoin();
       if (session !== undefined) return;
       await join(call?.name === "bbs_join" ? namingOf(call.args) : undefined);
       adapter?.resume();

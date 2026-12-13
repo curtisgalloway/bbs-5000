@@ -48,6 +48,24 @@ let passkeyData = null;
 /** @type {string | undefined} */
 let passkeyConfirm;
 let passkeyBusy = false;
+
+/**
+ * Mark a passkey call in flight or finished. The view's buttons (add, remove, confirm) are
+ * disabled while one is in flight, because a click then is ignored: the list is redrawn
+ * before the call ends (it still reads the open approvals), so a button that looked ready
+ * did nothing (issue #73).
+ * @param {boolean} busy
+ */
+function setPasskeyBusy(busy) {
+  passkeyBusy = busy;
+  applyPasskeyBusy();
+}
+
+/** Disable or enable the Passkeys view's buttons to match `passkeyBusy` (also after each redraw). */
+function applyPasskeyBusy() {
+  const buttons = [el("passkey-add"), el("passkey-add-security-key"), ...el("passkey-list").querySelectorAll("button[data-passkey-action]")];
+  for (const b of buttons) /** @type {HTMLButtonElement} */ (b).disabled = passkeyBusy;
+}
 /** The approval panel of a passkey removal that waits for a passkey (issue #54), while one is open. @type {ReturnType<typeof startApproval> | null} */
 let removalApproval = null;
 /** The approval panel of a gated admin action (issue #17), while one waits for a passkey. @type {ReturnType<typeof startApproval> | null} */
@@ -362,6 +380,7 @@ async function showApprovals() {
 function drawPasskeys() {
   if (!passkeyData) return;
   replace(el("passkey-list"), passkeyList(document, passkeyData.passkeys, passkeyConfirm));
+  applyPasskeyBusy();
   const canAdd = passkeyData.can_register && passkeysSupported();
   el("passkey-add-form").hidden = !canAdd;
   el("passkey-note").textContent = passkeysSupported() ? passkeyData.note : "This browser does not support passkeys.";
@@ -388,7 +407,7 @@ function passkeyStatus(text) {
 /** Ask the browser for a new passkey, then send it to the board. @param {"any" | "security-key"} authenticator */
 async function addPasskey(authenticator) {
   if (passkeyBusy) return;
-  passkeyBusy = true;
+  setPasskeyBusy(true);
   const form = /** @type {HTMLFormElement} */ (el("passkey-add-form"));
   const label = String(new FormData(form).get("label") ?? "").trim();
   passkeyStatus("Waiting for your browser…");
@@ -406,14 +425,14 @@ async function addPasskey(authenticator) {
     else if (cancelled(err)) passkeyStatus("Cancelled: no passkey was added.");
     else passkeyStatus(`Not added: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    passkeyBusy = false;
+    setPasskeyBusy(false);
   }
 }
 
 /** Remove one passkey after the in-page confirmation. @param {string} id */
 async function removePasskey(id) {
   if (passkeyBusy) return;
-  passkeyBusy = true;
+  setPasskeyBusy(true);
   try {
     let r = await call("bbs_passkey_remove", { id });
     passkeyConfirm = undefined;
@@ -448,7 +467,7 @@ async function removePasskey(id) {
       await showPasskeys().catch(() => {});
     }
   } finally {
-    passkeyBusy = false;
+    setPasskeyBusy(false);
   }
 }
 

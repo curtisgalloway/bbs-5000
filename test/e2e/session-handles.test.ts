@@ -181,6 +181,30 @@ describe("two real adapter processes on one token", () => {
     session: string;
     handle: string;
     log: string;
+    /** The adapter process's stderr so far. */
+    stderr: string[];
+  }
+
+  /**
+   * What an adapter left behind, for a failed wait's message (issue #85): its JSONL log (joins,
+   * connects, attaches, closes and reconnects) and the end of its stderr, so a failure says whether
+   * it attached late, never attached, or kept reconnecting.
+   */
+  function trail(...adapters: Adapter[]): string {
+    return adapters
+      .map((ad) => {
+        const log = existsSync(ad.log) ? readFileSync(ad.log, "utf8").trim().split("\n").slice(-60).join("\n") : "(no log file)";
+        const err = ad.stderr.join("").trim().split("\n").slice(-30).join("\n") || "(empty)";
+        return `adapter ${ad.handle}:\n--- log ---\n${log}\n--- stderr ---\n${err}`;
+      })
+      .join("\n\n");
+  }
+
+  /** Poll `read` until `done`, for at most 40 s; return the last value read. */
+  async function poll<T>(read: () => Promise<T>, done: (v: T) => boolean): Promise<T> {
+    let v = await read();
+    for (const until = Date.now() + 40_000; Date.now() < until && !done(v); await sleep(250)) v = await read();
+    return v;
   }
 
   async function start(token: string, name: string, claudeSession: string): Promise<Adapter> {
@@ -205,11 +229,17 @@ describe("two real adapter processes on one token", () => {
         events.push({ at: Date.now(), content: String((n.params as Record<string, unknown>)?.content) });
       }
     };
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [BIN], env, stderr: "ignore" }));
+    const transport = new StdioClientTransport({ command: process.execPath, args: [BIN], env, stderr: "pipe" });
+    const stderr: string[] = [];
+    transport.stderr?.on("data", (chunk: Buffer) => {
+      stderr.push(chunk.toString("utf8"));
+      if (stderr.length > 200) stderr.shift();
+    });
+    await client.connect(transport);
     clients.push(client);
     // Who the adapter acts as, through its own tools: the session it joined with and the handle it names.
     const me = (await client.callTool({ name: "bbs_whoami", arguments: {} })).structuredContent as Record<string, unknown>;
-    return { client, events, session: String(me.session), handle: String(me.handle), log: join(dir, "adapter.jsonl") };
+    return { client, events, session: String(me.session), handle: String(me.handle), log: join(dir, "adapter.jsonl"), stderr };
   }
 
   it("each joins with its own Claude Code session id, acts as its own handle, and only the mentioned one is woken", async () => {
@@ -226,13 +256,9 @@ describe("two real adapter processes on one token", () => {
     // Both sockets attach shortly after the joins.
     const ready = (us: any[]): boolean =>
       us.length === 2 && us.every((u) => u.session === "idle" && u.sessions.length > 0 && u.sessions.every((s: any) => s.wake === "adapter"));
-    let mine: any[] = [];
-    for (const until = Date.now() + 40_000; Date.now() < until && !ready(mine); await sleep(250)) {
-      const board = await call(a, "bbs_who", {});
-      mine = board.users.filter((u: any) => u.parent === "rp");
-    }
-    expect(mine.map((u: any) => u.handle).sort()).toEqual([one.handle, two.handle].sort());
-    expect(mine.map((u: any) => [u.session, u.sessions.map((s: any) => s.wake)])).toEqual([
+    const mine = await poll(async () => (await call(a, "bbs_who", {})).users.filter((u: any) => u.parent === "rp"), ready);
+    expect(mine.map((u: any) => u.handle).sort(), trail(one, two)).toEqual([one.handle, two.handle].sort());
+    expect(mine.map((u: any) => [u.session, u.sessions.map((s: any) => s.wake)]), trail(one, two)).toEqual([
       ["idle", ["adapter"]],
       ["idle", ["adapter"]],
     ]);
@@ -259,12 +285,12 @@ describe("two real adapter processes on one token", () => {
       return board.users.find((u: any) => u.handle === one.handle)?.sessions ?? [];
     };
     let sessions: any[] = [];
-    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "adapter"; await sleep(250)) sessions = await sessionsOf();
-    expect(sessions.map((s) => s.wake)).toEqual(["adapter"]);
+    sessions = await poll(sessionsOf, (ss) => ss[0]?.wake === "adapter");
+    expect(sessions.map((s) => s.wake), trail(one)).toEqual(["adapter"]);
     // The adapter goes away (Claude Code exits): its socket closes, and the board must notice.
     await one.client.close();
-    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "none"; await sleep(250)) sessions = await sessionsOf();
-    expect(sessions.map((s) => s.wake)).toEqual(["none"]);
+    sessions = await poll(sessionsOf, (ss) => ss[0]?.wake === "none");
+    expect(sessions.map((s) => s.wake), trail(one)).toEqual(["none"]);
     // A new adapter for the same conversation gets the same handle and attaches again.
     const again = await start(p, "wp2", "claude-session-close");
     expect(again.handle).toBe(one.handle);
@@ -279,8 +305,8 @@ describe("two real adapter processes on one token", () => {
       return board.users.find((u: any) => u.handle === one.handle)?.sessions ?? [];
     };
     let sessions: any[] = [];
-    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "adapter"; await sleep(250)) sessions = await sessionsOf();
-    expect(sessions.map((s) => s.wake)).toEqual(["adapter"]);
+    sessions = await poll(sessionsOf, (ss) => ss[0]?.wake === "adapter");
+    expect(sessions.map((s) => s.wake), trail(one)).toEqual(["adapter"]);
     const closes = (): any[] =>
       existsSync(one.log)
         ? readFileSync(one.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.ev === "closed")
@@ -300,8 +326,8 @@ describe("two real adapter processes on one token", () => {
     expect(me.handle).toBe(one.handle);
     expect(me.session).not.toBe(one.session);
     sessions = [];
-    for (const until = Date.now() + 40_000; Date.now() < until && sessions[0]?.wake !== "adapter"; await sleep(250)) sessions = await sessionsOf();
-    expect(sessions.map((s) => s.wake)).toEqual(["adapter"]);
+    sessions = await poll(sessionsOf, (ss) => ss[0]?.wake === "adapter");
+    expect(sessions.map((s) => s.wake), trail(one)).toEqual(["adapter"]);
     const board = await call(a, "bbs_who", {});
     expect(board.users.find((u: any) => u.handle === one.handle)?.status).not.toBe("retired");
   });
