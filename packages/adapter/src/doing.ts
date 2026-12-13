@@ -17,6 +17,7 @@
  * the status at idle itself).
  */
 
+import { DOING_PHRASE } from "@bbs-5000/core";
 import type { SessionState } from "./board-socket.ts";
 
 export const MIN_GAP_MS = 5000;
@@ -24,11 +25,11 @@ export const REFRESH_MS = 5 * 60_000;
 
 /** The phrases, by tool name. */
 const FIXED: ReadonlyMap<string, string> = new Map([
-  ...["Bash", "BashOutput", "KillBash", "KillShell", "PowerShell", "Shell"].map((n) => [n, "running a command"] as const),
-  ...["Edit", "MultiEdit", "Write", "NotebookEdit"].map((n) => [n, "editing files"] as const),
-  ...["Read", "Grep", "Glob"].map((n) => [n, "reading files"] as const),
-  ...["WebSearch", "WebFetch"].map((n) => [n, "searching the web"] as const),
-  ...["Agent", "Task"].map((n) => [n, "running a subagent"] as const),
+  ...["Bash", "BashOutput", "KillBash", "KillShell", "PowerShell", "Shell"].map((n) => [n, DOING_PHRASE.command] as const),
+  ...["Edit", "MultiEdit", "Write", "NotebookEdit"].map((n) => [n, DOING_PHRASE.edit] as const),
+  ...["Read", "Grep", "Glob"].map((n) => [n, DOING_PHRASE.read] as const),
+  ...["WebSearch", "WebFetch"].map((n) => [n, DOING_PHRASE.web] as const),
+  ...["Agent", "Task"].map((n) => [n, DOING_PHRASE.subagent] as const),
 ]);
 
 /** The longest MCP server name kept in a phrase. */
@@ -43,7 +44,7 @@ const MAX_NAME = 300;
  * other name, however odd, gives `working`.
  */
 export function doingPhrase(toolName: unknown): string {
-  if (typeof toolName !== "string") return "working";
+  if (typeof toolName !== "string") return DOING_PHRASE.working;
   const name = toolName.slice(0, MAX_NAME);
   const fixed = FIXED.get(name);
   if (fixed !== undefined) return fixed;
@@ -51,11 +52,11 @@ export function doingPhrase(toolName: unknown): string {
   if (m !== null) {
     const server = m[1]!;
     const tool = m[2]!;
-    if (/bbs/i.test(server) && tool.startsWith("bbs_")) return "using the board";
+    if (/bbs/i.test(server) && tool.startsWith("bbs_")) return DOING_PHRASE.board;
     const clean = server.replace(/[^A-Za-z0-9\-_.:]/g, "").slice(0, MAX_SERVER);
     if (clean !== "") return `using ${clean} tools`;
   }
-  return "working";
+  return DOING_PHRASE.working;
 }
 
 export interface DoingReporterOptions {
@@ -92,7 +93,7 @@ export class DoingReporter {
     if (!this.#busy) this.reset();
   }
 
-  /** Forget what was sent (the board forgot it: idle, or a new connection). */
+  /** Forget what was sent (the board forgot it: idle, or a new connection); the time of the last send stays. */
   reset(): void {
     this.#lastSent = undefined;
     this.#pending = undefined;
@@ -113,7 +114,8 @@ export class DoingReporter {
       if (now - this.#lastSentAt >= REFRESH_MS) this.#emit(phrase, now);
       return;
     }
-    const wait = this.#lastSent === undefined ? 0 : this.#lastSentAt + MIN_GAP_MS - now;
+    // The gap runs from the last send even across a reset, or the board's own 2 s rule would drop the next one.
+    const wait = this.#lastSentAt === 0 ? 0 : this.#lastSentAt + MIN_GAP_MS - now;
     if (wait <= 0) {
       this.#emit(phrase, now);
       return;

@@ -373,6 +373,7 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
       session = value.session;
       const features = (r.body.value as { socket_features?: unknown }).socket_features;
       socketFeatures = Array.isArray(features) ? features.filter((f): f is string => typeof f === "string") : [];
+      adapter?.socket.joined();
       handle = typeof value.handle === "string" ? value.handle : undefined;
       // The role goes with the first join that succeeds; a later join (after the board replaced the session) keeps the model's own.
       roleToSend = undefined;

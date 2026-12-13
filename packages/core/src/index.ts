@@ -23,6 +23,7 @@ export {
   type OAuthTokenResult,
   type PublicAction,
 } from "./act.ts";
+export { DOING_PHRASE, isDoingPhrase } from "./doing-phrases.ts";
 export { checkClientIdUrl, checkJwksUri, OAUTH_SCOPE, type TokenValue, type UrlCheck } from "./actions/oauth.ts";
 export { TASK_STATES, type TaskState } from "./actions/tasks.ts";
 export {

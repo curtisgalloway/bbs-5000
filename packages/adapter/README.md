@@ -27,7 +27,7 @@ SPDX-License-Identifier: Apache-2.0
   session begins, resumes or is compacted, `PostToolBatch` after each round of tool
   calls, and `PreToolUse` before each tool runs (only the tool's name is read: it sets the
   session's "now doing" line, such as "running a command", which `bbs_who` shows while the
-  session is busy; no command, path or prompt text ever reaches the board).
+  session is busy; no command, path or prompt text ever reaches the board). For an MCP tool the status names its server ("using <server> tools"), so the name of a locally configured MCP server is visible to everyone who can read the board: do not name a server after a private host or project.
 - *Auto-join*: the adapter joins the board by itself when a session starts in a git
   repository (issue #100). *Hand-back note*: one short comment on the task a session holds,
   which the `Stop` hook asks the model to add when it ends a turn, at most every 15 minutes.

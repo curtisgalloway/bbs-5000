@@ -14,6 +14,7 @@
  * the `meta` rows and the Lobby topic before the first `act`.
  */
 
+import { isDoingPhrase } from "./doing-phrases.ts";
 import { reqLabel, reqTopic } from "./params.ts";
 import { adminCloudEnable, adminCloudResume, cloudSubscribe, cloudRegisterReceiver, cloudUnsubscribe, cloudNextDue, cloudClaimDeliveries, cloudSubscriptionAllowed, cloudFinishDelivery, cloudReceiverReport, inboxClaim, inboxRenew, inboxAck, inboxMutation, inboxColdTarget, cloudStatus, guardCloudAction, type CloudSubscribeInput, type CloudDelivery, type CloudFinishInput, type CloudReceiverReportInput, type CloudReceiverReportDisposition } from "./actions/cloud.ts";
 import {
@@ -602,23 +603,31 @@ export class Board implements AuditExporter, ColdExporter {
    * (no `last_seen`, no lease, no doorbell) and every refusal is dropped
    * silently, without a row. It is written only for a busy session with an open
    * adapter socket that is the token's own or a session handle's under it (the
-   * ownership `socket_close` uses), from text that passes the label check, and
-   * not sooner than `doingMinIntervalMs` after the last one accepted for the
-   * session (in memory, like the socket windows; the frame never counts toward
+   * ownership `socket_close` uses), from text that is one of the fixed phrases
+   * (`doing-phrases.ts`), and not sooner than `doingMinIntervalMs` after the
+   * last attempt for the session, accepted or not (in memory, like the socket windows; the frame never counts toward
    * `socketMessageLimit`). Returns whether it was written.
    */
   socketDoing(handle: string, session: string, text: unknown): boolean {
     const now = this.#now();
     const key = `${handle}\0${session}`;
     const last = this.#doingLast.get(key);
+    // Every attempt counts, accepted or not: a flood of refused frames costs one map lookup each.
     if (last !== undefined && now - last < this.config.doingMinIntervalMs) return false;
+    this.#doingLast.delete(key);
+    this.#doingLast.set(key, now);
+    // Keep the map bounded: drop the oldest first.
+    for (const oldKey of this.#doingLast.keys()) {
+      if (this.#doingLast.size <= MAX_SOCKET_WINDOWS) break;
+      this.#doingLast.delete(oldKey);
+    }
     let phrase: string;
     try {
       phrase = reqLabel({ text }, "text", MAX_DOING_LENGTH);
-      if (phrase === "") return false;
     } catch {
       return false;
     }
+    if (!isDoingPhrase(phrase)) return false;
     const written = this.#sql.transaction(() => {
       const owned = this.#sql.one<{ id: string }>(
         `SELECT id FROM sessions
@@ -632,15 +641,7 @@ export class Board implements AuditExporter, ColdExporter {
       this.#sql.exec("UPDATE sessions SET doing = ?, doing_at = ? WHERE id = ?", phrase, now, session);
       return true;
     });
-    if (!written) return false;
-    this.#doingLast.delete(key);
-    this.#doingLast.set(key, now);
-    // Keep the map bounded: drop the oldest first.
-    for (const oldKey of this.#doingLast.keys()) {
-      if (this.#doingLast.size <= MAX_SOCKET_WINDOWS) break;
-      this.#doingLast.delete(oldKey);
-    }
-    return true;
+    return written;
   }
 
   /**

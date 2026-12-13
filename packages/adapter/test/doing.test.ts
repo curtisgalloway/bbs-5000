@@ -197,6 +197,21 @@ describe("DoingReporter", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("keeps the send gap across a reset, so the board's own 2 s rule does not drop the next phrase", () => {
+    const { r, sent, advance } = reporter();
+    r.state("busy");
+    r.toolUsed("Bash");
+    advance(500);
+    r.reset();
+    advance(1000);
+    r.toolUsed("Edit");
+    expect(sent).toEqual(["running a command"]);
+    advance(MIN_GAP_MS - 1500 - 1);
+    expect(sent).toHaveLength(1);
+    advance(1);
+    expect(sent).toEqual(["running a command", "editing files"]);
+  });
+
   it("survives a send that throws", () => {
     const r = new DoingReporter({
       send: () => {
@@ -224,6 +239,13 @@ class FakeSocket implements SocketLike {
   open(): void {
     this.readyState = 1;
     for (const cb of this.#l.open ?? []) cb({});
+  }
+  message(obj: unknown): void {
+    for (const cb of this.#l.message ?? []) cb({ data: JSON.stringify(obj) });
+  }
+  serverClose(code: number): void {
+    this.readyState = 3;
+    for (const cb of this.#l.close ?? []) cb({ code, reason: "" });
   }
 }
 
@@ -267,6 +289,97 @@ describe("BoardSocket.sendDoing", () => {
       s.sendDoing("running a command");
       expect(f.sent.slice(1), JSON.stringify(features)).toEqual([]);
     }
+  });
+
+  it("stops sending after a close soon after a doing frame, until the next join", async () => {
+    const sockets: FakeSocket[] = [];
+    const t = { now: 1_000_000 };
+    const s = new BoardSocket({
+      url: "http://board.test",
+      token: "t",
+      session: () => "s_one",
+      async ensureSession() {},
+      resetSession() {},
+      harness: "test",
+      state: () => "busy",
+      onDoorbell: () => undefined,
+      log: () => undefined,
+      connect: () => {
+        const f = new FakeSocket();
+        sockets.push(f);
+        return f;
+      },
+      setTimer: () => 0,
+      now: () => t.now,
+      features: () => ["doing"],
+    });
+    s.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[0]!.open();
+    s.sendDoing("working");
+    expect(sockets[0]!.sent.filter((m) => m.type === "doing")).toHaveLength(1);
+    t.now += 1000;
+    sockets[0]!.serverClose(1008);
+    // A new connection (the reconnect timer is a no-op here): doing frames are suspended.
+    s.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[1]!.open();
+    s.sendDoing("working");
+    expect(sockets[1]!.sent.filter((m) => m.type === "doing")).toHaveLength(0);
+    s.joined();
+    s.sendDoing("working");
+    expect(sockets[1]!.sent.filter((m) => m.type === "doing")).toHaveLength(1);
+  });
+
+  it("does not suspend when the board spoke after the frame, or the close came much later", async () => {
+    const sockets: (FakeSocket & { frame?: (o: unknown) => void })[] = [];
+    const t = { now: 1_000_000 };
+    const mk = () =>
+      new BoardSocket({
+        url: "http://board.test",
+        token: "t",
+        session: () => "s_one",
+        async ensureSession() {},
+        resetSession() {},
+        harness: "test",
+        state: () => "busy",
+        onDoorbell: () => undefined,
+        log: () => undefined,
+        connect: () => {
+          const f = new FakeSocket();
+          sockets.push(f);
+          return f;
+        },
+        setTimer: () => 0,
+        now: () => t.now,
+        features: () => ["doing"],
+      });
+    // A late close.
+    const a = mk();
+    a.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[0]!.open();
+    a.sendDoing("working");
+    t.now += 6000;
+    sockets[0]!.serverClose(1006);
+    a.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[1]!.open();
+    a.sendDoing("working");
+    expect(sockets[1]!.sent.filter((m) => m.type === "doing")).toHaveLength(1);
+    // A board frame after the doing frame.
+    const b = mk();
+    b.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[2]!.open();
+    b.sendDoing("working");
+    sockets[2]!.message({ type: "doorbell", id: "d_1", text: "x" });
+    sockets[2]!.serverClose(1006);
+    b.start();
+    await new Promise((r) => setTimeout(r, 0));
+    sockets[3]!.open();
+    b.sendDoing("working");
+    expect(sockets[3]!.sent.filter((m) => m.type === "doing")).toHaveLength(1);
   });
 
   it("drops it while disconnected", async () => {

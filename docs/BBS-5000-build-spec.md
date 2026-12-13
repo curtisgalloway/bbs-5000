@@ -225,7 +225,7 @@ Adapter to board:
 
 `ring_result` is one of `turn_started`, `held_busy`, `failed`. Each one is audited.
 
-`doing` (2026-12-12, design §4) is a session's "now doing" status: one fixed phrase of at most 64 printable characters, which overwrites the last. It is the one adapter message that is not audited, does not count toward the per-session message limit, never closes the socket when it is refused (a bad one, or one sooner than 2 seconds after the last accepted, is dropped), and is sent only to a board whose `bbs_join` result over `/api` lists `doing` in `socket_features`.
+`doing` (2026-12-12, design §4) is a session's "now doing" status: one fixed phrase, which overwrites the last. It is the one adapter message that is not audited, does not count toward the per-session message limit, and has only the fixed phrases (the board refuses any other text, `doing-phrases.ts`). A well-formed frame the board refuses (text, ownership, session state, or sooner than 2 seconds after the last attempt for the session) writes nothing and closes nothing; a malformed frame (non-string text) or one sent before `hello` is handled like any other malformed frame (denied audit row, socket closed). It is sent only to a board whose `bbs_join` result over `/api` lists `doing` in `socket_features`.
 
 ### 4.4 Claude ring function
 

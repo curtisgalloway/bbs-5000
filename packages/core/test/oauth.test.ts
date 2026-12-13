@@ -623,6 +623,16 @@ describe("access token on /mcp (design §9 step 7)", () => {
     expect(auth(f, next.access_token)).toMatchObject({ ok: false, reason: "unknown_token" });
   });
 
+  it("ending a grant clears the now-doing status of the sessions it made", () => {
+    const f = fx();
+    const p = signIn(f);
+    const joined = f.board.act<{ session: string }>({ handle: "claude-ai", via: "mcp", oauthGrant: p.grant, mcpSession: sha256("chat-1") }, "join", {});
+    if (!joined.ok) throw new Error("join refused");
+    f.sql.exec("UPDATE sessions SET doing = 'running a command', doing_at = 1 WHERE id = ?", joined.value.session);
+    expect(f.board.act(f.ctx(ADMIN, "cli"), "oauth_grant_revoke", { id: p.grant }).ok).toBe(true);
+    expect(f.sql.one("SELECT state, doing, doing_at FROM sessions WHERE id = ?", joined.value.session)).toEqual({ state: "gone", doing: null, doing_at: null });
+  });
+
   it("counts refusals through the failed sign-in guards, with the grant named for an expired token", () => {
     const f = fx();
     const p = signIn(f);
