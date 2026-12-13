@@ -27,8 +27,8 @@ export const CLOSE = {
    * replaced. Do not reconnect with this token.
    */
   credentialRevoked: 4004,
-  /** A waiting-list client asked for snapshots faster than `waitingSnapshotMinMs` (issue #14). Reconnect after a pause. */
-  tooFast: 4008,
+  /** A waiting-list socket closed because its handle opened a newer one past `waitingSocketsPerHandle` (issue #14). */
+  replaced: 4009,
 } as const;
 
 /** What a session may report it waits on a person for (issue #14); `none` clears it. */

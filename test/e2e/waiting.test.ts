@@ -146,7 +146,7 @@ describe("the waiting list (issue #14)", () => {
     expect((await webFeed.next(3)).added).toEqual([expect.objectContaining({ kind: "question" })]);
   });
 
-  it("closes a socket that asks for snapshots too fast, and caps the sockets one handle holds", async () => {
+  it("ignores snapshot requests that come too fast, and replaces a handle's oldest socket past its cap", async () => {
     const { token } = await call(human, "bbs_waiting_token_create", { label: "widget" }, asCli);
     const headers = { authorization: `Bearer ${token}` };
     const fast = await Feed.connect(headers);
@@ -154,18 +154,26 @@ describe("the waiting list (issue #14)", () => {
     fast.send({ type: "snapshot" });
     await fast.next(2);
     fast.send({ type: "snapshot" });
-    const deadline = Date.now() + 10_000;
-    while (!fast.closed && Date.now() < deadline) await sleep(25);
-    expect(fast.closed?.code).toBe(4008);
+    await sleep(500);
+    expect(fast.frames).toHaveLength(2);
+    expect(fast.closed).toBeUndefined();
+    await sleep(1600);
+    fast.send({ type: "snapshot" });
+    await fast.next(3);
 
     // Five sockets per handle (the web feed above is the person's too, if still open; close it all first).
     for (const s of open.splice(0)) s.close();
     await sleep(200);
     const five: Feed[] = [];
-    for (let i = 0; i < 5; i += 1) five.push(await Feed.connect(headers));
-    await expect(Feed.connect(headers)).rejects.toThrow();
-    five[0]!.close();
-    await sleep(200);
-    await Feed.connect(headers);
+    for (let i = 0; i < 5; i += 1) {
+      five.push(await Feed.connect(headers));
+      await sleep(5);
+    }
+    const sixth = await Feed.connect(headers);
+    expect((await sixth.next(1)).type).toBe("snapshot");
+    const deadline = Date.now() + 10_000;
+    while (!five[0]!.closed && Date.now() < deadline) await sleep(25);
+    expect(five[0]!.closed?.code).toBe(4009);
+    expect(five.slice(1).every((f) => f.closed === undefined)).toBe(true);
   });
 });

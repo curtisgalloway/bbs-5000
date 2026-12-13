@@ -609,9 +609,9 @@ export interface BoardConfig {
   waitingTokensPerUser: number;
   /** Most waiting-list WebSockets open at once, board-wide (issue #14); an upgrade past it is refused. */
   waitingSocketsMax: number;
-  /** Open waiting-list WebSockets one handle may hold, under `waitingSocketsMax` (issue #14). */
+  /** Open waiting-list WebSockets one handle may hold, under `waitingSocketsMax` (issue #14); a newer one closes its oldest. */
   waitingSocketsPerHandle: number;
-  /** The least time between two `{"type":"snapshot"}` requests on one waiting-list socket; a faster one closes it. */
+  /** The least time between two answered `{"type":"snapshot"}` requests on one waiting-list socket; one sooner is ignored. */
   waitingSnapshotMinMs: number;
   /** A passkey challenge lives this long (5 minutes), and is single use. */
   passkeyChallengeTtlMs: number;

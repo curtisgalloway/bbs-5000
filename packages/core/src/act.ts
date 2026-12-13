@@ -696,8 +696,11 @@ export class Board implements AuditExporter, ColdExporter {
     return out;
   }
 
-  /** Forget the changes no socket will be sent (none is open), so they do not pile up. */
-  /** The soonest `expires_at` on the waiting list last handed out, when one is still ahead (issue #14), so the alarm can drop it on time. */
+  /**
+   * The soonest `expires_at` on the waiting list as last computed (issue #14), so the
+   * Board DO's alarm can drop that item on time. Ahead of the clock when read right
+   * after `waitingPublish`, which drops items already past.
+   */
   waitingNextExpiry(): number | null {
     let soonest: number | null = null;
     for (const i of this.#waitingList ?? []) {
@@ -706,6 +709,7 @@ export class Board implements AuditExporter, ColdExporter {
     return soonest;
   }
 
+  /** Forget the changes no socket will be sent (none is open), so they do not pile up. */
   waitingDiscard(): void {
     this.#waitingResync = false;
     this.#waitingPending = [];

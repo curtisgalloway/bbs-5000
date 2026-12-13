@@ -1089,19 +1089,26 @@ export class BoardDO extends DurableObject<Env> {
     if (!this.#board.waitingCredential(att.cred)) {
       return new Response(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "credential no longer valid" } }), { status: 401 });
     }
-    const open = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN);
-    const mine = open.filter((ws) => {
-      const a = ws.deserializeAttachment() as unknown;
-      return isWaitingAttachment(a) && a.viewer.handle === att.viewer.handle;
-    }).length;
-    if (open.length >= this.#board.config.waitingSocketsMax || mine >= this.#board.config.waitingSocketsPerHandle) {
-      const message = mine >= this.#board.config.waitingSocketsPerHandle
-        ? "too many waiting-list sockets are open for this handle"
-        : "too many waiting-list sockets are open";
-      return new Response(JSON.stringify({ ok: false, error: { code: "rate_limited", message } }), {
-        status: 503,
-        headers: { "retry-after": "60" },
-      });
+    let open = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN);
+    // At its per-handle cap, the handle's oldest sockets make way: a client that vanished
+    // (a sleeping laptop) can leave a socket open, and its reconnect must not be locked out.
+    const mine = open
+      .map((ws) => ({ ws, a: ws.deserializeAttachment() as unknown }))
+      .filter((x): x is { ws: WebSocket; a: WaitingSocketAttachment } => isWaitingAttachment(x.a) && x.a.viewer.handle === att.viewer.handle)
+      .sort((x, y) => x.a.openedAt - y.a.openedAt);
+    for (const { ws } of mine.slice(0, Math.max(0, mine.length - this.#board.config.waitingSocketsPerHandle + 1))) {
+      try {
+        ws.close(CLOSE.replaced, "replaced by a newer waiting-list socket");
+      } catch {
+        // Already closed.
+      }
+      open = open.filter((o) => o !== ws);
+    }
+    if (open.length >= this.#board.config.waitingSocketsMax) {
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: "rate_limited", message: "too many waiting-list sockets are open" } }),
+        { status: 503, headers: { "retry-after": "60" } },
+      );
     }
     // Earlier sockets get any change first, so the new one's snapshot is the version they reach too.
     this.#publishWaiting();
@@ -1122,10 +1129,10 @@ export class BoardDO extends DurableObject<Env> {
       return;
     }
     const now = Date.now();
-    if (att.snapshotAt !== undefined && now - att.snapshotAt < this.#board.config.waitingSnapshotMinMs) {
-      ws.close(CLOSE.tooFast, "snapshot requests too fast");
-      return;
-    }
+    // A snapshot sent this recently is still the client's newest base (every later change
+    // comes as an update chained on it), so a second request inside the window is ignored:
+    // it costs nothing, and a client that asked twice in a burst is not cut off.
+    if (att.snapshotAt !== undefined && now - att.snapshotAt < this.#board.config.waitingSnapshotMinMs) return;
     if (!this.#board.waitingCredential(att.cred)) {
       ws.close(CLOSE.credentialRevoked, "credential revoked");
       return;
