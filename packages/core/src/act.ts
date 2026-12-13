@@ -182,6 +182,7 @@ import {
   socketOpen,
   socketsClosed,
   socketState,
+  socketWaiting,
 } from "./actions/wake.ts";
 import {
   checkRegistration,
@@ -208,6 +209,20 @@ import {
   webSignOut,
 } from "./actions/web-session.ts";
 import { deliver, deliveryDetail } from "./notify.ts";
+import {
+  computeWaiting,
+  diffWaiting,
+  WAITING_TOKEN_PREFIX,
+  waiting,
+  waitingFor,
+  waitingTokenCreate,
+  waitingTokenOwner,
+  waitingTokenRevoke,
+  waitingTokens,
+  type WaitingItem,
+  type WaitingUpdate,
+  type WaitingViewer,
+} from "./actions/waiting.ts";
 import { validHandle } from "./params.ts";
 import { adminSessionHandleRetire, sessionHandleRetire } from "./actions/session-handles.ts";
 import { migrate, userStatusSql } from "./schema.ts";
@@ -238,6 +253,7 @@ import {
   type ServerInfo,
   type UserKind,
   type Via,
+  type WaitingItemLike,
 } from "./types.ts";
 
 /** Actions callable through `act`. */
@@ -307,6 +323,10 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   admin_discord_mirror: adminDiscordMirror,
   admin_zulip_mirror: adminZulipMirror,
   admin_github_relay: adminGithubRelay,
+  waiting,
+  waiting_token_create: waitingTokenCreate,
+  waiting_tokens: waitingTokens,
+  waiting_token_revoke: waitingTokenRevoke,
 });
 
 /** Timer kinds `runDueTimers` knows, and the system action each one runs. */
@@ -331,9 +351,19 @@ export const SOCKET_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   socket_open: socketOpen,
   socket_hello: socketHello,
   session_state: socketState,
+  session_waiting: socketWaiting,
   ring_result: ringResult,
   socket_close: socketClose,
 });
+
+/** Changes `waitingPublish` keeps between takes; past it, the sockets get a fresh snapshot instead. */
+const WAITING_PENDING_MAX = 32;
+
+/** What a waiting-list socket signed in with (issue #14), rechecked before each send. */
+export type WaitingCredential =
+  | { type: "token"; handle: string; hash: string }
+  | { type: "waiting"; handle: string; hash: string }
+  | { type: "web"; handle: string; id: string };
 
 /** Most timers one `runDueTimers` call runs; the rest wait for the next alarm. */
 export const MAX_TIMERS_PER_RUN = 100;
@@ -379,6 +409,12 @@ export type AuthResult =
       webSession?: string;
       /** For a connector's access token on `/mcp` (issue #55): the grant's public id. */
       oauthGrant?: string;
+      /**
+       * For a waiting-list token (issue #14): the person it belongs to may read
+       * the waiting list with it and do nothing else. Only `/api/waiting` and its
+       * WebSocket ask for these (`waitingToken`).
+       */
+      waitingOnly?: true;
       /**
        * Set on the one sign-in that slid the session's expiry (`authenticateWebSession`):
        * the shell sends the cookie again with `maxAgeMs` (from the board's config),
@@ -534,6 +570,12 @@ export class Board implements AuditExporter, ColdExporter {
    */
   readonly #disconnects = new Map<string, DisconnectNotification["reason"]>();
 
+  /** The waiting list last handed out (issue #14), its version, and the changes not yet taken by `waitingPublish`. */
+  #waitingList: WaitingItem[] | undefined;
+  #waitingVersionNow = 0;
+  #waitingPending: { before: WaitingItem[]; update: WaitingUpdate }[] = [];
+  #waitingResync = false;
+
   /** The shell's runtime facts (G5), read only by `bbs_admin_status`. */
   readonly #runtime: RuntimeFacts | undefined;
   /** The build the shell reported, already validated (`bbs_whoami`). */
@@ -581,7 +623,7 @@ export class Board implements AuditExporter, ColdExporter {
     this.#flushSocketWindows();
     if (
       ctx.session !== undefined &&
-      (action === "session_state" || action === "ring_result" || action === "socket_hello")
+      (action === "session_state" || action === "session_waiting" || action === "ring_result" || action === "socket_hello")
     ) {
       const refused = this.#socketRateLimit(ctx, action);
       if (refused) return refused;
@@ -625,6 +667,80 @@ export class Board implements AuditExporter, ColdExporter {
     const out = [...this.#disconnects].map(([handle, reason]) => ({ handle, reason }));
     this.#disconnects.clear();
     return out;
+  }
+
+  /**
+   * The waiting list (issue #14) as `viewer` sees it, with the version. Reads
+   * only; the Board keeps the list it last handed out in memory, so a version
+   * names one list for as long as this Board lives.
+   */
+  waitingView(viewer: WaitingViewer): { version: number; items: WaitingItem[] } {
+    const version = this.#waitingAdopt(computeWaiting(this.#sql, this.#now(), this.#sha256));
+    return { version, items: waitingFor(this.#waitingList ?? [], viewer) };
+  }
+
+  /**
+   * Bring the waiting list up to date and take the changes since the last take,
+   * for the Board DO to send to its waiting-list sockets: each update with the
+   * full list it applies to (`before`), so the DO can filter it per viewer.
+   * `resync` means the updates cannot be chained (this Board had no list yet, or
+   * too many piled up): every socket gets a fresh snapshot instead. Reads only.
+   */
+  waitingPublish(): { resync: boolean; updates: { before: WaitingItem[]; update: WaitingUpdate }[] } {
+    this.#waitingAdopt(computeWaiting(this.#sql, this.#now(), this.#sha256));
+    const out = { resync: this.#waitingResync, updates: this.#waitingPending };
+    this.#waitingResync = false;
+    this.#waitingPending = [];
+    return out;
+  }
+
+  /** Forget the changes no socket will be sent (none is open), so they do not pile up. */
+  waitingDiscard(): void {
+    this.#waitingResync = false;
+    this.#waitingPending = [];
+  }
+
+  /**
+   * Whether a waiting-list socket's credential still holds (issue #14), read-only:
+   * an agent's or person's token (as `socketCredential`), a waiting-list token, or
+   * a web session. The Board DO checks it before it sends a socket anything.
+   */
+  waitingCredential(cred: WaitingCredential): boolean {
+    if (cred.type === "token") return this.socketCredential(cred.handle, cred.hash) === "ok";
+    if (cred.type === "waiting") return waitingTokenOwner(this.#sql, cred.hash) === cred.handle;
+    return (
+      this.#sql.one(
+        `SELECT 1 AS ok FROM web_sessions s JOIN users u ON u.handle = s.handle
+         WHERE s.id = ? AND s.handle = ? AND s.expires_at > ? AND u.status <> 'kicked'`,
+        cred.id,
+        cred.handle,
+        this.#now(),
+      ) !== undefined
+    );
+  }
+
+  /**
+   * Take `items` as the current list: the same version when nothing changed,
+   * else the next one, recording the change for `waitingPublish`. A version is
+   * at least the clock in ms, so one made after a restart is never an old one.
+   */
+  #waitingAdopt(items: readonly WaitingItem[]): number {
+    const before = this.#waitingList;
+    if (before !== undefined && JSON.stringify(before) === JSON.stringify(items)) return this.#waitingVersionNow;
+    const base = this.#waitingVersionNow;
+    const version = Math.max(base + 1, this.#now());
+    if (before === undefined) {
+      this.#waitingResync = true;
+    } else if (!this.#waitingResync) {
+      this.#waitingPending.push({ before, update: { base, version, ...diffWaiting(before, items) } });
+      if (this.#waitingPending.length > WAITING_PENDING_MAX) {
+        this.#waitingPending = [];
+        this.#waitingResync = true;
+      }
+    }
+    this.#waitingList = [...items];
+    this.#waitingVersionNow = version;
+    return version;
   }
 
   /**
@@ -731,6 +847,12 @@ export class Board implements AuditExporter, ColdExporter {
        * Worker's `/mcp` sets it, so an access token is refused everywhere else.
        */
       accessToken?: boolean | undefined;
+      /**
+       * Also accept a person's read-only waiting-list token (issue #14): only the
+       * Worker's `/api/waiting` and its WebSocket set it, and the answer is marked
+       * `waitingOnly`, so the token reads the list and nothing else.
+       */
+      waitingToken?: boolean | undefined;
     },
   ): AuthResult {
     const source = (info.source ?? "unknown").slice(0, MAX_SOURCE_LENGTH);
@@ -769,6 +891,10 @@ export class Board implements AuditExporter, ColdExporter {
               ? "retired"
               : "replaced";
         return revokedUse(revoked.handle, revoked.kind, revoked.status, why);
+      }
+      if (info.waitingToken === true && token.startsWith(WAITING_TOKEN_PREFIX)) {
+        const owner = waitingTokenOwner(this.#sql, hash);
+        if (owner !== undefined) return { ok: true, handle: owner, kind: "human", waitingOnly: true };
       }
       if (info.accessToken === true) {
         const a = this.#sql.one<{
@@ -2605,6 +2731,7 @@ export class Board implements AuditExporter, ColdExporter {
           ...(this.#runtime ? { runtime: this.#runtime } : {}),
           ...(this.#server ? { server: this.#server } : {}),
           approval: this.#approval,
+          waitingVersion: (items: readonly WaitingItemLike[]) => this.#waitingAdopt(items as readonly WaitingItem[]),
         };
         if (options.userCall) guardCloudAction(tx, action, def);
         const outcome: ActionOutcome = def.run(tx, params as Record<string, unknown>);

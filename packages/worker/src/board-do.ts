@@ -29,6 +29,11 @@ import {
   type Surface,
   type ToolResult,
   type Via,
+  type WaitingItem,
+  type WaitingViewer,
+  waitingFor,
+  waitingFrame,
+  waitingUpdateFor,
 } from "@bbs-5000/core";
 import { DoSql } from "./do-sql.ts";
 import { decryptMcpEventDelivery, sendMcpEvent, validateMcpEventEncryptionKey, MCP_TEST_EVENT_NAME } from "./mcp-events.ts";
@@ -53,6 +58,11 @@ import {
   socketFaultsFromEnv,
   type SocketAttachment,
   type SocketFaults,
+  isWaitingAttachment,
+  parseWaitingClientMessage,
+  WAITING_TAG,
+  WAITING_VIEWER_HEADER,
+  type WaitingSocketAttachment,
 } from "./ws-protocol.ts";
 
 /** Internal headers the Worker sets when it forwards an authenticated `/ws` upgrade. */
@@ -236,6 +246,8 @@ export class BoardDO extends DurableObject<Env> {
     } else {
       console.warn("no human credential configured (BBS_HUMAN_HANDLE, BBS_HUMAN_TOKEN_SHA256)");
     }
+    // A waiting-list client's keepalive (issue #14) is answered without waking this object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     // A rotated or retired credential closes sockets bound to it (B48).
     this.#closeRevokedSockets();
     // The archive scan timer (M6b): started once per board, audited; it re-arms itself.
@@ -250,6 +262,8 @@ export class BoardDO extends DurableObject<Env> {
    * set; a new instance reads the stored alarm first.
    */
   async #syncAlarm(): Promise<void> {
+    // Every path that may have changed the board ends here: tell the waiting-list sockets first (issue #14).
+    this.#publishWaiting();
     const want = this.#nextAlarm();
     if (this.#armed === undefined) this.#armed = await this.ctx.storage.getAlarm();
     if (want === this.#armed) return;
@@ -610,6 +624,8 @@ export class BoardDO extends DurableObject<Env> {
       detail?: Record<string, unknown>;
       /** `/mcp` only: also accept a connector's OAuth access token (issue #55). */
       accessToken?: boolean;
+      /** `/api/waiting` and its WebSocket only: also accept a person's waiting-list token (issue #14). */
+      waitingToken?: boolean;
     },
   ): Promise<AuthResult> {
     const result = this.#board.authenticate(token, info);
@@ -892,6 +908,8 @@ export class BoardDO extends DurableObject<Env> {
    * its attachment; everything else lives in SQLite.
    */
   override async fetch(request: Request): Promise<Response> {
+    const viewerHeader = request.headers.get(WAITING_VIEWER_HEADER);
+    if (viewerHeader !== null) return this.#acceptWaiting(request, viewerHeader);
     const handle = request.headers.get(WS_HANDLE_HEADER);
     const requestId = request.headers.get(WS_REQUEST_HEADER) ?? crypto.randomUUID();
     const tokenHash = request.headers.get(WS_TOKEN_HASH_HEADER);
@@ -919,6 +937,11 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const raw = ws.deserializeAttachment() as unknown;
+    if (isWaitingAttachment(raw)) {
+      this.#onWaitingMessage(ws, raw, message);
+      return;
+    }
     const requestId = crypto.randomUUID();
     try {
       this.#onSocketMessage(ws, message, requestId);
@@ -926,6 +949,8 @@ export class BoardDO extends DurableObject<Env> {
       // Every call ends by applying closings, early returns included
       // (orchestrator review n4).
       this.#closeRevokedSockets(requestId);
+      // A session's report may have changed what waits on a person (issue #14).
+      this.#publishWaiting();
     }
   }
 
@@ -976,6 +1001,8 @@ export class BoardDO extends DurableObject<Env> {
         harness: msg.harness,
         machine: msg.machine,
         state: msg.state,
+        // What the session waits on now (issue #14); absent from an older adapter, which waits on nothing.
+        ...(msg.waiting !== undefined ? { waiting: msg.waiting } : {}),
       });
       if (r.ok) ws.serializeAttachment({ ...att, session: msg.session } satisfies SocketAttachment);
     } else if (att.session === null) {
@@ -985,6 +1012,10 @@ export class BoardDO extends DurableObject<Env> {
     } else if (msg.type === "state") {
       r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "session_state", {
         state: msg.state,
+      });
+    } else if (msg.type === "waiting") {
+      r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "session_waiting", {
+        waiting: msg.waiting,
       });
     } else {
       r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "ring_result", {
@@ -1002,7 +1033,10 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    this.#socketGone(ws, code);
+    if (!isWaitingAttachment(ws.deserializeAttachment())) {
+      this.#socketGone(ws, code);
+      this.#publishWaiting();
+    }
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "closing");
     } catch {
@@ -1011,7 +1045,118 @@ export class BoardDO extends DurableObject<Env> {
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
+    if (isWaitingAttachment(ws.deserializeAttachment())) return;
     this.#socketGone(ws, 1006);
+    this.#publishWaiting();
+  }
+
+  /**
+   * `GET /api/waiting` (issue #14): the waiting list as `viewer` sees it, with its
+   * version. The Worker authenticated the caller (any credential, or a person's
+   * waiting-list token) and names the viewer. Reads only.
+   */
+  async waitingRead(viewer: WaitingViewer): Promise<{ version: number; count: number; items: WaitingItem[] }> {
+    const v = this.#board.waitingView(viewer);
+    // A change this read noticed goes to the sockets now, so their versions keep up.
+    this.#publishWaiting();
+    return { version: v.version, count: v.items.length, items: v.items };
+  }
+
+  /**
+   * A waiting-list WebSocket the Worker authenticated (issue #14): accepted for
+   * hibernation under one tag, with its viewer and credential in the attachment.
+   * It gets the snapshot at once, then an update for each change.
+   */
+  #acceptWaiting(request: Request, viewerHeader: string): Response {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("not found", { status: 404 });
+    let att: WaitingSocketAttachment;
+    try {
+      const v = JSON.parse(viewerHeader) as Omit<WaitingSocketAttachment, "waiting" | "openedAt">;
+      att = { waiting: true, viewer: { handle: v.viewer.handle, kind: v.viewer.kind }, cred: v.cred, openedAt: Date.now() };
+    } catch {
+      return new Response("not found", { status: 404 });
+    }
+    if (!this.#board.waitingCredential(att.cred)) {
+      return new Response(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "credential no longer valid" } }), { status: 401 });
+    }
+    const open = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN).length;
+    if (open >= this.#board.config.waitingSocketsMax) {
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: "rate_limited", message: "too many waiting-list sockets are open" } }),
+        { status: 503, headers: { "retry-after": "60" } },
+      );
+    }
+    // Earlier sockets get any change first, so the new one's snapshot is the version they reach too.
+    this.#publishWaiting();
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server, [WAITING_TAG]);
+    server.serializeAttachment(att);
+    const view = this.#board.waitingView(att.viewer);
+    server.send(waitingFrame({ type: "snapshot", version: view.version, items: view.items }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A waiting-list client's message: `{"type":"snapshot"}` sends the list again; anything else closes the socket. */
+  #onWaitingMessage(ws: WebSocket, att: WaitingSocketAttachment, message: string | ArrayBuffer): void {
+    const msg = parseWaitingClientMessage(message);
+    if ("error" in msg) {
+      ws.close(CLOSE.protocol, closeReason(msg.error));
+      return;
+    }
+    if (!this.#board.waitingCredential(att.cred)) {
+      ws.close(CLOSE.credentialRevoked, "credential revoked");
+      return;
+    }
+    this.#publishWaiting();
+    const view = this.#board.waitingView(att.viewer);
+    try {
+      ws.send(waitingFrame({ type: "snapshot", version: view.version, items: view.items }));
+    } catch {
+      // Closed meanwhile.
+    }
+  }
+
+  /**
+   * Send the waiting list's changes to its sockets (issue #14): each socket gets
+   * every update filtered to what its viewer sees (the versions are the board's,
+   * so a client can tell when it missed one and ask for a snapshot), or a fresh
+   * snapshot when the changes cannot be chained. A socket whose credential no
+   * longer holds is closed first (4004). With no socket open this computes nothing.
+   */
+  #publishWaiting(): void {
+    const sockets = this.ctx.getWebSockets(WAITING_TAG).filter((ws) => ws.readyState === WebSocket.OPEN);
+    if (sockets.length === 0) {
+      this.#board.waitingDiscard();
+      return;
+    }
+    const { resync, updates } = this.#board.waitingPublish();
+    if (!resync && updates.length === 0) return;
+    // The whole list once (an agent sees all), filtered per socket below.
+    const all: { version: number; items: WaitingItem[] } | undefined = resync
+      ? this.#board.waitingView({ handle: "system", kind: "agent" })
+      : undefined;
+    for (const ws of sockets) {
+      const att = ws.deserializeAttachment() as unknown;
+      if (!isWaitingAttachment(att)) continue;
+      if (!this.#board.waitingCredential(att.cred)) {
+        try {
+          ws.close(CLOSE.credentialRevoked, "credential revoked");
+        } catch {
+          // Already closed.
+        }
+        continue;
+      }
+      try {
+        if (all !== undefined) {
+          ws.send(waitingFrame({ type: "snapshot", version: all.version, items: waitingFor(all.items, att.viewer) }));
+        } else {
+          for (const u of updates) ws.send(waitingFrame({ type: "update", ...waitingUpdateFor(u.update, u.before, att.viewer) }));
+        }
+      } catch {
+        // A socket that closed meanwhile; its client reconnects and gets a snapshot.
+      }
+    }
   }
 
   #socketGone(ws: WebSocket, code: number): void {

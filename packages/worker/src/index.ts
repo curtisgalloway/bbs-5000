@@ -34,6 +34,11 @@
  *                          the consent page's two calls (issue #55); web host only, signed
  *                          in by the session cookie, same-origin POST
  *   GET  /ws               adapter WebSocket (spec §4.3); agent tokens only
+ *   GET|POST /api/waiting  the "waiting on me" list (issue #14): any bearer token, a person's
+ *                          read-only waiting-list token, or (web host only) the session cookie
+ *                          on a same-origin POST
+ *   GET  /api/waiting/ws   its WebSocket feed: the same credentials; the cookie only on the
+ *                          web host with this site's own Origin
  *   GET  /health           unauthenticated liveness marker (no board data)
  *   GET  /                 the web view (M5): static files from packages/web/public,
  *                          served through the ASSETS binding on the web host only
@@ -74,7 +79,7 @@ import {
   cloudSubscriptionId,
 } from "@bbs-5000/core";
 import { createHash } from "node:crypto";
-import { socketFaultsFromEnv } from "./ws-protocol.ts";
+import { socketFaultsFromEnv, WAITING_VIEWER_HEADER, type WaitingSocketAttachment } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
@@ -1387,6 +1392,106 @@ async function handleMcp(request: Request, env: Env, exec: ExecutionContext): Pr
   return res;
 }
 
+/** The waiting list (issue #14) and its WebSocket feed. */
+const WAITING_PATH = "/api/waiting";
+const WAITING_WS_PATH = "/api/waiting/ws";
+
+/**
+ * Sign in a waiting-list request (issue #14): a bearer token (an agent's, a
+ * person's, or a person's read-only waiting-list token, which is good here and
+ * nowhere else), or, on the web host with no Authorization header, the session
+ * cookie: on a same-origin POST for the list, and on a WebSocket upgrade only
+ * when its `Origin` is this site's own (a browser always sends one on an
+ * upgrade, so another site cannot ride the cookie). Refusals are audited by the
+ * board's sign-in guards, as everywhere.
+ */
+async function authenticateWaiting(
+  request: Request,
+  env: Env,
+  url: URL,
+  socket: boolean,
+  requestId: string,
+): Promise<{ attachment: Omit<WaitingSocketAttachment, "waiting" | "openedAt">; renewCookie?: string } | { response: Response }> {
+  const source = signInSource(request.headers.get("cf-connecting-ip"));
+  const header = request.headers.get("authorization");
+  if (header === null && !isApiHost(url.hostname)) {
+    const secure = url.protocol === "https:";
+    const cookie = readCookie(request.headers.get("cookie"), sessionCookieName(secure));
+    if (cookie !== undefined) {
+      if (socket ? request.headers.get("origin") !== url.origin : !sameOriginPost(request, url)) return { response: crossSite() };
+      const auth = await board(env).authenticateWebSession(cookie, { requestId, endpoint: "/api", source });
+      if (!auth.ok) {
+        const clear = auth.reason === "rate_limited" ? {} : { "set-cookie": sessionClearCookie(secure) };
+        return { response: unauthorized(auth.reason, auth.retryAfterMs, clear) };
+      }
+      if (auth.webSession === undefined) return { response: unauthorized("no web session") };
+      const renewCookie = auth.renewed ? sessionSetCookie(cookie, secure, Math.floor((auth.maxAgeMs ?? 0) / 1000)) : undefined;
+      return {
+        attachment: {
+          viewer: { handle: auth.handle, kind: auth.kind },
+          cred: { type: "web", handle: auth.handle, id: auth.webSession },
+        },
+        ...(renewCookie !== undefined ? { renewCookie } : {}),
+      };
+    }
+  }
+  const token = bearerToken(header);
+  const auth = await board(env).authenticate(token, {
+    via: provisionalVia("/api"),
+    requestId,
+    endpoint: socket ? WAITING_WS_PATH : WAITING_PATH,
+    source,
+    waitingToken: true,
+  });
+  if (!auth.ok) return { response: unauthorized(auth.reason, auth.retryAfterMs) };
+  const hash = await sha256Hex(token ?? "");
+  return {
+    attachment: {
+      viewer: { handle: auth.handle, kind: auth.kind },
+      cred: auth.waitingOnly === true ? { type: "waiting", handle: auth.handle, hash } : { type: "token", handle: auth.handle, hash },
+    },
+  };
+}
+
+/**
+ * `GET` or `POST /api/waiting` (issue #14): the list as the caller sees it,
+ * `{ ok, value: { version, count, items } }`, the same answer as `bbs_waiting`.
+ */
+async function handleWaiting(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") {
+    return json({ ok: false, error: { code: "bad_request", message: "use GET or POST" } }, 405, { allow: "GET, POST" });
+  }
+  const requestId = crypto.randomUUID();
+  const authed = await authenticateWaiting(request, env, url, false, requestId);
+  if ("response" in authed) return authed.response;
+  const value = await board(env).waitingRead(authed.attachment.viewer);
+  const tool = "bbs_waiting";
+  const shaped = toToolResult(findTool(tool), { ok: true, value, notifications: [] } as unknown as ActResult);
+  const res = json(apiBody(tool, shaped), 200, { "cache-control": "no-store" });
+  if (authed.renewCookie !== undefined) res.headers.append("set-cookie", authed.renewCookie);
+  return res;
+}
+
+/**
+ * `GET /api/waiting/ws` (issue #14): the waiting list's WebSocket feed. The
+ * authenticated upgrade goes to the Board DO with the viewer and credential in
+ * an internal header built here (the forwarded request is new, never copied).
+ */
+async function handleWaitingWs(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    return json({ ok: false, error: { code: "bad_request", message: "expected a WebSocket upgrade" } }, 426, {
+      upgrade: "websocket",
+    });
+  }
+  const requestId = crypto.randomUUID();
+  const authed = await authenticateWaiting(request, env, url, true, requestId);
+  if ("response" in authed) return authed.response;
+  const forwarded = new Request("https://board.internal/waiting", {
+    headers: { upgrade: "websocket", [WAITING_VIEWER_HEADER]: JSON.stringify(authed.attachment) },
+  });
+  return board(env).fetch(forwarded);
+}
+
 /**
  * `/ws` (spec §4.2, §4.3): the adapter socket. Agent tokens only; a person is
  * refused and audited. The authenticated upgrade is handed to the Board DO,
@@ -1445,6 +1550,8 @@ export default {
       if (url.pathname === "/api/cloud/receiver/status") return await handleReceiverStatus(request, env);
       if (url.pathname === "/mcp") return await handleMcp(request, env, exec);
       if (url.pathname === "/ws") return await handleWs(request, env);
+      if (url.pathname === WAITING_PATH) return await handleWaiting(request, env, url);
+      if (url.pathname === WAITING_WS_PATH) return await handleWaitingWs(request, env, url);
       if (url.pathname === PAIR_START_PATH || url.pathname === PAIR_CLAIM_PATH || url.pathname === SESSION_PATH) {
         // The web host's alone: the API host has no web view to sign in to.
         if (isApiHost(url.hostname)) return notFound();

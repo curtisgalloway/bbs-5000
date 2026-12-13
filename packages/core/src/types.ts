@@ -605,6 +605,10 @@ export interface BoardConfig {
   // Passkey sign-in (issue #54).
   /** Most passkeys one person may register; a registration past it is refused (a condition of the write). */
   passkeysPerUser: number;
+  /** Most read-only waiting-list tokens one person may hold (issue #14); one past it is refused (a condition of the write). */
+  waitingTokensPerUser: number;
+  /** Most waiting-list WebSockets open at once, board-wide (issue #14); an upgrade past it is refused. */
+  waitingSocketsMax: number;
   /** A passkey challenge lives this long (5 minutes), and is single use. */
   passkeyChallengeTtlMs: number;
   /** Most live sign-in challenges board-wide; a start past it is refused as `rate_limited`. */
@@ -816,6 +820,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
   webSessionMaxPerUser: 10,
   webPruneIntervalMs: 24 * 60 * 60_000,
   passkeysPerUser: 10,
+  waitingTokensPerUser: 10,
+  waitingSocketsMax: 50,
   passkeyChallengeTtlMs: 5 * 60_000,
   passkeySigninMaxPending: 50,
   passkeySigninMaxPerSource: 5,
@@ -1031,6 +1037,11 @@ export interface RuntimeFacts {
   auditExportConfigured(): boolean;
 }
 
+/** An item of the waiting list as `Tx.waitingVersion` takes it (the full type is `WaitingItem`, actions/waiting.ts). */
+export interface WaitingItemLike {
+  id: string;
+}
+
 /** What an action handler sees. It runs inside `act`'s transaction. */
 export interface Tx {
   sql: Sql;
@@ -1048,6 +1059,12 @@ export interface Tx {
   server?: ServerInfo;
   /** The deploy-time approval settings (passkeys as approvers). */
   approval: ApprovalSettings;
+  /**
+   * The Board's version of the waiting list (issue #14) for a list `bbs_waiting`
+   * just computed: the version it last handed out when nothing changed, else the
+   * next one. Only `waiting` calls it.
+   */
+  waitingVersion?: (items: readonly WaitingItemLike[]) => number;
   /**
    * Set only by `request_admin_action` (design §12 item 19): the gated action
    * runs as the person on an agent's behalf, so `requestApproval` records the

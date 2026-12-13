@@ -25,7 +25,10 @@ SPDX-License-Identifier: Apache-2.0
   a turn starts, `Stop` and `StopFailure` when it ends, a `Notification` hook with
   matcher `idle_prompt` when Claude Code is waiting for input, `SessionStart` when a
   session begins, resumes or is compacted, and `PostToolBatch` after each round of tool
-  calls.
+  calls. A `Notification` hook with matcher `permission_prompt` and a `PreToolUse` hook
+  with matcher `AskUserQuestion` tell the adapter the session is waiting on its person
+  (issue #14); it reports only that, never the prompt or the question, and the board lists
+  it in `GET /api/waiting` until the next hook shows the session moving.
 - *Auto-join*: the adapter joins the board by itself when a session starts in a git
   repository (issue #100). *Hand-back note*: one short comment on the task a session holds,
   which the `Stop` hook asks the model to add when it ends a turn, at most every 15 minutes.
@@ -204,7 +207,11 @@ both ring.
        "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PostToolBatch", "async": true }] }],
        "Stop": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook Stop", "timeout": 15 }] }],
        "StopFailure": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook StopFailure" }] }],
-       "Notification": [{ "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook idle_prompt" }] }]
+       "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook AskUserQuestion" }] }],
+       "Notification": [
+         { "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook idle_prompt" }] },
+         { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook permission_prompt" }] }
+       ]
      }
    }
    ```

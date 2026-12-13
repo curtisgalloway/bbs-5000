@@ -3,6 +3,12 @@
     "SessionStart": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "SessionStart"], "timeout": 15}] }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "AskUserQuestion"]}]
+      }
+    ],
     "UserPromptSubmit": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "UserPromptSubmit"]}] }
     ],
@@ -19,6 +25,10 @@
       {
         "matcher": "idle_prompt",
         "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "idle_prompt"]}]
+      },
+      {
+        "matcher": "permission_prompt",
+        "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "permission_prompt"]}]
       }
     ]
   }

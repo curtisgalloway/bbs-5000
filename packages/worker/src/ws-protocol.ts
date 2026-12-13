@@ -29,12 +29,17 @@ export const CLOSE = {
   credentialRevoked: 4004,
 } as const;
 
+/** What a session may report it waits on a person for (issue #14); `none` clears it. */
+export type WaitingReport = "permission" | "question" | "none";
+
 export type AdapterMessage =
-  | { type: "hello"; session: string; harness?: string; machine?: string; state?: "idle" | "busy" }
+  | { type: "hello"; session: string; harness?: string; machine?: string; state?: "idle" | "busy"; waiting?: WaitingReport }
   | { type: "state"; state: "idle" | "busy" }
+  | { type: "waiting"; waiting: WaitingReport }
   | { type: "ring_result"; id: string; result: "turn_started" | "held_busy" | "failed"; confirmed?: boolean };
 
 const STATES = new Set(["idle", "busy"]);
+const WAITING = new Set(["permission", "question", "none"]);
 const RESULTS = new Set(["turn_started", "held_busy", "failed"]);
 
 function str(v: unknown, max: number): string | undefined {
@@ -81,8 +86,15 @@ export function parseAdapterMessage(raw: string | ArrayBuffer): AdapterMessage |
         if (typeof m.state !== "string" || !STATES.has(m.state)) return { error: "bad state" };
         out.state = m.state as "idle" | "busy";
       }
+      if (m.waiting !== undefined) {
+        if (typeof m.waiting !== "string" || !WAITING.has(m.waiting)) return { error: "bad waiting" };
+        out.waiting = m.waiting as WaitingReport;
+      }
       return out;
     }
+    case "waiting":
+      if (typeof m.waiting !== "string" || !WAITING.has(m.waiting)) return { error: "bad waiting" };
+      return { type: "waiting", waiting: m.waiting as WaitingReport };
     case "state":
       if (typeof m.state !== "string" || !STATES.has(m.state)) return { error: "bad state" };
       return { type: "state", state: m.state as "idle" | "busy" };
@@ -188,3 +200,48 @@ export function socketFaultsFromEnv(env: {
   if (env.BBS_ALLOW_TEST_FAULTS?.trim() === "1") return { faults, refused: false };
   return { faults: NO_FAULTS, refused: true };
 }
+
+/** The tag every waiting-list socket (issue #14) is accepted under; never a handle (a handle has no colon). */
+export const WAITING_TAG = "waiting:list";
+
+/** Largest message a waiting-list client may send; anything longer closes the socket. */
+export const MAX_WAITING_CLIENT_MESSAGE = 256;
+
+/**
+ * What the DO keeps with a waiting-list socket: who reads (a person sees what
+ * waits on them or anyone, an agent sees all) and what it signed in with, which
+ * the DO rechecks before it sends the socket anything.
+ */
+export interface WaitingSocketAttachment {
+  waiting: true;
+  viewer: { handle: string; kind: "agent" | "human" };
+  cred:
+    | { type: "token"; handle: string; hash: string }
+    | { type: "waiting"; handle: string; hash: string }
+    | { type: "web"; handle: string; id: string };
+  openedAt: number;
+}
+
+/** Whether a socket's attachment is a waiting-list socket's. */
+export function isWaitingAttachment(att: unknown): att is WaitingSocketAttachment {
+  return typeof att === "object" && att !== null && (att as { waiting?: unknown }).waiting === true;
+}
+
+/**
+ * A waiting-list client's message: only `{"type":"snapshot"}` (send me the list
+ * again). Anything else is an error, and the socket closes.
+ */
+export function parseWaitingClientMessage(raw: string | ArrayBuffer): { type: "snapshot" } | { error: string } {
+  if (typeof raw !== "string") return { error: "binary messages are not accepted" };
+  if (messageBytes(raw) > MAX_WAITING_CLIENT_MESSAGE) return { error: "message too large" };
+  try {
+    const v = JSON.parse(raw) as { type?: unknown } | null;
+    if (v !== null && typeof v === "object" && !Array.isArray(v) && v.type === "snapshot") return { type: "snapshot" };
+  } catch {
+    return { error: "not JSON" };
+  }
+  return { error: "unknown message type" };
+}
+
+/** Header the Worker sets on a waiting-list upgrade it authenticated: the attachment's viewer and credential, as JSON. */
+export const WAITING_VIEWER_HEADER = "x-bbs-waiting-viewer";
