@@ -1,0 +1,17 @@
+{
+  "system_prompt_file": "worker.md",
+  "mcp_servers": [
+    {
+      "name": "github_repos",
+      "url": "https://api.githubcopilot.com/mcp/x/repos",
+      "token_env": "GITHUB_WORKER_TOKEN"
+    },
+    {
+      "name": "github_prs",
+      "url": "https://api.githubcopilot.com/mcp/x/pull_requests",
+      "token_env": "GITHUB_WORKER_TOKEN"
+    }
+  ],
+  "model": "claude-sonnet-5-5",
+  "budget_cents": 300
+}

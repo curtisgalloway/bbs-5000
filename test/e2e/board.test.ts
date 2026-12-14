@@ -271,6 +271,8 @@ describe("/mcp", () => {
       // Fixed-by links (2026-12-08).
       "bbs_task_fixed_by",
       "bbs_task_list",
+      // Issue #83: a moderator starts a cloud worker for a task.
+      "bbs_task_start_worker",
       "bbs_task_unblock",
       "bbs_task_update",
       // M6b: archiving (force is refused for every agent inside core, B37).

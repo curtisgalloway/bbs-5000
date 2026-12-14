@@ -33,7 +33,9 @@
  * per-handle environment variables still win, and a profile's values win over
  * --model and --budget-cents). A handle other than coordinator with no --profile uses
  * packages/claude-receiver/profiles/<handle>.json when that file exists, so a
- * deploy launcher that passes only handles still gives each its own profile.
+ * deploy launcher that passes only handles still gives each its own profile. A
+ * worker pool handle (worker-1, worker-2, ...) with no file of its own uses
+ * profiles/worker.json (issue #83).
  * What stays for a human admin: `bbs admin cloud enable <handle>`
  * and registering the receiver (printed at the end).
  */
@@ -175,6 +177,9 @@ export interface Profile {
   budgetCents?: number;
 }
 
+/** A worker pool handle, which uses PROFILE_DIR/worker.json when it has no file of its own. */
+export const WORKER_HANDLE = /^worker-[0-9]+$/;
+
 /** Where a handle's profile is found when no --profile names one. */
 export const PROFILE_DIR = "packages/claude-receiver/profiles";
 
@@ -187,13 +192,17 @@ export function profilePaths(o: Options, readFile: Deps["readFile"]): Record<str
   for (const h of o.handles) {
     // The coordinator's prompt is its own file; a stray profile never replaces it unasked.
     if (Object.hasOwn(out, h) || h === "coordinator") continue;
-    const path = `${PROFILE_DIR}/${h}.json`;
-    try {
-      readFile(path);
-    } catch {
-      continue;
+    // The worker pool (worker-1, worker-2, ...) shares one profile (issue #83).
+    const candidates = [`${PROFILE_DIR}/${h}.json`, ...(WORKER_HANDLE.test(h) ? [`${PROFILE_DIR}/worker.json`] : [])];
+    for (const path of candidates) {
+      try {
+        readFile(path);
+      } catch {
+        continue;
+      }
+      out[h] = path;
+      break;
     }
-    out[h] = path;
   }
   return out;
 }

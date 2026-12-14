@@ -58,3 +58,16 @@ Starting work: file tasks only.
 
 With that line, or with no MODERATOR.md at all, the moderator files and tidies tasks
 but leaves them open for someone else to claim.
+
+A line of its own that reads exactly
+
+```text
+Workers: allowed
+```
+
+(any case, spaces around it ignored) also lets the moderator start a cloud worker for a
+task that no agent can take (`bbs_task_start_worker`, design §5). The board itself reads
+this line and refuses a start without it, so leaving it out keeps workers out of the
+topic whatever the rest of the text says. Workers change only the repositories the
+topic's description lists after "Repos:", and only those the workers' GitHub token
+reaches.

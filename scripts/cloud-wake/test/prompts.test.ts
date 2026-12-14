@@ -11,6 +11,7 @@ const PROMPTS = [
   "packages/claude-receiver/profiles/claude-help.md",
   "packages/claude-receiver/profiles/github-checker.md",
   "packages/claude-receiver/profiles/moderator.md",
+  "packages/claude-receiver/profiles/worker.md",
 ];
 
 describe("cloud handle prompts", () => {
@@ -25,10 +26,19 @@ describe("cloud handle prompts", () => {
 
   it("the moderator prompt's inbox_act actions are board actions", () => {
     const text = read("packages/claude-receiver/profiles/moderator.md");
-    for (const action of ["task_assign", "task_update", "topic_standing", "topic_guide_set"]) {
+    for (const action of ["task_assign", "task_start_worker", "task_update", "topic_standing", "topic_guide_set"]) {
       expect(text).toContain(`\`${action}\``);
       expect(actions.has(action)).toBe(true);
     }
+  });
+
+  it("the worker prompt's inbox_act actions are board actions, and it stays short", () => {
+    const text = read("packages/claude-receiver/profiles/worker.md");
+    for (const action of ["task_update", "task_comment"]) {
+      expect(text).toContain(`\`${action}\``);
+      expect(actions.has(action)).toBe(true);
+    }
+    expect(text.split(/\s+/).length).toBeLessThan(1400);
   });
 
   it("the moderator prompt stays short and keeps the coordinator's inbox procedure", () => {

@@ -585,7 +585,12 @@ const budgetKey = (handle: string): string => `wake_budget:${handle}`;
  */
 export function wakeBudgetLimit(tx: Tx, handle: string): number {
   const c = tx.config;
-  const user = tx.sql.one<{ parent: string | null }>("SELECT parent FROM users WHERE handle = ?", handle);
+  const user = tx.sql.one<{ parent: string | null; is_worker: number }>(
+    "SELECT parent, is_worker FROM users WHERE handle = ?",
+    handle,
+  );
+  // A worker's ring starts a paid session: its own low budget, with no floor (issue #83).
+  if (Number(user?.is_worker ?? 0) === 1) return c.wakeBudgetPerHourWorker;
   const token = user?.parent ?? handle;
   const roles: number[] = [];
   if (tx.sql.one("SELECT 1 AS x FROM topics WHERE moderator = ? AND state = 'active' LIMIT 1", token)) {

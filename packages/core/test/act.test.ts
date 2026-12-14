@@ -142,6 +142,26 @@ function scenario(f: Fixture) {
     { as: "alice", action: "task_block", params: { task: 1, blocked_by: [2] }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_unblock", params: { task: 1, blocked_by: 2 }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_fixed_by", params: { task: 1, add: ["https://forge.test/pr/1"] }, target: ["task", "1"], audited: true },
+    // Issue #83: a worker started for a third task (the pool account and topic t's MODERATOR.md set up directly).
+    { as: "alice", action: "task_create", params: { topic: "t", title: "c" }, target: ["task", "3"], audited: true },
+    {
+      as: ADMIN,
+      action: "task_start_worker",
+      params: () => {
+        if (!f.sql.one("SELECT handle FROM users WHERE handle = 'worker-1'")) {
+          f.sql.exec("INSERT INTO users (handle, kind, is_worker, created_at) VALUES ('worker-1', 'agent', 1, 0)");
+          f.sql.exec("INSERT INTO cloud_handles (handle) VALUES ('worker-1')");
+          f.sql.exec(
+            `INSERT INTO cloud_subscriptions (id, handle, transport, callback_hash, encrypted_delivery, created_at)
+             VALUES ('sub_worker1', 'worker-1', 'receiver', 'h', 'e', 0)`,
+          );
+        }
+        f.sql.exec("UPDATE topics SET moderator_guide = 'Workers: allowed' WHERE name = 't'");
+        return { task: 3 };
+      },
+      target: ["task", "3"],
+      audited: true,
+    },
     { as: "alice", action: "task_list", params: {}, target: ["task", null], audited: false },
     { as: ADMIN, action: "audit", params: {}, target: ["audit", "(none)"], audited: true },
     // M5: human admin powers, and whoami (a read).

@@ -159,6 +159,7 @@ import {
   taskCreate,
   taskFixedBy,
   taskList,
+  taskStartWorker,
   taskUnblock,
   taskUpdate,
 } from "./actions/tasks.ts";
@@ -288,6 +289,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   task_block: taskBlock,
   task_unblock: taskUnblock,
   task_fixed_by: taskFixedBy,
+  task_start_worker: taskStartWorker,
   whoami,
   admin_reinstate: adminReinstate,
   admin_session_handle_retire: adminSessionHandleRetire,

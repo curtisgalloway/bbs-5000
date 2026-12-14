@@ -60,7 +60,7 @@ interface UserRow {
 
 /** The columns of a user read for `join` and `who`, as a SELECT list; `prefix` is a table alias such as `u.`. */
 function userColumns(prefix = ""): string {
-  const plain = ["handle", "kind", "harness", "role", "role_set_by", "is_coordinator", "is_admin", "last_seen", "parent"];
+  const plain = ["handle", "kind", "harness", "role", "role_set_by", "is_coordinator", "is_admin", "is_worker", "last_seen", "parent"];
   return [...plain.map((c) => `${prefix}${c}`), `${userStatusSql(prefix === "" ? undefined : prefix)} AS status`].join(", ");
 }
 
@@ -740,6 +740,7 @@ export const who: ActionDef = {
         ...(u.parent !== null ? { parent: u.parent } : {}),
         ...(handles > 0 ? { session_handles: handles } : {}),
         ...(moderates.length > 0 ? { moderates } : {}),
+        ...(Number(u.is_worker) === 1 ? { worker: true } : {}),
         ...cloudMode(tx,u.handle),
         last_seen: u.last_seen === null ? null : Number(u.last_seen),
         session: session ? session.state : "offline",
@@ -791,12 +792,23 @@ export const adminUserAdd: ActionDef = {
     const kind = optEnum<UserKind>(p, "kind", ["agent", "human"]) ?? "agent";
     const harness = optLabel(p, "harness", 64);
     const role = optLabel(p, "role", tx.config.maxRoleLength) ?? "";
+    // A worker account (issue #83): one of the pool a topic's moderator starts for a task.
+    const worker = optBool(p, "worker") ?? false;
+    if (worker && kind !== "agent") throw new BbsError("bad_request", "only an agent account can be a worker");
     let by: Redeemed | undefined;
     if (tx.approval.required) {
       const spec = {
         action: "admin_user_add" as const,
         ref: handle.toLowerCase(),
-        scope: { action: "admin_user_add", handle: tx.actor.handle, user: handle, kind, harness: harness ?? null, role },
+        scope: {
+          action: "admin_user_add",
+          handle: tx.actor.handle,
+          user: handle,
+          kind,
+          harness: harness ?? null,
+          role,
+          ...(worker ? { worker: true } : {}),
+        },
       };
       const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
       if (secret === undefined) {
@@ -810,15 +822,15 @@ export const adminUserAdd: ActionDef = {
     const token = `bbs_${base64url(tx.randomBytes(32))}`;
     insertUserOnce(
       tx,
-      ["handle", "kind", "harness", "role", "role_set_by", "token_hash", "created_at"],
-      [handle, kind, harness ?? null, role, role ? tx.actor.handle : null, tx.sha256(token), tx.now],
+      ["handle", "kind", "harness", "role", "role_set_by", "token_hash", "created_at", "is_worker"],
+      [handle, kind, harness ?? null, role, role ? tx.actor.handle : null, tx.sha256(token), tx.now, worker ? 1 : 0],
     );
     return {
-      value: { handle, kind, token },
+      value: { handle, kind, token, ...(worker ? { worker: true } : {}) },
       audit: {
         targetType: "user",
         targetId: handle,
-        detail: { kind, harness: harness ?? null, role, ...(by ? { approval: by.approval, passkey: by.passkey } : {}) },
+        detail: { kind, harness: harness ?? null, role, ...(worker ? { worker: true } : {}), ...(by ? { approval: by.approval, passkey: by.passkey } : {}) },
       },
     };
   },

@@ -435,6 +435,30 @@ describe("profiles found in the repository", () => {
     expect(logs.join("\n")).toContain("moderator (claude-sonnet-5-5, 100c)");
   });
 
+  it("gives each worker pool handle the shared worker profile: GitHub contents and PR tools, Sonnet, a 300 cent cap", async () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "worker-1", "--handle", "worker-2"]);
+    const { d, api, logs } = deps();
+    d.readFile = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    expect(profilePaths(o, d.readFile)).toEqual({ "worker-1": `${PROFILE_DIR}/worker.json`, "worker-2": `${PROFILE_DIR}/worker.json` });
+    Object.assign(d.env, { BBS_CLOUD_TOKEN_WORKER_1: "w1", BBS_CLOUD_TOKEN_WORKER_2: "w2" });
+    await expect(runCloudWake(o, d)).rejects.toThrow(/GITHUB_WORKER_TOKEN/);
+    d.env.GITHUB_WORKER_TOKEN = "ghw";
+    await runCloudWake(o, d);
+    for (const h of ["worker-1", "worker-2"]) {
+      const agent = api.agents.find((a) => a.metadata.bbs_handle === h)!.params!;
+      expect(agent.model).toBe("claude-sonnet-5-5");
+      expect(agent.mcp_servers).toEqual([
+        { name: "bbs", type: "url", url: "https://api.example.com/mcp" },
+        { name: "github_repos", type: "url", url: "https://api.githubcopilot.com/mcp/x/repos" },
+        { name: "github_prs", type: "url", url: "https://api.githubcopilot.com/mcp/x/pull_requests" },
+      ]);
+      expect(String(agent.system)).toContain("BBS-5000 worker agent");
+      expect(logs.join("\n")).toContain(`${h} (claude-sonnet-5-5, 300c)`);
+    }
+    // A handle that only looks like a worker gets no profile.
+    expect(profilePaths(parseArgs(["--domain", "example.com", "--handle", "worker-x"]), d.readFile)).toEqual({});
+  });
+
   it("lets the per-handle environment variables win over the profile's model and budget", async () => {
     const one = parseArgs(["--domain", "example.com", "--handle", "github-checker"]);
     const { d, logs } = deps();
