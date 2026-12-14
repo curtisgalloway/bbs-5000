@@ -465,6 +465,41 @@ describe("profiles found in the repository", () => {
     expect(profilePaths(parseArgs(["--domain", "example.com", "--handle", "workers"]), d.readFile)).toEqual({});
   });
 
+  it("lets BBS_CLOUD_PROFILE_<HANDLE> pick a profile by name: a GitLab worker gets GitLab's MCP server and its own token", async () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "worker-app", "--handle", "worker-ops"]);
+    const { d, api, logs } = deps();
+    d.readFile = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    Object.assign(d.env, {
+      BBS_CLOUD_PROFILE_WORKER_OPS: "worker-gitlab",
+      BBS_CLOUD_TOKEN_WORKER_APP: "w1",
+      BBS_CLOUD_TOKEN_WORKER_OPS: "w2",
+      GITHUB_WORKER_TOKEN_WORKER_APP: "gh-app",
+    });
+    expect(profilePaths(o, d.readFile, d.env)).toEqual({ "worker-app": `${PROFILE_DIR}/worker.json`, "worker-ops": `${PROFILE_DIR}/worker-gitlab.json` });
+    await expect(runCloudWake(o, d)).rejects.toThrow(/GITLAB_WORKER_TOKEN_WORKER_OPS \(or GITLAB_WORKER_TOKEN\)/);
+    d.env.GITLAB_WORKER_TOKEN_WORKER_OPS = "gl-ops";
+    await runCloudWake(o, d);
+    const ops = api.agents.find((a) => a.metadata.bbs_handle === "worker-ops")!.params!;
+    expect(ops.mcp_servers).toEqual([
+      { name: "bbs", type: "url", url: "https://api.example.com/mcp" },
+      { name: "gitlab", type: "url", url: "https://gitlab.com/api/v4/mcp" },
+    ]);
+    expect(String(ops.system)).toContain("merge request");
+    const vaultOf = (h: string) => JSON.stringify(api.creds[api.vaults.find((v) => v.metadata.bbs_handle === h)!.id]);
+    expect(vaultOf("worker-ops")).toContain("gl-ops");
+    expect(vaultOf("worker-ops")).not.toContain("gh-app");
+    expect(vaultOf("worker-app")).not.toContain("gl-ops");
+    expect(logs.join("\n")).toContain("worker-ops (claude-sonnet-5-5, 300c)");
+    // --profile still wins; a bad or missing name is refused before anything changes.
+    const withFlag = parseArgs(["--domain", "example.com", "--handle", "worker-ops", "--profile", "worker-ops=/x/p.json"]);
+    expect(profilePaths(withFlag, d.readFile, d.env)).toEqual({ "worker-ops": "/x/p.json" });
+    expect(() => profilePaths(o, d.readFile, { BBS_CLOUD_PROFILE_WORKER_OPS: "../secrets" })).toThrow(/must be a profile name/);
+    expect(() => profilePaths(o, d.readFile, { BBS_CLOUD_PROFILE_WORKER_OPS: "nope" })).toThrow(/no profile/);
+    // The coordinator keeps its own prompt.
+    const coord = parseArgs(["--domain", "example.com", "--handle", "coordinator"]);
+    expect(profilePaths(coord, d.readFile, { BBS_CLOUD_PROFILE_COORDINATOR: "worker-gitlab" })).toEqual({});
+  });
+
   it("lets the per-handle environment variables win over the profile's model and budget", async () => {
     const one = parseArgs(["--domain", "example.com", "--handle", "github-checker"]);
     const { d, logs } = deps();

@@ -1,0 +1,12 @@
+{
+  "system_prompt_file": "worker-gitlab.md",
+  "mcp_servers": [
+    {
+      "name": "gitlab",
+      "url": "https://gitlab.com/api/v4/mcp",
+      "token_env": "GITLAB_WORKER_TOKEN"
+    }
+  ],
+  "model": "claude-sonnet-5-5",
+  "budget_cents": 300
+}

@@ -35,7 +35,9 @@
  * packages/claude-receiver/profiles/<handle>.json when that file exists, so a
  * deploy launcher that passes only handles still gives each its own profile. A
  * worker handle (worker-<name>) with no file of its own uses
- * profiles/worker.json (issue #83). A server's token is read from
+ * profiles/worker.json (issue #83). BBS_CLOUD_PROFILE_<HANDLE>, when set, names
+ * the profile file in that folder instead (worker-gitlab for a topic whose
+ * repositories are on GitLab); --profile still wins. A server's token is read from
  * <token_env>_<HANDLE> when that is set, else from <token_env>, so handles that
  * share a profile can each have their own token (a worker's GitHub token is
  * limited to its topic's repositories).
@@ -183,6 +185,14 @@ export interface Profile {
 /** A worker pool handle, which uses PROFILE_DIR/worker.json when it has no file of its own. */
 export const WORKER_HANDLE = /^worker-[a-z0-9][a-z0-9-]*$/;
 
+/** A profile's name in PROFILE_DIR, as BBS_CLOUD_PROFILE_<HANDLE> may give it. */
+const PROFILE_NAME = /^[a-z0-9][a-z0-9-]*$/;
+
+/** Optional per-handle profile name: BBS_CLOUD_PROFILE_<HANDLE>, read from PROFILE_DIR. */
+export function profileVar(handle: string): string {
+  return handleVar("BBS_CLOUD_PROFILE", handle);
+}
+
 /** Where a handle's profile is found when no --profile names one. */
 export const PROFILE_DIR = "packages/claude-receiver/profiles";
 
@@ -190,11 +200,27 @@ export const PROFILE_DIR = "packages/claude-receiver/profiles";
  * The profile file for each handle: its --profile, else PROFILE_DIR/<handle>.json
  * when that file can be read. Handles are checked names, so the path stays in PROFILE_DIR.
  */
-export function profilePaths(o: Options, readFile: Deps["readFile"]): Record<string, string> {
+export function profilePaths(o: Options, readFile: Deps["readFile"], env: Deps["env"] = {}): Record<string, string> {
   const out: Record<string, string> = { ...o.profiles };
   for (const h of o.handles) {
     // The coordinator's prompt is its own file; a stray profile never replaces it unasked.
     if (Object.hasOwn(out, h) || h === "coordinator") continue;
+    // BBS_CLOUD_PROFILE_<HANDLE> names a profile in PROFILE_DIR, so a launcher that
+    // passes only handles can still pick one (a GitLab worker uses worker-gitlab).
+    const named = env[profileVar(h)];
+    if (named) {
+      if (!PROFILE_NAME.test(named)) {
+        throw new StepError(EXIT.usage, `${profileVar(h)} must be a profile name such as worker-gitlab`);
+      }
+      const path = `${PROFILE_DIR}/${named}.json`;
+      try {
+        readFile(path);
+      } catch {
+        throw new StepError(EXIT.usage, `${profileVar(h)}: no profile ${path}`);
+      }
+      out[h] = path;
+      continue;
+    }
     // The worker pool (worker-1, worker-2, ...) shares one profile (issue #83).
     const candidates = [`${PROFILE_DIR}/${h}.json`, ...(WORKER_HANDLE.test(h) ? [`${PROFILE_DIR}/worker.json`] : [])];
     for (const path of candidates) {
@@ -362,7 +388,7 @@ const wrangler = (...args: string[]) => ["--no-install", "wrangler", ...args];
 export async function runCloudWake(o: Options, deps: Deps): Promise<void> {
   const h = hosts(o.domain);
   const profiles: Record<string, Profile> = {};
-  const paths = profilePaths(o, deps.readFile);
+  const paths = profilePaths(o, deps.readFile, deps.env);
   for (const [handle, path] of Object.entries(paths)) profiles[handle] = loadProfile(path, deps.readFile);
   const input = readInputs(o, deps.env, profiles);
   const own = <T>(r: Record<string, T>, k: string): T | undefined => (Object.hasOwn(r, k) ? r[k] : undefined);
