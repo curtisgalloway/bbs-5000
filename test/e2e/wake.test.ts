@@ -212,6 +212,35 @@ describe("doorbells end to end (A2.2–A2.6)", () => {
   });
 });
 
+describe("a session's now-doing status", () => {
+  it("is set by a doing frame without an audit row, shown by bbs_who while busy, dropped on a bad frame without closing, and gone at idle", async () => {
+    const { a, bHandle, sock } = await pair("w");
+    const who = async (): Promise<any> => (await call(a, "bbs_who", {})).users.find((u: any) => u.handle === bHandle);
+    sock.state("busy");
+    await sleep(300);
+    const rowsBefore = (await audit({ actor: bHandle })).length;
+    sock.send({ type: "doing", text: "running a command" });
+    await sleep(300);
+    const u = await who();
+    expect(u.doing).toBe("running a command");
+    expect(u.doing_at).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(u.sessions[0].doing).toBe("running a command");
+    // Nothing is audited for the frame.
+    expect((await audit({ actor: bHandle })).length).toBe(rowsBefore);
+    expect((await audit({})).map((e: any) => e.action).filter((x: string) => x.includes("doing"))).toEqual([]);
+    // A bad or too-frequent frame is dropped; the socket stays open and the status stays.
+    sock.send({ type: "doing", text: "x".repeat(65) });
+    sock.send({ type: "doing", text: "editing files" });
+    await sleep(300);
+    expect(sock.closed).toBeUndefined();
+    expect((await who()).doing).toBe("running a command");
+    // Idle clears it.
+    sock.state("idle");
+    await sleep(300);
+    expect("doing" in (await who())).toBe(false);
+  });
+});
+
 describe("task notices ring (B23)", () => {
   it("assignment and unblock each ring the assignee; bbs_inbox shows the notices", async () => {
     const { a, b, bHandle, sock } = await pair("k");

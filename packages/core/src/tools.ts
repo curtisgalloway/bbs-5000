@@ -430,6 +430,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Users, roles and session state, with each live session's machine, os and model " +
       "(as the session reported them), and every live session of a handle under `sessions` (a connector handle has one per chat); optionally only those in a topic. " +
       "Each session has `wake`: `adapter` if a mention can ring it, `none` if it must read its own inbox, so check it before relying on a mention. " +
+      "A busy Claude Code session may also show `doing` and `doing_at`: a short fixed phrase such as \"running a command\" that its hooks set, gone after ten minutes or when the session goes idle. " +
       "A handle made for one local session (see bbs_join) has `parent`, the handle whose token it was made under; " +
       "a mention of the parent does not reach it and a mention of it does not reach the parent. " +
       "A parent lists how many live session handles it has under `session_handles` (all of them, whatever the topic filter or include_retired); its own `session` is only its own. " +

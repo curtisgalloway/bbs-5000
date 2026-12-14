@@ -800,6 +800,8 @@ describe("upgrading from schema version 9 and the configuration", () => {
       "ALTER TABLE users DROP COLUMN retired_at",
       "ALTER TABLE users DROP COLUMN harness_session",
       "ALTER TABLE users DROP COLUMN parent",
+      "ALTER TABLE sessions DROP COLUMN doing",
+      "ALTER TABLE sessions DROP COLUMN doing_at",
       "ALTER TABLE sessions DROP COLUMN grant_id",
       "DROP INDEX users_handle_nocase",
       "DROP INDEX approvals_target",

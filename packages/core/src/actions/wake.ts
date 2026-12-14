@@ -98,7 +98,7 @@ export const socketHello: ActionDef = {
     const reported = optEnum(p, "waiting", WAITING_STATES);
     const waiting = reported === undefined || reported === "none" ? null : reported;
     tx.sql.exec(
-      `UPDATE sessions SET ws_open = 1, detached_at = NULL,
+      `UPDATE sessions SET ws_open = 1, detached_at = NULL, doing = NULL, doing_at = NULL,
               machine = COALESCE(?, machine),
               busy_since = ${BUSY_SINCE_SQL.replace("? = 'busy'", "COALESCE(?, state) = 'busy'")},
               state = COALESCE(?, state),
@@ -181,6 +181,8 @@ export const socketState: ActionDef = {
       state,
       session,
     );
+    // An idle session has nothing it is doing (design §4, "now doing").
+    if (state === "idle") tx.sql.exec("UPDATE sessions SET doing = NULL, doing_at = NULL WHERE id = ?", session);
     const delivered = tx.sql.one<{ confirmed: number | null }>(
       "SELECT confirmed FROM doorbells WHERE handle = ? AND acked_at IS NOT NULL AND session = ?",
       tx.actor.handle,
@@ -373,7 +375,7 @@ export const socketClose: ActionDef = {
         // The socket is tagged with the token's handle and the DO sends no session in the context, so
         // the actor is the token: the session is its own or a session handle's under it (issue #98),
         // the same ownership `#bindSessionHandle` and `sockets_closed` use.
-        `UPDATE sessions SET ws_open = 0, detached_at = ?
+        `UPDATE sessions SET ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ?
          WHERE id = ? AND (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
          RETURNING id`,
         tx.now,
@@ -414,7 +416,7 @@ export const ringUndeliverable: ActionDef = {
     // Only the session the ring was for (review m3): another live session of
     // the same user is not touched.
     tx.sql.exec(
-      "UPDATE sessions SET ws_open = 0, detached_at = COALESCE(detached_at, ?) WHERE id = ? AND handle = ? AND ws_open = 1",
+      "UPDATE sessions SET ws_open = 0, doing = NULL, doing_at = NULL, detached_at = COALESCE(detached_at, ?) WHERE id = ? AND handle = ? AND ws_open = 1",
       tx.now,
       session,
       handle,
@@ -475,7 +477,7 @@ export const socketsClosed: ActionDef = {
     // single socket that never said hello held none.
     const detached = (one && session === undefined) ? [] : tx.sql
       .all<{ id: string }>(
-        `UPDATE sessions SET ws_open = 0, detached_at = COALESCE(detached_at, ?)
+        `UPDATE sessions SET ws_open = 0, doing = NULL, doing_at = NULL, detached_at = COALESCE(detached_at, ?)
          WHERE (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))
            AND ws_open = 1 AND (? IS NULL OR id = ?) RETURNING id`,
         tx.now,

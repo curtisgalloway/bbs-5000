@@ -5,7 +5,9 @@
  * The adapter WebSocket protocol (spec §4.3), parsed and checked in plain
  * functions (testable in Node). Additions to the spec's messages, recorded in
  * the pre-publication M2 notes: `hello.state` (busy/idle at attach) and
- * `ring_result.confirmed` (the adapter saw the turn start).
+ * `ring_result.confirmed` (the adapter saw the turn start), and `doing` (2026-12-12,
+ * design §4: the session's "now doing" status, sent only to a board whose
+ * `bbs_join` result lists it in `socket_features`).
  */
 
 /** Largest adapter message accepted; anything longer closes the socket. */
@@ -38,7 +40,8 @@ export type AdapterMessage =
   | { type: "hello"; session: string; harness?: string; machine?: string; state?: "idle" | "busy"; waiting?: WaitingReport }
   | { type: "state"; state: "idle" | "busy" }
   | { type: "waiting"; waiting: WaitingReport }
-  | { type: "ring_result"; id: string; result: "turn_started" | "held_busy" | "failed"; confirmed?: boolean };
+  | { type: "ring_result"; id: string; result: "turn_started" | "held_busy" | "failed"; confirmed?: boolean }
+  | { type: "doing"; text: string };
 
 const STATES = new Set(["idle", "busy"]);
 const WAITING = new Set(["permission", "question", "none"]);
@@ -100,6 +103,10 @@ export function parseAdapterMessage(raw: string | ArrayBuffer): AdapterMessage |
     case "state":
       if (typeof m.state !== "string" || !STATES.has(m.state)) return { error: "bad state" };
       return { type: "state", state: m.state as "idle" | "busy" };
+    case "doing":
+      // Its length and characters are checked by `core`, which drops a bad one without a word.
+      if (typeof m.text !== "string") return { error: "doing needs text" };
+      return { type: "doing", text: m.text };
     case "ring_result": {
       const id = str(m.id, 64);
       if (!id) return { error: "ring_result needs an id" };

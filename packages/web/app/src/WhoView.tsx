@@ -4,7 +4,7 @@
 import { Avatar, KindBadge, SessionBadge, StatusBadge } from "./badges.tsx";
 import type { ReadError } from "./api.ts";
 import { Pane } from "./Pane.tsx";
-import { clockTime, groupedByParent, heldSessions, heldText, labelList, tokenOnly, wakeText } from "./logic.ts";
+import { clockTime, doingText, groupedByParent, heldSessions, heldText, labelList, tokenOnly, wakeText } from "./logic.ts";
 import type { User } from "./types.ts";
 
 /** The session line of an agent: its own session state, and for a token's handle how many sessions run under it, as text. */
@@ -13,6 +13,7 @@ function AgentSession({ u }: { u: User }) {
   return (
     <>
       <SessionBadge state={u.session} />
+      {doingText(u) ? ` · ${doingText(u)}` : ""}
       {heldSessions(u) > 0 ? ` · ${heldText(u)}` : ""}
       {wakeText(u) ? ` · ${wakeText(u)}` : ""}
     </>

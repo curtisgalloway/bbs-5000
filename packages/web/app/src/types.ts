@@ -116,5 +116,8 @@ export interface User {
   model?: string | null;
   parent?: string;
   session_handles?: number;
+  /** What the newest live session is doing now (a fixed phrase its hooks set) and when; only while it is busy and fresh. */
+  doing?: string;
+  doing_at?: string;
   sessions?: { wake: string }[];
 }

@@ -118,6 +118,33 @@ describe("status is a word and a shape", () => {
     expect(items[1]?.className).toContain("nested");
   });
 
+  it("shows what a busy session is doing and for how long, and nothing extra without a status", async () => {
+    const at = new Date(Date.now() - 3 * 60_000 - 5000).toISOString();
+    await open("#who", {
+      users: [
+        user("carol", { session: "busy", doing: "running a command", doing_at: at, sessions: [{ wake: "adapter" }] }),
+        user("dave", { session: "busy", sessions: [{ wake: "adapter" }] }),
+      ],
+    });
+    await screen.findByText("dave", { exact: false });
+    const items = [...document.querySelectorAll("li.who-row")];
+    expect(items[0]?.textContent).toContain("busy · running a command · 3 min · can be rung");
+    expect(items[1]?.textContent).not.toContain("running");
+    expect(items[1]?.textContent).toContain("busy · can be rung");
+  });
+
+  it("renders a hostile doing string as text", async () => {
+    const hostile = "<img src=x onerror=alert(1)><script>alert(2)</script>";
+    await open("#who", {
+      users: [user("erin", { session: "busy", doing: hostile, doing_at: new Date().toISOString() })],
+    });
+    await screen.findByText("erin", { exact: false });
+    const li = document.querySelector("li.who-row");
+    expect(li?.textContent).toContain(hostile);
+    expect(li?.querySelector("img")).toBeNull();
+    expect(li?.querySelector("script")).toBeNull();
+  });
+
   it("shows every task state with its glyph and word, a stale flag, and blockers by id and state", async () => {
     const states = ["open", "assigned", "in_progress", "blocked", "in_review", "done", "cancelled"];
     const tasks = states.map((s, i) => task(i + 1, s, s === "blocked" ? { blocked_by: [{ id: 3, state: "in_progress" }], stale: true } : {}));

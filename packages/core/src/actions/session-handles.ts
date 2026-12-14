@@ -190,7 +190,7 @@ export function endSessionHandles(
     sessions.push(
       ...tx.sql
         .all<{ id: string }>(
-          "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
+          "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
           tx.now,
           handle,
         )
@@ -262,7 +262,7 @@ export const sessionHandleRetire: ActionDef = {
       sessions.push(
         ...tx.sql
           .all<{ id: string }>(
-            "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
+            "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
             tx.now,
             c.handle,
           )
@@ -308,7 +308,7 @@ export function retireSessionHandle(tx: Tx, handle: string): ActionOutcome {
   if (done.length === 0) throw new BbsError("conflict", `${handle} changed while it was being retired; look again`);
   const sessions = tx.sql
     .all<{ id: string }>(
-      "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
+      "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = COALESCE(detached_at, ?) WHERE handle = ? AND state <> 'gone' RETURNING id",
       tx.now,
       handle,
     )

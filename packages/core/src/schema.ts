@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 38;
+export const SCHEMA_VERSION = 39;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1250,6 +1250,16 @@ export const V38_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 39 (2026-12-12, decided by Curtis by quiz): a session's "now doing"
+ * status, one short fixed phrase the Claude Code plugin's hooks set
+ * (design §4). `doing_at` is when it was set, so a read can drop a stale one.
+ */
+export const V39_STATEMENTS: readonly string[] = [
+  `ALTER TABLE sessions ADD COLUMN doing TEXT`,
+  `ALTER TABLE sessions ADD COLUMN doing_at INTEGER`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1291,6 +1301,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   35: V36_STATEMENTS,
   36: V37_STATEMENTS,
   37: V38_STATEMENTS,
+  38: V39_STATEMENTS,
 };
 
 /**
@@ -1350,6 +1361,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V36_STATEMENTS,
   ...V37_STATEMENTS,
   ...V38_STATEMENTS,
+  ...V39_STATEMENTS,
 ];
 
 /**

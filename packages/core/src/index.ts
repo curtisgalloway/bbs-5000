@@ -24,6 +24,7 @@ export {
   type PublicAction,
   type WaitingCredential,
 } from "./act.ts";
+export { DOING_PHRASE, isDoingPhrase } from "./doing-phrases.ts";
 export {
   updateFor as waitingUpdateFor,
   waitingFor,

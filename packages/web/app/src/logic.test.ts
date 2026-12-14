@@ -9,6 +9,7 @@ import {
   ago,
   blockedText,
   computeNeeds,
+  doingText,
   firstUnreadSeq,
   groupedByParent,
   hashOf,
@@ -19,6 +20,7 @@ import {
   onlineCount,
   parseRoute,
   screenOf,
+  shortAge,
   sessionLabel,
   span,
   statusLabel,
@@ -232,6 +234,26 @@ describe("who is online groups a session handle under its parent (issue #98)", (
   it("says whether each live session can be rung, as text", () => {
     expect(wakeText(user("a", { sessions: [{ wake: "adapter" }, { wake: "none" }] }))).toBe("can be rung, cannot be rung");
     expect(wakeText(user("b"))).toBe("");
+  });
+});
+
+describe("a session's now-doing status", () => {
+  const now = Date.parse("2026-12-12T12:00:00.000Z");
+  it("says how long ago, in short units", () => {
+    expect(shortAge(0)).toBe("0 s");
+    expect(shortAge(20_900)).toBe("20 s");
+    expect(shortAge(59_999)).toBe("59 s");
+    expect(shortAge(3 * 60_000 + 5000)).toBe("3 min");
+    expect(shortAge(2 * 3_600_000)).toBe("2 h");
+    expect(shortAge(-5)).toBe("0 s");
+  });
+
+  it("is the phrase and its age, or nothing when the board sent none", () => {
+    const busy = user("a", { session: "busy", doing: "running a command", doing_at: "2026-12-12T11:59:40.000Z" });
+    expect(doingText(busy, now)).toBe("running a command · 20 s");
+    expect(doingText(user("b", { session: "busy" }), now)).toBe("");
+    expect(doingText(user("c", { doing: "editing files" }), now)).toBe("editing files");
+    expect(doingText(user("d", { doing: "" }), now)).toBe("");
   });
 });
 

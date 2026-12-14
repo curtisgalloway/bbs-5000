@@ -1019,6 +1019,10 @@ export class BoardDO extends DurableObject<Env> {
       r = this.#board.refuse({ handle: att.handle, via: "ws", requestId }, "socket_message", "send hello first", {
         type: msg.type,
       }, "bad_request");
+    } else if (msg.type === "doing") {
+      // Unaudited and never refused loudly: a bad or too-frequent status is dropped, the socket stays open.
+      this.#board.socketDoing(att.handle, att.session, msg.text);
+      return;
     } else if (msg.type === "state") {
       r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "session_state", {
         state: msg.state,

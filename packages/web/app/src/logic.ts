@@ -34,6 +34,14 @@ export function span(ms: number): string {
   return h % 24 === 0 ? `${d} d` : `${d} d ${h % 24} h`;
 }
 
+/** A short elapsed time: "20 s", "3 min", "2 h". */
+export function shortAge(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  if (s < 60) return `${s} s`;
+  const min = Math.floor(s / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h`;
+}
+
 export function ago(now: number, t: string | null | undefined): string {
   return t === null || t === undefined ? "never" : `${span(now - epoch(t))} ago`;
 }
@@ -241,6 +249,13 @@ export function heldText(u: User): string {
 /** The labels a session reported, joined for one line ("workstation-1, macOS"); empty when it reported none. */
 export const labelList = (labels: (string | null | undefined)[]): string =>
   labels.filter((l) => typeof l === "string" && l !== "").join(", ");
+
+/** "running a command · 20 s" for a session that says what it is doing now; empty when it does not. */
+export function doingText(u: User, now: number = Date.now()): string {
+  if (typeof u.doing !== "string" || u.doing === "") return "";
+  const at = u.doing_at === undefined ? NaN : epoch(u.doing_at);
+  return Number.isFinite(at) ? `${u.doing} · ${shortAge(now - at)}` : u.doing;
+}
 
 /**
  * Whether each live session can be rung, as text ("can be rung" for an

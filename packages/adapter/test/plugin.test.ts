@@ -6,7 +6,7 @@
  * repository root is a local marketplace (`.claude-plugin/marketplace.json`)
  * listing `packages/adapter` as the plugin `bbs`; the plugin declares the
  * adapter as MCP server and channel `bbs` and its hooks (the busy/idle ones,
- * `SessionStart`, `PostToolBatch`; issue #100). Claude Code's
+ * `SessionStart`, `PostToolBatch`, `PreToolUse`; issue #100 and the "now doing" status). Claude Code's
  * own check is `claude plugin validate`, run by hand (CI has no `claude`).
  * Manifest fields: https://code.claude.com/docs/en/plugins-reference (read
  * 2026-11-21).
@@ -96,14 +96,16 @@ describe("plugin packaging (G2, B12)", () => {
     const seen: string[] = [];
     for (const [event, groups] of Object.entries<any[]>(hooksFile.hooks)) {
       // Notification has one group per matcher it handles (idle, and a permission prompt for issue #14).
-      expect(groups).toHaveLength(event === "Notification" ? 2 : 1);
+      // PreToolUse has two: the AskUserQuestion matcher (issue #14) and all tools (the "now doing" status).
+      expect(groups).toHaveLength(event === "Notification" || event === "PreToolUse" ? 2 : 1);
       for (const group of groups) {
       expect(group.hooks).toHaveLength(1);
       const { timeout, async: background, ...h } = group.hooks[0];
       // Exec form (args set): no shell, so a plugin path with spaces stays one argument.
       expect(h).toEqual({ type: "command", command: "node", args: [BIN_ARG, "hook", expect.any(String)] });
       const name = h.args[2] as string;
-      if (event === "Notification" || event === "PreToolUse") {
+      const all = event === "PreToolUse" && group.matcher === undefined;
+      if ((event === "Notification" || event === "PreToolUse") && !all) {
         // The matcher is the event name the adapter knows (a notification type, or the tool's name).
         expect(group.matcher).toBe(name);
       } else {
@@ -112,8 +114,9 @@ describe("plugin packaging (G2, B12)", () => {
       }
       // The two that answer the model wait for the adapter, so they carry a timeout (seconds); the tool-batch one never blocks the model.
       if (event === "SessionStart" || event === "Stop") expect(timeout).toBeGreaterThan(5);
+      else if (all) expect(timeout).toBe(5);
       else expect(timeout).toBeUndefined();
-      if (event === "PostToolBatch") expect(background).toBe(true);
+      if (event === "PostToolBatch" || all) expect(background).toBe(true);
       else expect(background).toBeUndefined();
       seen.push(name);
       }

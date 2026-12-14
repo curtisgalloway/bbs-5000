@@ -7,7 +7,8 @@
       {
         "matcher": "AskUserQuestion",
         "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "AskUserQuestion"]}]
-      }
+      },
+      { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PreToolUse"], "async": true, "timeout": 5}] }
     ],
     "UserPromptSubmit": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "UserPromptSubmit"]}] }

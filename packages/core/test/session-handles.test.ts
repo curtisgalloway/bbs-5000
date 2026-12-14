@@ -1257,3 +1257,36 @@ describe("a join carrying an ended session handle's session (review, low)", () =
     expect(forged.handle).toBe("p");
   });
 });
+
+describe("the now-doing status is cleared when a session handle's session ends", () => {
+  const status = (f: Fixture, id: string) => f.sql.one("SELECT doing, doing_at FROM sessions WHERE id = ?", id);
+  const give = (f: Fixture, id: string): void => {
+    f.sql.exec("UPDATE sessions SET doing = 'running a command', doing_at = 1 WHERE id = ?", id);
+    expect(status(f, id)).toEqual({ doing: "running a command", doing_at: 1 });
+  };
+
+  it("on an admin retire", () => {
+    const f = world();
+    const one = joinHs(f, "p", "hs-one");
+    give(f, one.session);
+    ok(f.board.act(f.ctx(ADMIN, "cli"), "admin_session_handle_retire", { handle: one.handle }));
+    expect(status(f, one.session)).toEqual({ doing: null, doing_at: null });
+  });
+
+  it("on the idle retire timer", () => {
+    const f = world();
+    const one = joinHs(f, "p", "hs-one");
+    give(f, one.session);
+    f.clock.advance(RETIRE + MIN);
+    f.board.runDueTimers();
+    expect(status(f, one.session)).toEqual({ doing: null, doing_at: null });
+  });
+
+  it("on a kick of the token", () => {
+    const f = world();
+    const one = joinHs(f, "p", "hs-one");
+    give(f, one.session);
+    kick(f, as("p"));
+    expect(status(f, one.session)).toEqual({ doing: null, doing_at: null });
+  });
+});

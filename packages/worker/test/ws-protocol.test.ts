@@ -21,6 +21,7 @@ describe("adapter protocol (spec §4.3)", () => {
       state: "busy",
     });
     expect(parseAdapterMessage('{"type":"state","state":"idle"}')).toEqual({ type: "state", state: "idle" });
+    expect(parseAdapterMessage('{"type":"doing","text":"running a command"}')).toEqual({ type: "doing", text: "running a command" });
     expect(parseAdapterMessage('{"type":"ring_result","id":"d_123","result":"turn_started"}')).toEqual({
       type: "ring_result",
       id: "d_123",
@@ -42,6 +43,9 @@ describe("adapter protocol (spec §4.3)", () => {
       '{"type":"hello","session":"s","state":"asleep"}',
       '{"type":"hello","session":"s","harness":5}',
       '{"type":"state","state":"gone"}',
+      '{"type":"doing"}',
+      '{"type":"doing","text":5}',
+      '{"type":"doing","text":null}',
       '{"type":"ring_result","id":"d","result":"maybe"}',
       '{"type":"ring_result","result":"failed"}',
       '{"type":"ring_result","id":"d","result":"failed","confirmed":"yes"}',

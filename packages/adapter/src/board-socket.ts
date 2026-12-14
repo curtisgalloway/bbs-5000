@@ -68,6 +68,9 @@ export class CredentialRevokedError extends Error {
 
 const OPEN = 1;
 
+/** A close this soon after a `doing` frame suspends them (see `sendDoing`). */
+const DOING_CLOSE_WINDOW_MS = 5000;
+
 export interface BoardSocketOptions {
   /** Board base URL, `http://...` or `https://...`. */
   url: string;
@@ -88,6 +91,12 @@ export interface BoardSocketOptions {
   machine?: string | undefined;
   /** The harness's state now, sent in `hello`. */
   state(): SessionState;
+  /**
+   * What the board said its socket understands beyond the first protocol (the `socket_features` of
+   * the last `bbs_join`); a `doing` frame goes only to a board that listed it, since an older
+   * board closes a socket on a frame type it does not know.
+   */
+  features?(): readonly string[];
   /** What the session waits on a person for now (issue #14), sent in `hello`; omitted: not known. */
   waiting?(): "permission" | "question" | null;
   onDoorbell(d: Doorbell): void;
@@ -118,6 +127,10 @@ export class BoardSocket {
   #stopReason: string | undefined;
   /** Closed with 4001: waiting for `resume()`. */
   #replaced = false;
+  /** When the last `doing` frame went out, until any board frame arrives (0: none outstanding). */
+  #doingSentAt = 0;
+  /** A close soon after a `doing` frame: the board may not know the frame (rolled back), so none is sent until the next join. */
+  #doingSuspended = false;
 
   constructor(o: BoardSocketOptions) {
     this.#o = {
@@ -175,6 +188,18 @@ export class BoardSocket {
   /** Tell the board busy/idle; dropped while disconnected (`hello` carries it on reconnect). */
   sendState(state: SessionState): void {
     this.#send({ type: "state", state });
+  }
+
+  /** Tell the board what the session is doing now (`doing.ts`); dropped while disconnected or when the board did not list `doing`. */
+  sendDoing(text: string): void {
+    if (this.#doingSuspended || this.#o.features?.().includes("doing") !== true) return;
+    if (this.#ws?.readyState === OPEN) this.#doingSentAt = this.#o.now();
+    this.#send({ type: "doing", text });
+  }
+
+  /** A join has just told the adapter what the board understands: sending `doing` may start again. */
+  joined(): void {
+    this.#doingSuspended = false;
   }
 
   /** Tell the board what the session waits on a person for (issue #14); dropped while disconnected (`hello` carries it). */
@@ -261,6 +286,14 @@ export class BoardSocket {
       const lasted = this.#openedAt > 0 ? this.#o.now() - this.#openedAt : 0;
       this.#openedAt = 0;
       this.#o.log("closed", { code, reason: reason.slice(0, 120), lasted_ms: lasted });
+      // An older board closes a socket on a frame type it does not know. A close shortly after a
+      // `doing` frame, with nothing heard from the board since, is treated that way (a network drop
+      // looks the same); the next join says again whether the board takes the frame.
+      if (this.#doingSentAt > 0 && this.#o.now() - this.#doingSentAt <= DOING_CLOSE_WINDOW_MS) {
+        this.#doingSuspended = true;
+        this.#o.log("doing_suspended");
+      }
+      this.#doingSentAt = 0;
       if (this.#stopped) return;
       if (code === CLOSE_CREDENTIAL_REVOKED) {
         // Not reconnecting: the board refuses this token from now on.
@@ -310,6 +343,7 @@ export class BoardSocket {
   }
 
   #onMessage(raw: string): void {
+    this.#doingSentAt = 0;
     let m: Record<string, unknown>;
     try {
       m = JSON.parse(raw) as Record<string, unknown>;

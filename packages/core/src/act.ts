@@ -14,7 +14,8 @@
  * the `meta` rows and the Lobby topic before the first `act`.
  */
 
-import { reqTopic } from "./params.ts";
+import { isDoingPhrase } from "./doing-phrases.ts";
+import { reqLabel, reqTopic } from "./params.ts";
 import { adminCloudEnable, adminCloudResume, cloudSubscribe, cloudRegisterReceiver, cloudUnsubscribe, cloudNextDue, cloudClaimDeliveries, cloudSubscriptionAllowed, cloudFinishDelivery, cloudReceiverReport, inboxClaim, inboxRenew, inboxAck, inboxMutation, inboxColdTarget, cloudStatus, guardCloudAction, type CloudSubscribeInput, type CloudDelivery, type CloudFinishInput, type CloudReceiverReportInput, type CloudReceiverReportDisposition } from "./actions/cloud.ts";
 import {
   chainValueAfter,
@@ -397,6 +398,8 @@ export const MAX_SOURCE_LENGTH = 64;
 export const MAX_AUTH_SOURCES = 1_000;
 /** Most sessions whose socket message windows are held in memory (B45). */
 export const MAX_SOCKET_WINDOWS = 1_000;
+/** Longest "now doing" status the board takes (design §4). */
+export const MAX_DOING_LENGTH = 64;
 /** Most handles whose refused-join windows are held in memory (issue #43). */
 export const MAX_JOIN_WINDOWS = 1_000;
 
@@ -558,6 +561,8 @@ export class Board implements AuditExporter, ColdExporter {
    * Durable Object is evicted.
    */
   readonly #socketWindows = new Map<string, SocketWindow>();
+  /** When the last "now doing" frame was accepted, by handle and session (`socketDoing`), oldest first. In memory. */
+  readonly #doingLast = new Map<string, number>();
   /**
    * Refused `bbs_join` windows by handle (issue #43), oldest first. The limit
    * itself is a condition of the session insert; this only keeps the refusals
@@ -632,6 +637,55 @@ export class Board implements AuditExporter, ColdExporter {
     }
     const def = Object.hasOwn(SOCKET_ACTIONS, action) ? SOCKET_ACTIONS[action] : undefined;
     return this.#run(ctx, action, def, params, () => this.#loadActor(ctx), { userCall: true });
+  }
+
+  /**
+   * A session's "now doing" status from the adapter's `doing` frame (design §4):
+   * one fixed phrase that overwrites the last. It is the fourth write allowed
+   * without an audit row, beside `last_seen`, a lease renewal and a grant's
+   * `last_used_at`, so it does not go through `#run`: it touches nothing else
+   * (no `last_seen`, no lease, no doorbell) and every refusal is dropped
+   * silently, without a row. It is written only for a busy session with an open
+   * adapter socket that is the token's own or a session handle's under it (the
+   * ownership `socket_close` uses), from text that is one of the fixed phrases
+   * (`doing-phrases.ts`), and not sooner than `doingMinIntervalMs` after the
+   * last attempt for the session, accepted or not (in memory, like the socket windows; the frame never counts toward
+   * `socketMessageLimit`). Returns whether it was written.
+   */
+  socketDoing(handle: string, session: string, text: unknown): boolean {
+    const now = this.#now();
+    const key = `${handle}\0${session}`;
+    const last = this.#doingLast.get(key);
+    // Every attempt counts, accepted or not: a flood of refused frames costs one map lookup each.
+    if (last !== undefined && now - last < this.config.doingMinIntervalMs) return false;
+    this.#doingLast.delete(key);
+    this.#doingLast.set(key, now);
+    // Keep the map bounded: drop the oldest first.
+    for (const oldKey of this.#doingLast.keys()) {
+      if (this.#doingLast.size <= MAX_SOCKET_WINDOWS) break;
+      this.#doingLast.delete(oldKey);
+    }
+    let phrase: string;
+    try {
+      phrase = reqLabel({ text }, "text", MAX_DOING_LENGTH);
+    } catch {
+      return false;
+    }
+    if (!isDoingPhrase(phrase)) return false;
+    const written = this.#sql.transaction(() => {
+      const owned = this.#sql.one<{ id: string }>(
+        `SELECT id FROM sessions
+         WHERE id = ? AND state = 'busy' AND ws_open = 1
+           AND (handle = ? OR handle IN (SELECT handle FROM users WHERE parent = ?))`,
+        session,
+        handle,
+        handle,
+      );
+      if (!owned) return false;
+      this.#sql.exec("UPDATE sessions SET doing = ?, doing_at = ? WHERE id = ?", phrase, now, session);
+      return true;
+    });
+    return written;
   }
 
   /**

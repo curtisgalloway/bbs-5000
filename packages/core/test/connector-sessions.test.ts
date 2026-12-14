@@ -352,6 +352,15 @@ describe("the idle end", () => {
     expect(f.sql.one("SELECT COUNT(*) AS n FROM timers WHERE kind = 'connector_idle'")).toEqual({ n: 0 });
   });
 
+  it("clears a session's now-doing status when it ends", () => {
+    const f = world({ connectorSessionIdleMs: HOUR });
+    const one = ok<{ session: string }>(join(f, chat(1)));
+    f.sql.exec("UPDATE sessions SET doing = 'running a command', doing_at = 1 WHERE id = ?", one.session);
+    f.clock.advance(HOUR + 1_000);
+    f.board.runDueTimers();
+    expect(f.sql.one("SELECT state, doing, doing_at FROM sessions WHERE id = ?", one.session)).toEqual({ state: "gone", doing: null, doing_at: null });
+  });
+
   it("ends an unbound grant session by attached_at", () => {
     const f = world({ connectorSessionIdleMs: HOUR });
     join(f, chat(undefined));

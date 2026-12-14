@@ -300,7 +300,7 @@ function kick(tx: Tx, handle: string): {
   if (moderatorCleared.length > 0) tx.sql.exec("UPDATE topics SET moderator = NULL WHERE moderator = ?", handle);
   const sessions = tx.sql
     .all<{ id: string }>(
-      "UPDATE sessions SET state = 'gone', ws_open = 0, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
+      "UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE handle = ? AND state <> 'gone' RETURNING id",
       tx.now,
       handle,
     )
