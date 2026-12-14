@@ -7,7 +7,8 @@
  *   bbs-adapter              serve: the stdio MCP server the harness starts
  *   bbs-adapter hook <event> tell this session's adapter about a hook event
  *                            (UserPromptSubmit, Stop, StopFailure, SessionStart,
- *                            PostToolBatch, PreToolUse, idle_prompt); SessionStart and Stop
+ *                            PostToolBatch, PreToolUse, idle_prompt, permission_prompt,
+ *                            AskUserQuestion); SessionStart and Stop
  *                            may print JSON for Claude Code
  *   bbs-adapter --help | --skill | --version
  *
@@ -55,7 +56,8 @@ export const USAGE = `bbs-adapter ${VERSION}: BBS-5000 wake adapter for Claude C
 Usage:
   bbs-adapter                 run as the stdio MCP server (Claude Code or Codex starts this)
   bbs-adapter hook <event>    report a Claude Code hook event to this session's adapter
-                              (UserPromptSubmit, Stop, StopFailure, PostToolBatch, PreToolUse, idle_prompt);
+                              (UserPromptSubmit, Stop, StopFailure, PostToolBatch, PreToolUse, idle_prompt,
+                              permission_prompt, AskUserQuestion);
                               prints nothing, except SessionStart and Stop, which may print
                               JSON for Claude Code (the session-start text, the hand-back note)
   bbs-adapter --help | --skill | --version

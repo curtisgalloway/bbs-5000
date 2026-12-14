@@ -64,12 +64,36 @@ export const HOOK_EVENTS: Readonly<Record<string, SessionState>> = {
 };
 
 /**
+ * Hook events that say the session waits on a person (issue #14): Claude Code's
+ * `Notification` hook with matcher `permission_prompt`, and a `PreToolUse` hook
+ * with matcher `AskUserQuestion` (the model asked the person something). The
+ * adapter reports only the kind, never the prompt or the question. Any later
+ * event of the turn (`PostToolBatch`: the tool ran or was refused; a turn that
+ * starts or stops) means the person answered, and clears it.
+ */
+export const WAITING_EVENTS: Readonly<Record<string, WaitingKind>> = {
+  permission_prompt: "permission",
+  AskUserQuestion: "question",
+};
+
+/** What the session waits on a person for, as the board's `waiting` message names it. */
+export type WaitingKind = "permission" | "question";
+
+/**
  * Busy with no hook event for this long is reported idle (M2 independent
  * review M2): "Stop ... Does not run if the stoppage occurred due to a user
  * interrupt" (https://code.claude.com/docs/en/hooks, read 2026-11-20). The
  * board has its own, longer limit (`busyMaxMs`, 15 min).
  */
 export const BUSY_MAX_MS = 10 * 60_000;
+
+/**
+ * The longest a reported permission prompt or question holds the session busy
+ * with no hook event (issue #14 review). A person who presses Esc at the prompt
+ * interrupts the turn, and no hook says so, so without a limit the session would
+ * stay busy, and listed as waiting, until its next prompt.
+ */
+export const WAITING_MAX_MS = 4 * 60 * 60_000;
 
 /** Where a `UserPromptSubmit` turn came from, from the hook's input (B57). */
 export type PromptOrigin = { doorbells: string[] } | { origin: "prompt" };
@@ -137,6 +161,7 @@ const ANSWER_MAX_MS = 8000;
 export interface HookListenerOptions {
   handlers?: HookHandlers;
   busyMaxMs?: number;
+  waitingMaxMs?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -174,10 +199,13 @@ export function pidKey(pid: number): string {
 export class HookListener implements StateSource {
   #state: SessionState = "idle";
   readonly #listeners: ((s: SessionState) => void)[] = [];
+  #waiting: WaitingKind | null = null;
+  readonly #waitingListeners: ((w: WaitingKind | null) => void)[] = [];
   readonly #servers: Server[] = [];
   /** The names this listener published and the socket each points to (never a successor's). */
   readonly #paths: { link: string; real: string }[] = [];
   readonly #busyMaxMs: number;
+  readonly #waitingMaxMs: number;
   readonly #setTimer: (fn: () => void, ms: number) => unknown;
   readonly #clearTimer: (t: unknown) => void;
   #busyTimer: unknown;
@@ -199,6 +227,7 @@ export class HookListener implements StateSource {
     this.#now = o.now ?? Date.now;
     this.#handlers = o.handlers ?? {};
     this.#busyMaxMs = o.busyMaxMs ?? BUSY_MAX_MS;
+    this.#waitingMaxMs = o.waitingMaxMs ?? WAITING_MAX_MS;
     this.#setTimer = o.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref());
     this.#clearTimer = o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
   }
@@ -211,6 +240,30 @@ export class HookListener implements StateSource {
     this.#listeners.push(cb);
   }
 
+  /** What the session waits on a person for now (issue #14), or null. */
+  waiting(): WaitingKind | null {
+    return this.#waiting;
+  }
+
+  onWaiting(cb: (w: WaitingKind | null) => void): void {
+    this.#waitingListeners.push(cb);
+  }
+
+  #setWaiting(w: WaitingKind | null): void {
+    if (w === this.#waiting) return;
+    this.#waiting = w;
+    for (const cb of this.#waitingListeners) cb(w);
+  }
+
+  /** Apply one waiting event (`permission_prompt`, `AskUserQuestion`; also used by tests). */
+  waitingEvent(name: string): void {
+    const w = WAITING_EVENTS[name];
+    if (w === undefined) return;
+    this.seen = true;
+    this.#lastEventAt = this.#now();
+    this.#setWaiting(w);
+  }
+
   /** When the turn started by doorbell `id`'s channel event began, if seen. */
   doorbellTurnAt(id: string): number | undefined {
     return this.#doorbellTurns.get(id);
@@ -221,6 +274,8 @@ export class HookListener implements StateSource {
     const s = HOOK_EVENTS[name];
     if (s === undefined) return;
     this.seen = true;
+    // A turn that starts or ends answers whatever the session waited on (issue #14).
+    this.#setWaiting(null);
     this.#lastEventAt = this.#now();
     if (s === "busy") {
       this.lastBusyAt = this.#lastEventAt;
@@ -254,11 +309,15 @@ export class HookListener implements StateSource {
       this.#busyTimer = undefined;
       if (this.#state !== "busy") return;
       const quiet = this.#now() - this.#lastEventAt;
-      if (quiet < this.#busyMaxMs) {
-        this.#armBusyTimer(this.#busyMaxMs - quiet);
+      // A prompt or a question can wait on the person for hours: still busy, not idle,
+      // up to `waitingMaxMs` (issue #14).
+      const limit = this.#waiting !== null ? Math.max(this.#busyMaxMs, this.#waitingMaxMs) : this.#busyMaxMs;
+      if (quiet < limit) {
+        this.#armBusyTimer(limit - quiet);
         return;
       }
-      this.#log("busy_expired", { quiet_ms: quiet });
+      this.#log("busy_expired", { quiet_ms: quiet, ...(this.#waiting !== null ? { waiting: this.#waiting } : {}) });
+      this.#setWaiting(null);
       this.#set("idle");
     }, ms);
   }
@@ -287,7 +346,11 @@ export class HookListener implements StateSource {
         if (m.event === "UserPromptSubmit") this.#handlers.turnStarted?.();
         if (m.event === "PreToolUse") {
           if (typeof m.tool === "string") this.#handlers.toolUsed?.(m.tool.slice(0, MAX_TOOL_NAME));
+        } else if (m.event in WAITING_EVENTS) {
+          this.waitingEvent(m.event);
         } else if (m.event === "PostToolBatch") {
+          // The batch ran: a prompt or question in it was answered (issue #14).
+          this.#setWaiting(null);
           if (m.work === true) this.#handlers.worked?.();
         } else if (m.event === "SessionStart") {
           const text = await this.#answer(() => this.#handlers.sessionStart?.(m.source));
@@ -489,7 +552,7 @@ export async function runHook(
   parent: (pid: number) => number | undefined = parentOf,
   input?: string,
 ): Promise<boolean> {
-  if (!(event in HOOK_EVENTS)) return false;
+  if (!(event in HOOK_EVENTS) && !(event in WAITING_EVENTS)) return false;
   const origin = event === "UserPromptSubmit" && input !== undefined ? promptOrigin(input) : undefined;
   const path = findSocket(env, hookKeys(env, ppid, parent));
   if (path === undefined) return false;

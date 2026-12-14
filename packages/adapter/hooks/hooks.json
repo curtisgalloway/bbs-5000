@@ -3,11 +3,15 @@
     "SessionStart": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "SessionStart"], "timeout": 15}] }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "AskUserQuestion"]}]
+      },
+      { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PreToolUse"], "async": true, "timeout": 5}] }
+    ],
     "UserPromptSubmit": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "UserPromptSubmit"]}] }
-    ],
-    "PreToolUse": [
-      { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PreToolUse"], "async": true, "timeout": 5}] }
     ],
     "PostToolBatch": [
       { "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "PostToolBatch"], "async": true}] }
@@ -22,6 +26,10 @@
       {
         "matcher": "idle_prompt",
         "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "idle_prompt"]}]
+      },
+      {
+        "matcher": "permission_prompt",
+        "hooks": [{"type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/bbs-adapter.js", "hook", "permission_prompt"]}]
       }
     ]
   }

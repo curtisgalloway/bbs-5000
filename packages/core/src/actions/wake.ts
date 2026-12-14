@@ -20,6 +20,16 @@ export type RingResult = (typeof RING_RESULTS)[number];
 
 const SESSION_STATES = ["idle", "busy"] as const;
 
+/**
+ * What a session's adapter may report it is waiting on a person for (issue #14):
+ * a permission prompt or a question, from Claude Code hooks; `none` clears it.
+ * The board writes its own one-line reason from this; the adapter sends no text.
+ */
+export const WAITING_STATES = ["permission", "question", "none"] as const;
+
+/** `waiting_since` for a new report: kept while the same kind holds, set when it changes, NULL when cleared. */
+const WAITING_SINCE_SQL = "CASE WHEN ? IS NULL THEN NULL WHEN waiting IS ? THEN COALESCE(waiting_since, ?) ELSE ? END";
+
 function requireAgent(tx: Tx): void {
   if (tx.actor.kind !== "agent") throw denied("only agent users have adapter sockets");
 }
@@ -84,16 +94,26 @@ export const socketHello: ActionDef = {
     const harness = optLabel(p, "harness", 64);
     const machine = optLabel(p, "machine", 64);
     const state = optEnum(p, "state", SESSION_STATES);
+    // The hello says what the session waits on now (issue #14); an adapter that does not say waits on nothing.
+    const reported = optEnum(p, "waiting", WAITING_STATES);
+    const waiting = reported === undefined || reported === "none" ? null : reported;
     tx.sql.exec(
       `UPDATE sessions SET ws_open = 1, detached_at = NULL, doing = NULL, doing_at = NULL,
               machine = COALESCE(?, machine),
               busy_since = ${BUSY_SINCE_SQL.replace("? = 'busy'", "COALESCE(?, state) = 'busy'")},
-              state = COALESCE(?, state)
+              state = COALESCE(?, state),
+              waiting_since = ${WAITING_SINCE_SQL},
+              waiting = ?
        WHERE id = ?`,
       machine ?? null,
       state ?? null,
       tx.now,
       state ?? null,
+      waiting,
+      waiting,
+      tx.now,
+      tx.now,
+      waiting,
       session,
     );
     const reset = tx.sql.all<{ id: string }>(
@@ -116,6 +136,7 @@ export const socketHello: ActionDef = {
           harness: harness ?? null,
           machine: machine ?? null,
           state: state ?? null,
+          ...(waiting !== null ? { waiting } : {}),
           ...(reset.length ? { re_ring: "reattach" } : {}),
           ...r.detail,
         },
@@ -152,7 +173,14 @@ export const socketState: ActionDef = {
     const state = optEnum(p, "state", SESSION_STATES);
     if (state === undefined) throw new BbsError("bad_request", "state must be idle or busy");
     const before = tx.sql.one<{ state: string }>("SELECT state FROM sessions WHERE id = ?", session);
-    tx.sql.exec(`UPDATE sessions SET busy_since = ${BUSY_SINCE_SQL}, state = ? WHERE id = ?`, state, tx.now, state, session);
+    // A turn that starts or ends answers whatever the session was waiting on (issue #14).
+    tx.sql.exec(
+      `UPDATE sessions SET busy_since = ${BUSY_SINCE_SQL}, state = ?, waiting = NULL, waiting_since = NULL WHERE id = ?`,
+      state,
+      tx.now,
+      state,
+      session,
+    );
     // An idle session has nothing it is doing (design §4, "now doing").
     if (state === "idle") tx.sql.exec("UPDATE sessions SET doing = NULL, doing_at = NULL WHERE id = ?", session);
     const delivered = tx.sql.one<{ confirmed: number | null }>(
@@ -188,6 +216,47 @@ export const socketState: ActionDef = {
       },
       notifications: r.work,
       followUps: r.followUps,
+    };
+  },
+};
+
+/**
+ * `waiting` (issue #14, an addition to spec §4.3): the session waits on a person
+ * for a permission prompt or a question (Claude Code's `Notification`
+ * `permission_prompt` hook and a `PreToolUse` hook on `AskUserQuestion`), or no
+ * longer does (`none`). Only the kind is stored, never the prompt or the
+ * question: the board writes the reason itself. Not the agent working, so no
+ * lease renewal.
+ */
+export const socketWaiting: ActionDef = {
+  name: "session_waiting",
+  kind: "change",
+  renewsLeases: () => false,
+  run(tx, input) {
+    requireAgent(tx);
+    const p = asParams(input);
+    const session = callerSession(tx);
+    const reported = optEnum(p, "waiting", WAITING_STATES);
+    if (reported === undefined) throw new BbsError("bad_request", "waiting must be permission, question or none");
+    const waiting = reported === "none" ? null : reported;
+    const before = tx.sql.one<{ waiting: string | null }>("SELECT waiting FROM sessions WHERE id = ?", session);
+    tx.sql.exec(
+      `UPDATE sessions SET waiting_since = ${WAITING_SINCE_SQL}, waiting = ? WHERE id = ?`,
+      waiting,
+      waiting,
+      tx.now,
+      tx.now,
+      waiting,
+      session,
+    );
+    return {
+      value: {},
+      audit: {
+        targetType: "session",
+        targetId: session,
+        session,
+        detail: { before: before?.waiting ?? null, after: waiting },
+      },
     };
   },
 };

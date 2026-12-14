@@ -229,6 +229,11 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["web-revoke", "--id", "ws_x"], "bbs_web_session_revoke", { id: "ws_x" }],
     [["approval", "status", "abc"], "bbs_approval_status", { approval: "abc" }],
     [["approvals"], "bbs_approvals", {}],
+    // Issue #14: the waiting list and its read-only tokens.
+    [["waiting"], "bbs_waiting", {}],
+    [["waiting-token", "create", "--label", "menu bar"], "bbs_waiting_token_create", { label: "menu bar" }],
+    [["waiting-token", "list"], "bbs_waiting_tokens", {}],
+    [["waiting-token", "revoke", "--id", "wt_abc"], "bbs_waiting_token_revoke", { id: "wt_abc" }],
     [["mentions"], "bbs_mentions", {}],
     [["task", "mentions-read", "3"], "bbs_task_mentions_read", { task: 3 }],
     [["passkeys"], "bbs_passkeys", {}],

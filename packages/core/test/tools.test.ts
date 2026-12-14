@@ -42,6 +42,8 @@ describe("tool definitions (P4)", () => {
         "bbs_topic_describe",
         // Issue #22: a topic's standing, set by anyone in it.
         "bbs_topic_standing",
+        // Issue #14: what is waiting on a person (a read); its tokens are people-only.
+        "bbs_waiting",
         // 2026-12-08: a topic's instructions (read by every agent, set by a moderator); the moderator's rules and the moderator itself are people-only.
         "bbs_topic_guide", "bbs_topic_guide_set",
         // Offered on /mcp so a connector chat can ask who it is signed in as.

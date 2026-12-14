@@ -106,12 +106,17 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(dev, "bbs_role_set", { user: "dev", role: "builder" });
     await b.ok(coord, "bbs_role_set", { user: "ops", role: "operator" });
     expect((await b.ok(H, "bbs_whoami", {}, asCli)).handle).toBe("owner");
+    // Issue #14: a read-only waiting-list token, made and revoked.
+    const waitingToken = await b.ok(H, "bbs_waiting_token_create", { label: "widget" }, asCli);
+    await b.ok(H, "bbs_waiting_token_revoke", { id: waitingToken.id }, asCli);
 
     // The adapter socket: open, hello, busy, idle, a ring and its result.
     const sock = await ScriptedAdapter.connect(b.server.url, dev);
     sockets.push(sock);
     sock.hello(session, "idle");
     sock.state("busy");
+    // Issue #14: the session waits on its person, and the turn's end clears it.
+    sock.send({ type: "waiting", waiting: "permission" });
     sock.state("idle");
 
     // Topics, posts, reads.

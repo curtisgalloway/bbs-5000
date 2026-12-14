@@ -19,7 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { INSTRUCTIONS } from "../src/claude-ring.ts";
-import { HOOK_EVENTS, HOOK_EXTRA_EVENTS } from "../src/hooks.ts";
+import { HOOK_EVENTS, HOOK_EXTRA_EVENTS, WAITING_EVENTS } from "../src/hooks.ts";
 import { VERSION } from "../src/main.ts";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -95,29 +95,33 @@ describe("plugin packaging (G2, B12)", () => {
     expect(Object.keys(hooksFile)).toEqual(["hooks"]);
     const seen: string[] = [];
     for (const [event, groups] of Object.entries<any[]>(hooksFile.hooks)) {
-      expect(groups).toHaveLength(1);
-      const group = groups[0]!;
+      // Notification has one group per matcher it handles (idle, and a permission prompt for issue #14).
+      // PreToolUse has two: the AskUserQuestion matcher (issue #14) and all tools (the "now doing" status).
+      expect(groups).toHaveLength(event === "Notification" || event === "PreToolUse" ? 2 : 1);
+      for (const group of groups) {
       expect(group.hooks).toHaveLength(1);
       const { timeout, async: background, ...h } = group.hooks[0];
       // Exec form (args set): no shell, so a plugin path with spaces stays one argument.
       expect(h).toEqual({ type: "command", command: "node", args: [BIN_ARG, "hook", expect.any(String)] });
       const name = h.args[2] as string;
-      if (event === "Notification") {
-        expect(group.matcher).toBe("idle_prompt");
-        expect(name).toBe("idle_prompt");
+      const all = event === "PreToolUse" && group.matcher === undefined;
+      if ((event === "Notification" || event === "PreToolUse") && !all) {
+        // The matcher is the event name the adapter knows (a notification type, or the tool's name).
+        expect(group.matcher).toBe(name);
       } else {
         expect(group.matcher).toBeUndefined();
         expect(name).toBe(event);
       }
       // The two that answer the model wait for the adapter, so they carry a timeout (seconds); the tool-batch one never blocks the model.
       if (event === "SessionStart" || event === "Stop") expect(timeout).toBeGreaterThan(5);
-      else if (event === "PreToolUse") expect(timeout).toBe(5);
+      else if (all) expect(timeout).toBe(5);
       else expect(timeout).toBeUndefined();
-      if (event === "PostToolBatch" || event === "PreToolUse") expect(background).toBe(true);
+      if (event === "PostToolBatch" || all) expect(background).toBe(true);
       else expect(background).toBeUndefined();
       seen.push(name);
+      }
     }
-    expect(seen.sort()).toEqual([...Object.keys(HOOK_EVENTS), ...HOOK_EXTRA_EVENTS].sort());
+    expect(seen.sort()).toEqual([...Object.keys(HOOK_EVENTS), ...Object.keys(WAITING_EVENTS), ...HOOK_EXTRA_EVENTS].sort());
   });
 
   it("every file the manifest and the hooks name exists, and every user option the hooks use is declared", () => {

@@ -644,7 +644,7 @@ export const roleSet: ActionDef = {
  * adapter socket is open for that session, else `none` (nothing will ring it).
  * Neither shows a session id. `doing` and `doing_at` (a fixed phrase and when it was set,
  * design §4) are on the user row, from the newest live session, and on a session, only while
- * that session is busy with its socket open and the status is under `doingMaxMs` old;
+ * that session is busy with its socket open, is not waiting on a person (issue #14) and the status is under `doingMaxMs` old;
  * otherwise both are left out. A session handle (issue #98) has `parent`, the
  * handle whose token it was made under, so a reader can group them; a retired
  * one (status `retired`) is left out unless `include_retired` is set. A token's
@@ -694,9 +694,10 @@ export const who: ActionDef = {
         ws_open: number;
         doing: string | null;
         doing_at: number | null;
+        waiting: string | null;
         last_active_at: number | null;
       }>(
-        `SELECT state, machine, os, model, attached_at, ws_open, doing, doing_at,
+        `SELECT state, machine, os, model, attached_at, ws_open, doing, doing_at, waiting,
                 (SELECT MAX(ts) FROM audit WHERE session = sessions.id) AS last_active_at
          FROM sessions WHERE handle = ? AND state <> 'gone'
          ORDER BY attached_at DESC, id`,
@@ -713,11 +714,12 @@ export const who: ActionDef = {
               )?.n ?? 0,
             )
           : 0;
-      // The status of one session, only while it is true: busy, an adapter socket open, set within `doingMaxMs`.
+      // The status of one session, only while it is true: busy, an adapter socket open, not waiting on a person (issue #14), set within `doingMaxMs`.
       const doingOf = (r: (typeof live)[number] | undefined): { doing?: string; doing_at?: number } =>
         r !== undefined &&
         r.state === "busy" &&
         Number(r.ws_open) === 1 &&
+        r.waiting === null &&
         r.doing !== null &&
         r.doing_at !== null &&
         Number(r.doing_at) > tx.now - tx.config.doingMaxMs

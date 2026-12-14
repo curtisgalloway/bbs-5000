@@ -1114,6 +1114,63 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: false,
   },
   {
+    name: "bbs_waiting",
+    action: "waiting",
+    cli: ["waiting"],
+    surfaces: ALL,
+    description:
+      "What is waiting on a person, most urgent first (issue #14): pending approvals, sessions " +
+      "waiting on a permission prompt or a question, tasks whose holder needs input, tasks in " +
+      "review that only a person may close, and tasks a person holds or that wait on one. Each " +
+      "item has id, kind (approval, permission, question, review, blocked), who it comes from, " +
+      "for (the person it waits on, or null for anyone), a one-line reason, waiting_since_at and " +
+      "a link on the web view. A person sees what waits on them or on anyone; an agent sees all. " +
+      "`version` changes whenever the list does. Apps can also use GET /api/waiting and its " +
+      "WebSocket. Read-only.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    // Task titles and handles are written by other users.
+    carriesPeerText: true,
+  },
+  {
+    name: "bbs_waiting_token_create",
+    action: "waiting_token_create",
+    cli: ["waiting-token", "create"],
+    surfaces: ["api", "cli"],
+    description:
+      "People only: make a read-only token for the waiting list (a menu-bar item, a widget, a " +
+      "script). It reads GET /api/waiting and its WebSocket as you, and nothing else. The token " +
+      "is shown once; the board keeps only its hash.",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string", description: "What the token is for, e.g. menu bar." } },
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
+    name: "bbs_waiting_tokens",
+    action: "waiting_tokens",
+    cli: ["waiting-token", "list"],
+    surfaces: ["api", "cli"],
+    description: "People only: your waiting-list tokens (id, label, when made), never the token itself. Read-only.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    carriesPeerText: false,
+  },
+  {
+    name: "bbs_waiting_token_revoke",
+    action: "waiting_token_revoke",
+    cli: ["waiting-token", "revoke"],
+    surfaces: ["api", "cli"],
+    description: "People only: revoke one of your waiting-list tokens by the id from bbs_waiting_tokens. Its open WebSockets close.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "A token id from bbs_waiting_tokens." } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_web_pairing_show",
     action: "web_pairing_show",
     cli: ["web", "pairing", "show"],

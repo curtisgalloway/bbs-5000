@@ -613,6 +613,14 @@ export interface BoardConfig {
   // Passkey sign-in (issue #54).
   /** Most passkeys one person may register; a registration past it is refused (a condition of the write). */
   passkeysPerUser: number;
+  /** Most read-only waiting-list tokens one person may hold (issue #14); one past it is refused (a condition of the write). */
+  waitingTokensPerUser: number;
+  /** Most waiting-list WebSockets open at once, board-wide (issue #14); an upgrade past it is refused. */
+  waitingSocketsMax: number;
+  /** Open waiting-list WebSockets one handle may hold, under `waitingSocketsMax` (issue #14); a newer one closes its oldest. */
+  waitingSocketsPerHandle: number;
+  /** The least time between two answered `{"type":"snapshot"}` requests on one waiting-list socket; one sooner is ignored. */
+  waitingSnapshotMinMs: number;
   /** A passkey challenge lives this long (5 minutes), and is single use. */
   passkeyChallengeTtlMs: number;
   /** Most live sign-in challenges board-wide; a start past it is refused as `rate_limited`. */
@@ -826,6 +834,10 @@ export const DEFAULT_CONFIG: BoardConfig = {
   webSessionMaxPerUser: 10,
   webPruneIntervalMs: 24 * 60 * 60_000,
   passkeysPerUser: 10,
+  waitingTokensPerUser: 10,
+  waitingSocketsMax: 50,
+  waitingSocketsPerHandle: 5,
+  waitingSnapshotMinMs: 2000,
   passkeyChallengeTtlMs: 5 * 60_000,
   passkeySigninMaxPending: 50,
   passkeySigninMaxPerSource: 5,
@@ -960,6 +972,14 @@ export interface BoardOptions {
   randomBytes?: (n: number) => Uint8Array;
   /** Synchronous SHA-256 of bytes, lowercase hex, for attachments. Defaults to `sha256-bytes.ts`. */
   sha256Bytes?: (data: Uint8Array) => string;
+  /**
+   * Where the waiting list's last version and a digest of its items outlive a
+   * restart (issue #14), so a Durable Object woken from hibernation keeps the
+   * version its sockets already hold when the list has not changed. Not board
+   * data (a cache of a derived value): the Board DO keeps it in its key-value
+   * storage, outside the audited tables. Without it, a restart takes a new version.
+   */
+  waitingStore?: { load(): { digest: string; version: number } | undefined; save(v: { digest: string; version: number }): void };
   config?: Partial<BoardConfig>;
   /**
    * What the shell running the board knows and `core` does not (G5): the
@@ -1041,6 +1061,11 @@ export interface RuntimeFacts {
   auditExportConfigured(): boolean;
 }
 
+/** An item of the waiting list as `Tx.waitingVersion` takes it (the full type is `WaitingItem`, actions/waiting.ts). */
+export interface WaitingItemLike {
+  id: string;
+}
+
 /** What an action handler sees. It runs inside `act`'s transaction. */
 export interface Tx {
   sql: Sql;
@@ -1058,6 +1083,12 @@ export interface Tx {
   server?: ServerInfo;
   /** The deploy-time approval settings (passkeys as approvers). */
   approval: ApprovalSettings;
+  /**
+   * The Board's version of the waiting list (issue #14) for a list `bbs_waiting`
+   * just computed: the version it last handed out when nothing changed, else the
+   * next one. Only `waiting` calls it.
+   */
+  waitingVersion?: (items: readonly WaitingItemLike[]) => number;
   /**
    * Set only by `request_admin_action` (design §12 item 19): the gated action
    * runs as the person on an agent's behalf, so `requestApproval` records the

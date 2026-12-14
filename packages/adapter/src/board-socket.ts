@@ -97,6 +97,8 @@ export interface BoardSocketOptions {
    * board closes a socket on a frame type it does not know.
    */
   features?(): readonly string[];
+  /** What the session waits on a person for now (issue #14), sent in `hello`; omitted: not known. */
+  waiting?(): "permission" | "question" | null;
   onDoorbell(d: Doorbell): void;
   onAttached?(): void;
   onStopped?(why: string): void;
@@ -200,6 +202,11 @@ export class BoardSocket {
     this.#doingSuspended = false;
   }
 
+  /** Tell the board what the session waits on a person for (issue #14); dropped while disconnected (`hello` carries it). */
+  sendWaiting(waiting: "permission" | "question" | null): void {
+    this.#send({ type: "waiting", waiting: waiting ?? "none" });
+  }
+
   sendRingResult(id: string, result: RingResult, confirmed?: boolean): void {
     this.#send({ type: "ring_result", id, result, ...(confirmed !== undefined ? { confirmed } : {}) });
   }
@@ -265,6 +272,7 @@ export class BoardSocket {
           harness: this.#o.harness,
           ...(this.#o.machine ? { machine: this.#o.machine } : {}),
           state: this.#o.state(),
+          ...(this.#o.waiting ? { waiting: this.#o.waiting() ?? "none" } : {}),
         }),
       );
       this.#o.log("attached", { session_set: true });

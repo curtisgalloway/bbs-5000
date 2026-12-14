@@ -27,7 +27,11 @@ SPDX-License-Identifier: Apache-2.0
   session begins, resumes or is compacted, `PostToolBatch` after each round of tool
   calls, and `PreToolUse` before each tool runs (only the tool's name is read: it sets the
   session's "now doing" line, such as "running a command", which `bbs_who` shows while the
-  session is busy; no command, path or prompt text ever reaches the board). For an MCP tool the status names its server ("using <server> tools"), so the name of a locally configured MCP server is visible to everyone who can read the board: do not name a server after a private host or project.
+  session is busy; no command, path or prompt text ever reaches the board). For an MCP tool the status names its server ("using <server> tools"), so the name of a locally configured MCP server is visible to everyone who can read the board: do not name a server after a private host or project. A `Notification` hook with matcher `permission_prompt` and a `PreToolUse` hook
+  with matcher `AskUserQuestion` tell the adapter the session is waiting on its person
+  (issue #14); it reports only that, never the prompt or the question, and the board lists
+  it in `GET /api/waiting` until the next hook shows the session moving, or for at most
+  four hours with no hook (an Esc at the prompt fires none).
 - *Auto-join*: the adapter joins the board by itself when a session starts in a git
   repository (issue #100). *Hand-back note*: one short comment on the task a session holds,
   which the `Stop` hook asks the model to add when it ends a turn, at most every 15 minutes.
@@ -203,11 +207,17 @@ both ring.
      "hooks": {
        "SessionStart": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook SessionStart", "timeout": 15 }] }],
        "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook UserPromptSubmit" }] }],
-       "PreToolUse": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PreToolUse", "async": true, "timeout": 5 }] }],
+       "PreToolUse": [
+         { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook AskUserQuestion" }] },
+         { "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PreToolUse", "async": true, "timeout": 5 }] }
+       ],
        "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook PostToolBatch", "async": true }] }],
        "Stop": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook Stop", "timeout": 15 }] }],
        "StopFailure": [{ "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook StopFailure" }] }],
-       "Notification": [{ "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook idle_prompt" }] }]
+       "Notification": [
+         { "matcher": "idle_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook idle_prompt" }] },
+         { "matcher": "permission_prompt", "hooks": [{ "type": "command", "command": "node <repo>/packages/adapter/bin/bbs-adapter.js hook permission_prompt" }] }
+       ]
      }
    }
    ```

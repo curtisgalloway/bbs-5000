@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 38;
+export const SCHEMA_VERSION = 39;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1228,11 +1228,33 @@ export const V37_STATEMENTS: readonly string[] = [
 ];
 
 /**
- * Version 38 (2026-12-12, decided by Curtis by quiz): a session's "now doing"
+ * Version 38 (2026-12-13, issue #14, decided by Curtis in the project thread): the
+ * "waiting on me" list. `sessions.waiting` is what a session's adapter reports it
+ * is waiting on a person for (`permission` or `question`, from Claude Code hooks;
+ * NULL: nothing), and `waiting_since` when that began. `waiting_tokens` holds the
+ * read-only tokens a person makes for the list alone (a menu-bar item, a script):
+ * `id` is a short public id, the token is stored only as its SHA-256, and a token
+ * can read `/api/waiting` and its WebSocket and nothing else.
+ */
+export const V38_STATEMENTS: readonly string[] = [
+  `ALTER TABLE sessions ADD COLUMN waiting TEXT CHECK (waiting IN ('permission','question'))`,
+  `ALTER TABLE sessions ADD COLUMN waiting_since INTEGER`,
+  `CREATE TABLE waiting_tokens (
+    id            TEXT PRIMARY KEY,
+    handle        TEXT NOT NULL REFERENCES users(handle),
+    token_hash    TEXT NOT NULL UNIQUE,
+    label         TEXT NOT NULL,
+    created_at    INTEGER NOT NULL
+  )`,
+  `CREATE INDEX waiting_tokens_handle ON waiting_tokens(handle, created_at)`,
+];
+
+/**
+ * Version 39 (2026-12-12, decided by Curtis by quiz): a session's "now doing"
  * status, one short fixed phrase the Claude Code plugin's hooks set
  * (design §4). `doing_at` is when it was set, so a read can drop a stale one.
  */
-export const V38_STATEMENTS: readonly string[] = [
+export const V39_STATEMENTS: readonly string[] = [
   `ALTER TABLE sessions ADD COLUMN doing TEXT`,
   `ALTER TABLE sessions ADD COLUMN doing_at INTEGER`,
 ];
@@ -1279,6 +1301,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   35: V36_STATEMENTS,
   36: V37_STATEMENTS,
   37: V38_STATEMENTS,
+  38: V39_STATEMENTS,
 };
 
 /**
@@ -1338,6 +1361,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V36_STATEMENTS,
   ...V37_STATEMENTS,
   ...V38_STATEMENTS,
+  ...V39_STATEMENTS,
 ];
 
 /**

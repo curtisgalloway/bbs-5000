@@ -34,7 +34,13 @@ export class Adapter {
       ...o,
       harness: o.ring.harness,
       state: () => o.state.current(),
+      ...(o.state.waiting ? { waiting: () => o.state.waiting?.() ?? null } : {}),
       onDoorbell: (d) => void this.#onDoorbell(d),
+    });
+    // Issue #14: a permission prompt or a question goes to the board at once (only the kind, never the text).
+    o.state.onWaiting?.((w) => {
+      this.#log("waiting", { waiting: w ?? "none" });
+      this.socket.sendWaiting(w);
     });
     o.state.onChange((s) => {
       this.#log("state", { state: s });

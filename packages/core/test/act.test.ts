@@ -185,6 +185,17 @@ function scenario(f: Fixture) {
     // Issue #54: an approval's status (a read; a request is made by the gated actions).
     { as: ADMIN, action: "approval_status", params: { approval: "ap-scenario-secret" }, target: ["approval", "ap_scenario"], audited: false },
     { as: ADMIN, action: "approvals", params: {}, target: ["user", ADMIN], audited: false },
+    // Issue #14: the waiting list (a read) and its read-only tokens.
+    { as: "alice", action: "waiting", params: {}, target: ["user", "alice"], audited: false },
+    { as: ADMIN, action: "waiting_token_create", params: { label: "menu bar" }, target: ["waiting_token", null], audited: true },
+    { as: ADMIN, action: "waiting_tokens", params: {}, target: ["user", ADMIN], audited: false },
+    {
+      as: ADMIN,
+      action: "waiting_token_revoke",
+      params: () => ({ id: String(f.sql.one<{ id: string }>("SELECT id FROM waiting_tokens LIMIT 1")?.id) }),
+      target: ["waiting_token", null],
+      audited: true,
+    },
     // Design §12 item 19: an agent's admin request, sent to the phone by the board's relay
     // (the same storage under a Board deployed with approval and a Shoephone relay).
     {

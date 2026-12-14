@@ -314,6 +314,17 @@ describe("bbs_who", () => {
     expect(w.who().doing).toBe("running a command");
   });
 
+  it("hides the status while the session waits on a person (issue #14), and shows it again after", () => {
+    const w = world();
+    set(w);
+    ok(w.board.socketAct(WS("alice", w.session), "session_waiting", { waiting: "permission" }));
+    const u = w.who();
+    expect("doing" in u).toBe(false);
+    expect("doing" in u.sessions[0]!).toBe(false);
+    ok(w.board.socketAct(WS("alice", w.session), "session_waiting", { waiting: "none" }));
+    expect(w.who().doing).toBe("running a command");
+  });
+
   it("takes the user's status from the newest live session", () => {
     const w = world();
     set(w);

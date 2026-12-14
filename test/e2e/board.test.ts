@@ -286,6 +286,8 @@ describe("/mcp", () => {
       "bbs_topic_standing",
       "bbs_topic_unarchive",
       "bbs_topics",
+      // Issue #14: the waiting-on-me list, readable by agents too.
+      "bbs_waiting",
       "bbs_who",
       // Offered on /mcp so a connector chat can ask who it is signed in as.
       "bbs_whoami",

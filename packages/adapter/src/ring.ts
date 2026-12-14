@@ -29,4 +29,7 @@ export interface RingFunction {
 export interface StateSource {
   current(): SessionState;
   onChange(cb: (s: SessionState) => void): void;
+  /** What the session waits on a person for (issue #14), when the source knows; null: nothing. */
+  waiting?(): "permission" | "question" | null;
+  onWaiting?(cb: (w: "permission" | "question" | null) => void): void;
 }
