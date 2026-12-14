@@ -12,6 +12,7 @@ const PROMPTS = [
   "packages/claude-receiver/profiles/github-checker.md",
   "packages/claude-receiver/profiles/moderator.md",
   "packages/claude-receiver/profiles/worker.md",
+  "packages/claude-receiver/profiles/worker-gitlab.md",
 ];
 
 describe("cloud handle prompts", () => {
@@ -32,8 +33,8 @@ describe("cloud handle prompts", () => {
     }
   });
 
-  it("the worker prompt's inbox_act actions are board actions, and it stays short", () => {
-    const text = read("packages/claude-receiver/profiles/worker.md");
+  it.each(["worker.md", "worker-gitlab.md"])("the worker prompt %s's inbox_act actions are board actions, and it stays short", (file) => {
+    const text = read(`packages/claude-receiver/profiles/${file}`);
     for (const action of ["task_update", "task_comment"]) {
       expect(text).toContain(`\`${action}\``);
       expect(actions.has(action)).toBe(true);
@@ -46,5 +47,14 @@ describe("cloud handle prompts", () => {
     expect(text.split(/\s+/).length).toBeLessThan(1400);
     const procedure = (t: string) => t.slice(t.indexOf("1. `bbs_join`"), t.indexOf("If ownership expires"));
     expect(procedure(text)).toBe(procedure(read("packages/claude-receiver/coordinator-system-prompt.md")));
+  });
+
+  it("the GitLab worker prompt names only GitLab, and keeps the worker's procedure and limits", () => {
+    const gitlab = read("packages/claude-receiver/profiles/worker-gitlab.md");
+    expect(gitlab).not.toMatch(/github|pull request|push_files/i);
+    for (const tool of ["add_branch", "add_commit", "save_merge_request"]) expect(gitlab).toContain(`\`${tool}\``);
+    expect(gitlab).toMatch(/Never merge or accept a merge request/);
+    const procedure = (t: string) => t.slice(t.indexOf("1. `bbs_join`"), t.indexOf("## Your task"));
+    expect(procedure(gitlab)).toBe(procedure(read("packages/claude-receiver/profiles/worker.md")));
   });
 });
