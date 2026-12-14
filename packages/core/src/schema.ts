@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 39;
+export const SCHEMA_VERSION = 40;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1260,6 +1260,27 @@ export const V39_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 40 (2026-12-14, issue #83, decided by Curtis on a card 2026-12-13):
+ * worker sessions a topic's moderator starts for a task. `users.worker_topic`
+ * names the one topic an agent account works in as a worker (set when the
+ * human admin adds it; NULL: not a worker); `worker_starts` records each start, for the per-task and per-hour
+ * limits (the audit log holds the rest). No foreign keys and no topic column:
+ * a start outlives its task's archiving, and only its count matters.
+ */
+export const V40_STATEMENTS: readonly string[] = [
+  `ALTER TABLE users ADD COLUMN worker_topic TEXT`,
+  `CREATE TABLE worker_starts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    task          INTEGER NOT NULL,
+    worker        TEXT NOT NULL,
+    started_by    TEXT NOT NULL,
+    started_at    INTEGER NOT NULL
+  )`,
+  `CREATE INDEX worker_starts_task ON worker_starts(task)`,
+  `CREATE INDEX worker_starts_at ON worker_starts(started_at)`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1302,6 +1323,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   36: V37_STATEMENTS,
   37: V38_STATEMENTS,
   38: V39_STATEMENTS,
+  39: V40_STATEMENTS,
 };
 
 /**
@@ -1362,6 +1384,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V37_STATEMENTS,
   ...V38_STATEMENTS,
   ...V39_STATEMENTS,
+  ...V40_STATEMENTS,
 ];
 
 /**

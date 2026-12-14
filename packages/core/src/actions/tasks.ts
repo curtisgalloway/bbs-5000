@@ -3,7 +3,8 @@
 
 /**
  * Tasks (design §8): task_create, task_assign, task_claim, task_update,
- * task_comment, task_list, task_block, task_unblock, and the lease timer.
+ * task_comment, task_list, task_block, task_unblock, task_start_worker, and
+ * the lease timer.
  *
  *     open -> assigned -> in_progress -> in_review -> done
  *                             |  ^            |
@@ -52,6 +53,7 @@ import { ADMIN_LOG } from "../schema.ts";
 import { activeModeratorOf, getTopic, isTopicModerator, requireActiveTopic, resolveHandle, tokenHandle } from "./common.ts";
 import { closerRefusal, closersOf, reviewOf } from "./review.ts";
 import { findMentions } from "./messages.ts";
+import { setSubscription } from "./topics.ts";
 
 export type TaskState =
   | "open"
@@ -849,6 +851,12 @@ export const taskAssign: ActionDef = {
     if (task.assignee === user.handle) {
       throw new BbsError("conflict", `task ${id} is already assigned to ${user.handle}`);
     }
+    if (isWorker(tx, user.handle)) {
+      throw new BbsError(
+        "conflict",
+        `${user.handle} is a worker account; workers get tasks only through bbs_task_start_worker, which enforces their limits`,
+      );
+    }
     requireMayTake(tx, task);
     const notices = new Notices(tx);
     const body = `assigned to ${user.handle}`;
@@ -902,11 +910,172 @@ export const taskClaim: ActionDef = {
     if (tx.actor.kind !== "agent" && tx.actor.kind !== "human") {
       throw denied("only users can claim tasks");
     }
+    if (isWorker(tx, tokenHandle(tx))) {
+      throw denied("a worker works only the task it was started for; it cannot claim others");
+    }
     requireInTopic(tx, task.topic);
     const after = setState(tx, task, "assigned", tx.actor.handle, `claimed by ${tx.actor.handle}`, {
       assignee: tx.actor.handle,
     });
     return changed(tx, task, after, new Notices(tx), {}, { assignee: tx.actor.handle });
+  },
+};
+
+/** Whether `handle` is a worker account (issue #83): one with a `worker_topic`. */
+export function isWorker(tx: Pick<Tx, "sql">, handle: string): boolean {
+  return tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND worker_topic IS NOT NULL", handle) !== undefined;
+}
+
+/**
+ * The task states in which a worker counts as running: working, waiting on a
+ * blocker, or in review (a reviewer can send it back, and the worker's prompt
+ * has it answer review comments), so it is free again only at done or
+ * cancelled, or when the task is taken from it.
+ */
+const WORKER_RUNNING = "('assigned','in_progress','blocked','in_review')";
+
+/**
+ * The line in a topic's MODERATOR.md that lets workers be started there
+ * (issue #83: the topic's MODERATOR.md decides). A whole line, any case,
+ * spaces around it allowed; the board reads it, so the rule is enforced and
+ * not left to the moderator's reading.
+ */
+export const WORKERS_ALLOWED_LINE = "Workers: allowed";
+export function workersAllowed(moderatorGuide: string): boolean {
+  return moderatorGuide.split("\n").some((l) => l.trim().toLowerCase() === WORKERS_ALLOWED_LINE.toLowerCase());
+}
+
+/**
+ * `bbs_task_start_worker` (issue #83, decided by Curtis 2026-12-13): start a
+ * cloud worker session for one task. The topic's moderator, a coordinator or
+ * a person picks the task; the board picks a free worker account of the
+ * task's topic (`users.worker_topic`, made by the human admin with a GitHub
+ * token for that topic's repositories, enabled for cloud delivery and
+ * registered), subscribes it to the topic at `digest`, assigns it the task and
+ * rings it, which starts its cloud session. Conditions of the write: the
+ * topic's MODERATOR.md has the line "Workers: allowed"; the task is open,
+ * assigned or in progress and not already a worker's; at most
+ * `maxWorkersPerTopic` workers run in the topic and `maxWorkersPerBoard` on
+ * the board (running: holding an unfinished task that is not open); at
+ * most `workerStartsPerHour` starts on the board in the last hour and
+ * `workerStartsPerTask` for the task. A worker is free again once its task
+ * is done or cancelled, or taken from it; the accounts are reused, there is
+ * no account per task. The start is a comment on the task, a
+ * `worker_starts` row and this action's audit row.
+ */
+export const taskStartWorker: ActionDef = {
+  name: "task_start_worker",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const id = reqTaskId(p);
+    const task = getTask(tx, id);
+    requireUnfinished(task);
+    const topic = getTopic(tx, task.topic);
+    requireActiveTopic(topic);
+    if (!(tx.actor.kind === "human" || tx.actor.isCoordinator || isTopicModerator(tx, topic))) {
+      throw denied("only the topic's moderator, a coordinator or a person can start a worker");
+    }
+    if (!workersAllowed(topic.moderator_guide)) {
+      throw denied(
+        `#${topic.name} does not allow workers: its MODERATOR.md (which a person sets) has no line "${WORKERS_ALLOWED_LINE}"`,
+      );
+    }
+    if (task.state !== "open" && task.state !== "assigned" && task.state !== "in_progress") {
+      throw new BbsError("conflict", `task ${id} is ${task.state}; a worker starts only on an open, assigned or in-progress task`);
+    }
+    if (task.assignee !== null && isWorker(tx, task.assignee)) {
+      throw new BbsError("conflict", `task ${id} is already held by the worker ${task.assignee}`);
+    }
+    const running = tx.sql.all<{ assignee: string; topic: string }>(
+      `SELECT DISTINCT t.assignee AS assignee, t.topic AS topic FROM tasks t JOIN users u ON u.handle = t.assignee
+       WHERE u.worker_topic IS NOT NULL AND t.state IN ${WORKER_RUNNING}`,
+    );
+    const inTopicNow = new Set(running.filter((r) => r.topic === task.topic).map((r) => r.assignee)).size;
+    const onBoard = new Set(running.map((r) => r.assignee)).size;
+    const c = tx.config;
+    if (inTopicNow >= c.maxWorkersPerTopic) {
+      throw new BbsError(
+        "conflict",
+        `#${task.topic} already has ${inTopicNow} running worker${inTopicNow === 1 ? "" : "s"} (limit ${c.maxWorkersPerTopic}); start this one when that task reaches review`,
+      );
+    }
+    if (onBoard >= c.maxWorkersPerBoard) {
+      throw new BbsError("conflict", `the board already has ${onBoard} running workers (limit ${c.maxWorkersPerBoard}); try again later`);
+    }
+    const lastHour = Number(
+      tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM worker_starts WHERE started_at > ?", tx.now - 60 * 60_000)?.n ?? 0,
+    );
+    if (lastHour >= c.workerStartsPerHour) {
+      throw denied(
+        `${lastHour} workers were started on the board in the last hour (limit ${c.workerStartsPerHour}); try again later`,
+        "rate_limited",
+      );
+    }
+    const forTask = Number(tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM worker_starts WHERE task = ?", id)?.n ?? 0);
+    if (forTask >= c.workerStartsPerTask) {
+      throw denied(
+        `task ${id} has had ${forTask} worker start${forTask === 1 ? "" : "s"} (limit ${c.workerStartsPerTask}); a person decides what happens next`,
+        "rate_limited",
+      );
+    }
+    // A free worker: one of the topic's, able to act, enabled for cloud
+    // delivery, not paused, registered with a receiver that has not expired,
+    // and running nothing. The one started longest ago goes first.
+    const free = tx.sql.one<{ handle: string }>(
+      `SELECT u.handle FROM users u
+       JOIN cloud_handles c ON c.handle = u.handle AND c.paused = 0
+       JOIN cloud_subscriptions s ON s.handle = u.handle AND (s.expires_at IS NULL OR s.expires_at > ?)
+       WHERE u.worker_topic = ? AND u.kind = 'agent' AND u.parent IS NULL
+         AND u.status <> 'kicked' AND u.retired_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.assignee = u.handle AND t.state IN ${WORKER_RUNNING})
+       ORDER BY COALESCE((SELECT MAX(w.started_at) FROM worker_starts w WHERE w.worker = u.handle), 0), u.handle
+       LIMIT 1`,
+      tx.now,
+      task.topic,
+    );
+    if (!free) {
+      const pool = Number(
+        tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE worker_topic = ? AND status <> 'kicked'", task.topic)?.n ?? 0,
+      );
+      throw new BbsError(
+        "conflict",
+        pool === 0
+          ? `#${task.topic} has no worker account; a human admin adds one (bbs admin user add <handle> --worker-topic ${task.topic}) and enables it for cloud delivery`
+          : `no worker of #${task.topic} is free (each is running a task, paused, or not set up for cloud delivery); try again later`,
+      );
+    }
+    const worker = free.handle;
+    let subscribed = false;
+    if (!inTopic(tx, worker, task.topic)) {
+      // Digest: posts in the topic do not ring it; its task notices and @mentions do.
+      setSubscription(tx, worker, task.topic, "digest");
+      subscribed = true;
+    }
+    tx.sql.exec(
+      "INSERT INTO worker_starts (task, worker, started_by, started_at) VALUES (?, ?, ?, ?)",
+      id,
+      worker,
+      tx.actor.handle,
+      tx.now,
+    );
+    const after = setState(tx, task, "assigned", tx.actor.handle, `worker ${worker} started by ${tx.actor.handle}`, {
+      assignee: worker,
+    });
+    const notices = new Notices(tx);
+    // The ring that starts the worker's cloud session.
+    notices.add(worker, "assignee", "task_assigned", after, true);
+    notices.add(task.assignee, "assignee", "task_reassigned", after, true);
+    return changed(tx, task, after, notices, { worker }, {
+      worker,
+      assignee: worker,
+      previous_assignee: task.assignee,
+      ...(subscribed ? { subscribed: "digest" } : {}),
+      running_in_topic: inTopicNow + 1,
+      running_on_board: onBoard + 1,
+      starts_last_hour: lastHour + 1,
+      starts_for_task: forTask + 1,
+    });
   },
 };
 

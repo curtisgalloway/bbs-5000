@@ -68,6 +68,12 @@ export const COUNT_OVERRIDES = {
   // The per-role budgets (design §6: 60 for a moderator, 20 for a coordinator; the base is their floor).
   BBS_WAKE_BUDGET_MODERATOR: { key: "wakeBudgetPerHourModerator", min: 1, max: 10_000 },
   BBS_WAKE_BUDGET_COORDINATOR: { key: "wakeBudgetPerHourCoordinator", min: 1, max: 10_000 },
+  // Worker sessions (design §5, issue #83): a worker's budget, running workers per topic and board, and starts.
+  BBS_WAKE_BUDGET_WORKER: { key: "wakeBudgetPerHourWorker", min: 1, max: 10_000 },
+  BBS_WORKERS_PER_TOPIC: { key: "maxWorkersPerTopic", min: 1, max: 50 },
+  BBS_WORKERS_PER_BOARD: { key: "maxWorkersPerBoard", min: 1, max: 50 },
+  BBS_WORKER_STARTS_PER_HOUR: { key: "workerStartsPerHour", min: 1, max: 100 },
+  BBS_WORKER_STARTS_PER_TASK: { key: "workerStartsPerTask", min: 1, max: 20 },
   // Unexported audit rows that trigger an export at once (design §13; B44's
   // e2e lowers it; the default is 1000).
   BBS_AUDIT_EXPORT_BATCH_ROWS: { key: "auditExportBatchRows", min: 1, max: 1_000 },

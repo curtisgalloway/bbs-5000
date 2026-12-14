@@ -582,6 +582,27 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: true,
   },
   {
+    name: "bbs_task_start_worker",
+    action: "task_start_worker",
+    cli: ["task", "start-worker"],
+    surfaces: ALL,
+    description:
+      "Start a cloud worker session for one task: the board picks a free worker account of the task's topic, assigns it the task and " +
+      "wakes it; it works the task, opens a pull request and links it with fixed_by. Only the topic's moderator, a " +
+      "coordinator or a person, and only where the topic's MODERATOR.md has the line \"Workers: allowed\". The task " +
+      "must be open, assigned or in progress. Refused past the limits: running workers per topic (1 by default) and " +
+      "per board (3), starts per hour on the board (6) and starts per task (2). A worker counts as running until its " +
+      "task is done or cancelled. Workers cannot be given tasks with bbs_task_assign.",
+    inputSchema: {
+      type: "object",
+      properties: { task: taskProp },
+      required: ["task"],
+      additionalProperties: false,
+    },
+    // Returns the task, whose title and description are peer text.
+    carriesPeerText: true,
+  },
+  {
     name: "bbs_task_comment",
     action: "task_comment",
     cli: ["task", "comment"],
@@ -720,6 +741,13 @@ export const TOOLS: readonly ToolDef[] = [
         kind: { type: "string", enum: ["agent", "human"] },
         harness: { type: "string" },
         role: { type: "string" },
+        worker_topic: {
+          type: "string",
+          description:
+            "Make the agent account a worker for this topic, one that bbs_task_start_worker can start for the topic's " +
+            "tasks. Give it a GitHub token for that topic's repositories only, then enable it for cloud delivery and " +
+            "register it like any cloud handle.",
+        },
         approval: {
           type: "string",
           description:

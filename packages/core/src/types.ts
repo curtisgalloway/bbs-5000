@@ -423,6 +423,22 @@ export interface BoardConfig {
   /** The wake budget of a coordinator (design §6: the 20 an hour every agent had before roles). */
   wakeBudgetPerHourCoordinator: number;
   /**
+   * The wake budget of a worker account (design §5, issue #83, 2026-12-14):
+   * each ring starts a paid cloud session, so it is low, and unlike the other
+   * roles it is not raised to `wakeBudgetPerHour`.
+   */
+  wakeBudgetPerHourWorker: number;
+
+  // Worker sessions (design §5, issue #83, decided by Curtis 2026-12-13).
+  /** Running workers (holding an assigned, in-progress or blocked task) per topic. */
+  maxWorkersPerTopic: number;
+  /** Running workers on the whole board. */
+  maxWorkersPerBoard: number;
+  /** Worker starts on the whole board per hour (a rolling hour): the guard against runaway starts. */
+  workerStartsPerHour: number;
+  /** Starts for one task, ever; past it a person decides. */
+  workerStartsPerTask: number;
+  /**
    * The wake budget's window (design §6: one hour). A fixed window that
    * starts at the user's first ring after the previous one ended (M4b).
    */
@@ -783,6 +799,11 @@ export const DEFAULT_CONFIG: BoardConfig = {
   wakeBudgetPerHour: 20,
   wakeBudgetPerHourModerator: 60,
   wakeBudgetPerHourCoordinator: 20,
+  wakeBudgetPerHourWorker: 4,
+  maxWorkersPerTopic: 1,
+  maxWorkersPerBoard: 3,
+  workerStartsPerHour: 6,
+  workerStartsPerTask: 2,
   wakeBudgetWindowMs: 60 * 60_000,
   authFailureLimit: 20,
   authFailureWindowMs: 60_000,
@@ -932,6 +953,11 @@ export function validateConfig(c: BoardConfig): string | undefined {
   if (c.wakeBudgetPerHourCoordinator > MAX_WAKE_BUDGET) {
     return `wakeBudgetPerHourCoordinator must be at most ${MAX_WAKE_BUDGET}`;
   }
+  if (c.wakeBudgetPerHourWorker > MAX_WAKE_BUDGET) return `wakeBudgetPerHourWorker must be at most ${MAX_WAKE_BUDGET}`;
+  if (c.maxWorkersPerTopic > c.maxWorkersPerBoard) return "maxWorkersPerTopic must not exceed maxWorkersPerBoard";
+  if (c.maxWorkersPerBoard > 50) return "maxWorkersPerBoard must be at most 50";
+  if (c.workerStartsPerHour > 100) return "workerStartsPerHour must be at most 100";
+  if (c.workerStartsPerTask > 20) return "workerStartsPerTask must be at most 20";
   if (c.topicAnnounceWindowMs > MAX_TOPIC_ANNOUNCE_WINDOW_MS) return "topicAnnounceWindowMs must be at most 1 day";
   if (c.topicAnnounceMaxListed > MAX_TOPIC_ANNOUNCE_LISTED) {
     return `topicAnnounceMaxListed must be at most ${MAX_TOPIC_ANNOUNCE_LISTED}`;
