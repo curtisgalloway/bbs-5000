@@ -34,7 +34,7 @@ import {
 /** Undo version 40 (the worker pool and its starts, issue #83) on a fresh database. */
 function downToV39(sql: NodeSqliteSql): void {
   sql.exec("DROP TABLE worker_starts");
-  sql.exec("ALTER TABLE users DROP COLUMN is_worker");
+  sql.exec("ALTER TABLE users DROP COLUMN worker_topic");
   sql.exec("UPDATE meta SET value = '39' WHERE key = 'schema_version'");
 }
 
@@ -403,7 +403,7 @@ const SPEC_COLUMNS: Record<string, string[]> = {
 const V4_ADDED: Record<string, string[]> = {
   doorbells: ["id", "due_at", "held_at", "session", "retries", "confirmed"],
   // Schema version 19 (issue #98): the session handle columns.
-  users: ["parent", "harness_session", "retired_at", "is_worker"],
+  users: ["parent", "harness_session", "retired_at", "worker_topic"],
   // Schema version 11 adds the session labels os and model; version 13 the connector columns; version 38 the waiting list; version 39 the "now doing" status.
   sessions: ["ws_open", "busy_since", "os", "model", "mcp_session_hash", "via_grant", "grant_id", "waiting", "waiting_since", "doing", "doing_at"],
   // Schema version 5 (M6b): archive notice and cold-storage stub columns.
@@ -1565,7 +1565,7 @@ describe("schema version 40 (the worker pool, issue #83)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     migrate(sql, 1234);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
-    expect(sql.one("SELECT handle, is_worker FROM users")).toEqual({ handle: "alice", is_worker: 0 });
+    expect(sql.one("SELECT handle, worker_topic FROM users")).toEqual({ handle: "alice", worker_topic: null });
     const fresh = new NodeSqliteSql();
     migrate(fresh, 0);
     const cols = (db: NodeSqliteSql) => db.all(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('users') ORDER BY cid`);

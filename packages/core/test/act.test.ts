@@ -149,7 +149,7 @@ function scenario(f: Fixture) {
       action: "task_start_worker",
       params: () => {
         if (!f.sql.one("SELECT handle FROM users WHERE handle = 'worker-1'")) {
-          f.sql.exec("INSERT INTO users (handle, kind, is_worker, created_at) VALUES ('worker-1', 'agent', 1, 0)");
+          f.sql.exec("INSERT INTO users (handle, kind, worker_topic, created_at) VALUES ('worker-1', 'agent', 't', 0)");
           f.sql.exec("INSERT INTO cloud_handles (handle) VALUES ('worker-1')");
           f.sql.exec(
             `INSERT INTO cloud_subscriptions (id, handle, transport, callback_hash, encrypted_delivery, created_at)

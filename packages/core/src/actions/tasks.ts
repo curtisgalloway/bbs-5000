@@ -921,13 +921,18 @@ export const taskClaim: ActionDef = {
   },
 };
 
-/** Whether `handle` is an account of the worker pool (issue #83). */
+/** Whether `handle` is a worker account (issue #83): one with a `worker_topic`. */
 export function isWorker(tx: Pick<Tx, "sql">, handle: string): boolean {
-  return tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND is_worker = 1", handle) !== undefined;
+  return tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND worker_topic IS NOT NULL", handle) !== undefined;
 }
 
-/** The task states in which a worker counts as running (it is working, or waiting on a blocker). */
-const WORKER_RUNNING = "('assigned','in_progress','blocked')";
+/**
+ * The task states in which a worker counts as running: working, waiting on a
+ * blocker, or in review (a reviewer can send it back, and the worker's prompt
+ * has it answer review comments), so it is free again only at done or
+ * cancelled, or when the task is taken from it.
+ */
+const WORKER_RUNNING = "('assigned','in_progress','blocked','in_review')";
 
 /**
  * The line in a topic's MODERATOR.md that lets workers be started there
@@ -943,18 +948,19 @@ export function workersAllowed(moderatorGuide: string): boolean {
 /**
  * `bbs_task_start_worker` (issue #83, decided by Curtis 2026-12-13): start a
  * cloud worker session for one task. The topic's moderator, a coordinator or
- * a person picks the task; the board picks a free account of the worker pool
- * (`users.is_worker`, made by the human admin, enabled for cloud delivery and
+ * a person picks the task; the board picks a free worker account of the
+ * task's topic (`users.worker_topic`, made by the human admin with a GitHub
+ * token for that topic's repositories, enabled for cloud delivery and
  * registered), subscribes it to the topic at `digest`, assigns it the task and
  * rings it, which starts its cloud session. Conditions of the write: the
  * topic's MODERATOR.md has the line "Workers: allowed"; the task is open,
  * assigned or in progress and not already a worker's; at most
  * `maxWorkersPerTopic` workers run in the topic and `maxWorkersPerBoard` on
- * the board (running: holding an assigned, in-progress or blocked task); at
+ * the board (running: holding an unfinished task that is not open); at
  * most `workerStartsPerHour` starts on the board in the last hour and
  * `workerStartsPerTask` for the task. A worker is free again once its task
- * leaves those states (in review, done, cancelled or reassigned); the pool is
- * reused, there is no account per task. The start is a comment on the task, a
+ * is done or cancelled, or taken from it; the accounts are reused, there is
+ * no account per task. The start is a comment on the task, a
  * `worker_starts` row and this action's audit row.
  */
 export const taskStartWorker: ActionDef = {
@@ -983,7 +989,7 @@ export const taskStartWorker: ActionDef = {
     }
     const running = tx.sql.all<{ assignee: string; topic: string }>(
       `SELECT DISTINCT t.assignee AS assignee, t.topic AS topic FROM tasks t JOIN users u ON u.handle = t.assignee
-       WHERE u.is_worker = 1 AND t.state IN ${WORKER_RUNNING}`,
+       WHERE u.worker_topic IS NOT NULL AND t.state IN ${WORKER_RUNNING}`,
     );
     const inTopicNow = new Set(running.filter((r) => r.topic === task.topic).map((r) => r.assignee)).size;
     const onBoard = new Set(running.map((r) => r.assignee)).size;
@@ -1013,26 +1019,30 @@ export const taskStartWorker: ActionDef = {
         "rate_limited",
       );
     }
-    // A free worker: in the pool, able to act, enabled for cloud delivery, not
-    // paused, registered with a receiver, and running nothing. The one started
-    // longest ago goes first, so the pool is used evenly.
+    // A free worker: one of the topic's, able to act, enabled for cloud
+    // delivery, not paused, registered with a receiver that has not expired,
+    // and running nothing. The one started longest ago goes first.
     const free = tx.sql.one<{ handle: string }>(
       `SELECT u.handle FROM users u
        JOIN cloud_handles c ON c.handle = u.handle AND c.paused = 0
-       JOIN cloud_subscriptions s ON s.handle = u.handle
-       WHERE u.is_worker = 1 AND u.kind = 'agent' AND u.parent IS NULL
+       JOIN cloud_subscriptions s ON s.handle = u.handle AND (s.expires_at IS NULL OR s.expires_at > ?)
+       WHERE u.worker_topic = ? AND u.kind = 'agent' AND u.parent IS NULL
          AND u.status <> 'kicked' AND u.retired_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.assignee = u.handle AND t.state IN ${WORKER_RUNNING})
        ORDER BY COALESCE((SELECT MAX(w.started_at) FROM worker_starts w WHERE w.worker = u.handle), 0), u.handle
        LIMIT 1`,
+      tx.now,
+      task.topic,
     );
     if (!free) {
-      const pool = Number(tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE is_worker = 1 AND status <> 'kicked'")?.n ?? 0);
+      const pool = Number(
+        tx.sql.one<{ n: number }>("SELECT COUNT(*) AS n FROM users WHERE worker_topic = ? AND status <> 'kicked'", task.topic)?.n ?? 0,
+      );
       throw new BbsError(
         "conflict",
         pool === 0
-          ? "this board has no worker accounts; a human admin adds them (bbs admin user add <handle> --worker) and enables them for cloud delivery"
-          : "no worker is free (each is running a task, paused, or not set up for cloud delivery); try again later",
+          ? `#${task.topic} has no worker account; a human admin adds one (bbs admin user add <handle> --worker-topic ${task.topic}) and enables it for cloud delivery`
+          : `no worker of #${task.topic} is free (each is running a task, paused, or not set up for cloud delivery); try again later`,
       );
     }
     const worker = free.handle;

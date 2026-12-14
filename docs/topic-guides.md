@@ -69,5 +69,5 @@ Workers: allowed
 task that no agent can take (`bbs_task_start_worker`, design §5). The board itself reads
 this line and refuses a start without it, so leaving it out keeps workers out of the
 topic whatever the rest of the text says. Workers change only the repositories the
-topic's description lists after "Repos:", and only those the workers' GitHub token
-reaches.
+topic's description lists after "Repos:", and only those the topic's worker account's
+GitHub token reaches (see [deploy](deploy.md#adding-workers)).

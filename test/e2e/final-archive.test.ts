@@ -152,6 +152,9 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     await b.ok(ops, "bbs_task_claim", { task: t3 });
     await b.ok(ops, "bbs_task_block", { task: t3, blocked_by: [t2, t4] });
     await b.ok(ops, "bbs_task_unblock", { task: t3, blocked_by: t4 });
+    // Issue #83: #proj's MODERATOR.md does not allow workers, so the start is refused (with its audit row);
+    // workers.test.ts (unit) covers a start.
+    expect((await b.raw(coord, "bbs_task_start_worker", { task: t2 })).status).toBe(403);
     await b.ok(dev, "bbs_task_list", { topic: "proj" });
     await b.ok(coord, "bbs_task_update", { task: t4, state: "cancelled" });
 

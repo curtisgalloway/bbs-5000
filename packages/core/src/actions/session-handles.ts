@@ -99,6 +99,10 @@ export function resolveSessionHandle(
   harness: string | null,
   hint: { name?: string | undefined; role?: string | undefined } = {},
 ): ResolvedSessionHandle {
+  // A worker (issue #83) acts only as itself: its limits and its one topic are judged by its own handle.
+  if (tx.sql.one("SELECT 1 AS x FROM users WHERE handle = ? AND worker_topic IS NOT NULL", parent)) {
+    throw denied(`${parent} is a worker account and has no session handles; join without harness_session`);
+  }
   const existing = tx.sql.one<{ handle: string; status: string; retired_at: number | null }>(
     "SELECT handle, status, retired_at FROM users WHERE parent = ? AND harness_session = ?",
     parent,

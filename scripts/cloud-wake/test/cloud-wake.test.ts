@@ -435,16 +435,22 @@ describe("profiles found in the repository", () => {
     expect(logs.join("\n")).toContain("moderator (claude-sonnet-5-5, 100c)");
   });
 
-  it("gives each worker pool handle the shared worker profile: GitHub contents and PR tools, Sonnet, a 300 cent cap", async () => {
-    const o = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "worker-1", "--handle", "worker-2"]);
+  it("gives each worker handle the shared worker profile, with its own GitHub token: contents and PR tools, Sonnet, 300 cents", async () => {
+    const o = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "worker-app", "--handle", "worker-site"]);
     const { d, api, logs } = deps();
     d.readFile = (p) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
-    expect(profilePaths(o, d.readFile)).toEqual({ "worker-1": `${PROFILE_DIR}/worker.json`, "worker-2": `${PROFILE_DIR}/worker.json` });
-    Object.assign(d.env, { BBS_CLOUD_TOKEN_WORKER_1: "w1", BBS_CLOUD_TOKEN_WORKER_2: "w2" });
-    await expect(runCloudWake(o, d)).rejects.toThrow(/GITHUB_WORKER_TOKEN/);
-    d.env.GITHUB_WORKER_TOKEN = "ghw";
+    expect(profilePaths(o, d.readFile)).toEqual({ "worker-app": `${PROFILE_DIR}/worker.json`, "worker-site": `${PROFILE_DIR}/worker.json` });
+    Object.assign(d.env, { BBS_CLOUD_TOKEN_WORKER_APP: "w1", BBS_CLOUD_TOKEN_WORKER_SITE: "w2", GITHUB_WORKER_TOKEN_WORKER_APP: "gh-app" });
+    await expect(runCloudWake(o, d)).rejects.toThrow(/GITHUB_WORKER_TOKEN_WORKER_SITE \(or GITHUB_WORKER_TOKEN\)/);
+    d.env.GITHUB_WORKER_TOKEN_WORKER_SITE = "gh-site";
     await runCloudWake(o, d);
-    for (const h of ["worker-1", "worker-2"]) {
+    // Each handle's vault holds its own GitHub token, never the other's.
+    const vaultOf = (h: string) => JSON.stringify(api.creds[api.vaults.find((v) => v.metadata.bbs_handle === h)!.id]);
+    expect(vaultOf("worker-app")).toContain("gh-app");
+    expect(vaultOf("worker-app")).not.toContain("gh-site");
+    expect(vaultOf("worker-site")).toContain("gh-site");
+    expect(vaultOf("worker-site")).not.toContain("gh-app");
+    for (const h of ["worker-app", "worker-site"]) {
       const agent = api.agents.find((a) => a.metadata.bbs_handle === h)!.params!;
       expect(agent.model).toBe("claude-sonnet-5-5");
       expect(agent.mcp_servers).toEqual([
@@ -456,7 +462,7 @@ describe("profiles found in the repository", () => {
       expect(logs.join("\n")).toContain(`${h} (claude-sonnet-5-5, 300c)`);
     }
     // A handle that only looks like a worker gets no profile.
-    expect(profilePaths(parseArgs(["--domain", "example.com", "--handle", "worker-x"]), d.readFile)).toEqual({});
+    expect(profilePaths(parseArgs(["--domain", "example.com", "--handle", "workers"]), d.readFile)).toEqual({});
   });
 
   it("lets the per-handle environment variables win over the profile's model and budget", async () => {

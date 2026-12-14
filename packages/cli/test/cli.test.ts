@@ -205,7 +205,7 @@ describe("every verb parses a typical command line (F traceability)", () => {
     [["task", "start-worker", "3"], "bbs_task_start_worker", { task: 3 }],
     [["audit", "--task", "3", "--action", "task_update", "--tail"], "bbs_audit", { task: 3, action: "task_update", tail: true }],
     [["admin", "user", "add", "alice"], "bbs_admin_user_add", { handle: "alice" }],
-    [["admin", "user", "add", "worker-1", "--kind", "agent", "--worker"], "bbs_admin_user_add", { handle: "worker-1", kind: "agent", worker: true }],
+    [["admin", "user", "add", "worker-t", "--kind", "agent", "--worker-topic", "t"], "bbs_admin_user_add", { handle: "worker-t", kind: "agent", worker_topic: "t" }],
     [["admin", "reinstate", "alice", "--coordinator"], "bbs_admin_reinstate", { handle: "alice", coordinator: true }],
     [["admin", "session-handle", "retire", "alice-ab2c"], "bbs_admin_session_handle_retire", { handle: "alice-ab2c" }],
     [["admin", "coordinator", "grant", "alice"], "bbs_admin_coordinator_grant", { handle: "alice" }],

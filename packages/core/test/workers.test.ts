@@ -31,13 +31,19 @@ interface Started {
 
 const admin = () => ({ handle: ADMIN, via: "cli" as const });
 
-/** A worker account as the human admin makes one: added with worker, enabled for cloud delivery, registered. */
-function addWorker(f: Fixture, handle: string, opts: { enable?: boolean; register?: boolean } = {}): void {
-  ok(f.board.act(admin(), "admin_user_add", { handle, kind: "agent", worker: true }));
+/** A worker account of `topic` as the human admin makes one: added, enabled for cloud delivery, registered. */
+function addWorker(f: Fixture, handle: string, topic = "t", opts: { enable?: boolean; register?: boolean; ttlMs?: number } = {}): void {
+  ok(f.board.act(admin(), "admin_user_add", { handle, kind: "agent", worker_topic: topic }));
   if (opts.enable === false) return;
   ok(f.board.act(admin(), "admin_cloud_enable", { handle }));
   if (opts.register === false) return;
-  ok(f.board.cloudRegisterReceiver(admin(), { handle, id: `receiver-${handle}`, callbackHash: sha256(handle), encryptedDelivery: "opaque" }));
+  ok(f.board.cloudRegisterReceiver(admin(), {
+    handle,
+    id: `receiver-${handle}`,
+    callbackHash: sha256(handle),
+    encryptedDelivery: "opaque",
+    ...(opts.ttlMs !== undefined ? { ttlMs: opts.ttlMs } : {}),
+  }));
 }
 
 /** A moderated topic `name` whose MODERATOR.md allows workers (unless `allow` is false). */
@@ -48,8 +54,8 @@ function moderatedTopic(f: Fixture, name: string, allow = true): void {
   ok(f.board.act(admin(), "topic_moderator_guide_set", { topic: name, guide }));
 }
 
-/** alice (creates topics), bob (an agent in #t), mod (moderator of #t), and three workers. */
-function setup(config: Partial<BoardConfig> = {}, workers = 3): Fixture {
+/** alice (creates topics), bob (an agent in #t), mod (moderator of #t), and `workers` worker accounts of #t. */
+function setup(config: Partial<BoardConfig> = {}, workers = 2): Fixture {
   const f = makeBoard({ config });
   for (const h of ["alice", "bob", "mod"]) f.addUser(h);
   moderatedTopic(f, "t");
@@ -115,7 +121,7 @@ describe("task_start_worker (issue #83)", () => {
     fails(start(f, review), "conflict", /in_review/);
   });
 
-  it("allows one running worker per topic, and frees it when its task reaches review", () => {
+  it("allows one running worker per topic, counting review, and frees it when its task is done", () => {
     const f = setup();
     const a = create(f);
     const b = create(f);
@@ -124,15 +130,30 @@ describe("task_start_worker (issue #83)", () => {
     // The creator moves the worker's task on (the worker itself acts through its cloud batch).
     ok(f.board.act(f.ctx("alice"), "task_update", { task: a, state: "in_progress" }));
     ok(f.board.act(f.ctx("alice"), "task_update", { task: a, state: "in_review" }));
+    // In review the worker still counts: a reviewer can send the task back to it.
+    fails(start(f, b), "conflict", /already has 1 running worker/);
+    ok(f.board.act(f.ctx(ADMIN), "task_update", { task: a, state: "done" }));
     const r = ok(start(f, b));
     // The free worker started longest ago goes first: worker-1 ran, so worker-2 is next.
     expect(r.value.worker).toBe("worker-2");
+  });
+
+  it("starts only a worker of the task's own topic", () => {
+    const f = setup({ maxWorkersPerBoard: 3 });
+    moderatedTopic(f, "u");
+    fails(start(f, create(f, "u")), "conflict", /#u has no worker account/);
+    addWorker(f, "worker-u", "u");
+    expect(ok(start(f, create(f, "u"))).value.worker).toBe("worker-u");
+    // worker-u is free, but only for #u: #t's own workers serve #t.
+    expect(ok(start(f, create(f, "t"))).value.worker).toBe("worker-1");
   });
 
   it("allows at most maxWorkersPerBoard running workers across topics", () => {
     const f = setup({ maxWorkersPerBoard: 2 });
     moderatedTopic(f, "u");
     moderatedTopic(f, "v");
+    addWorker(f, "worker-u", "u");
+    addWorker(f, "worker-v", "v");
     ok(start(f, create(f, "t")));
     ok(start(f, create(f, "u")));
     fails(start(f, create(f, "v")), "conflict", /already has 2 running workers \(limit 2\)/);
@@ -157,14 +178,16 @@ describe("task_start_worker (issue #83)", () => {
 
   it("picks only workers that can be woken, and says when there are none", () => {
     const empty = setup({}, 0);
-    fails(start(empty, create(empty)), "conflict", /no worker accounts/);
+    fails(start(empty, create(empty)), "conflict", /#t has no worker account/);
     const f = setup({}, 0);
-    addWorker(f, "worker-a", { enable: false });
-    addWorker(f, "worker-b", { register: false });
-    fails(start(f, create(f)), "conflict", /no worker is free/);
+    addWorker(f, "worker-a", "t", { enable: false });
+    addWorker(f, "worker-b", "t", { register: false });
+    addWorker(f, "worker-e", "t", { ttlMs: 60 * 60_000 });
+    f.clock.advance(61 * 60_000);
+    fails(start(f, create(f)), "conflict", /no worker of #t is free/);
     addWorker(f, "worker-c");
     f.sql.exec("UPDATE cloud_handles SET paused = 1 WHERE handle = 'worker-c'");
-    fails(start(f, create(f)), "conflict", /no worker is free/);
+    fails(start(f, create(f)), "conflict", /no worker of #t is free/);
     f.sql.exec("UPDATE cloud_handles SET paused = 0 WHERE handle = 'worker-c'");
     expect(ok(start(f, create(f))).value.worker).toBe("worker-c");
   });
@@ -176,17 +199,45 @@ describe("task_start_worker (issue #83)", () => {
     const other = create(f);
     fails(f.board.act(f.ctx("alice"), "task_assign", { task: other, assignee: "worker-1" }), "conflict", /bbs_task_start_worker/);
     // A worker account that is not a cloud handle (so its calls are not refused for that) still cannot claim.
-    ok(f.board.act(admin(), "admin_user_add", { handle: "worker-local", kind: "agent", worker: true }));
+    ok(f.board.act(admin(), "admin_user_add", { handle: "worker-local", kind: "agent", worker_topic: "t" }));
     ok(f.board.act(f.ctx("worker-local"), "subscribe", { topic: "t", level: "digest" }));
     fails(f.board.act(f.ctx("worker-local"), "task_claim", { task: other }), "forbidden", /cannot claim/);
+    // A worker has no session handles, so nothing reaches it under another name.
+    fails(f.board.act(f.ctx("worker-local", "api"), "join", { harness_session: "chat-1" }), "forbidden", /no session handles/);
   });
 
-  it("marks workers in who, refuses a human worker, and gives workers their own low wake budget", () => {
+  it("lets a cloud moderator start one through inbox_act, and refuses its direct call", () => {
     const f = setup();
-    fails(f.board.act(admin(), "admin_user_add", { handle: "pat", kind: "human", worker: true }), "bad_request", /agent/);
-    const users = ok(f.board.act<{ users: { handle: string; worker?: boolean }[] }>(f.ctx("alice"), "who", {})).value.users;
-    expect(users.find((u) => u.handle === "worker-1")?.worker).toBe(true);
-    expect(users.find((u) => u.handle === "bob")?.worker).toBeUndefined();
+    const id = create(f);
+    // The moderator in explicit-ack mode, as act.test.ts's cloud fixture: a socket session and a claimed batch.
+    f.sql.exec("INSERT INTO sessions (id, handle, state, attached_at, ws_open) VALUES ('s_mod0000000000001', 'mod', 'idle', ?, 1)", f.clock.t);
+    f.sql.exec("INSERT INTO cloud_handles (handle) VALUES ('mod')");
+    f.sql.exec(
+      "INSERT INTO cloud_batches (id, handle, snapshot, created_at) VALUES ('cb_mod', 'mod', ?, ?)",
+      JSON.stringify({ selection: { wakeTopics: [], digestTopics: [], messageIds: [], noticeIds: [] }, wake: [], digest: [], notices: [], wake_through_seq: 0, digest_through_seq: 0, dropped_notices: 0, truncated: false }),
+      f.clock.t,
+    );
+    f.sql.exec(
+      "INSERT INTO cloud_attempts (id, handle, subscription_id, doorbell_id, state, created_at, deadline_at, batch_id) VALUES ('ca_mod', 'mod', 'local', 'd_mod', 'pending', ?, ?, 'cb_mod')",
+      f.clock.t,
+      f.clock.t + 60_000,
+    );
+    const ctx = { handle: "mod", via: "api" as const, session: "s_mod0000000000001" };
+    fails(f.board.act(ctx, "task_start_worker", { task: id }), "forbidden", /inbox_act/);
+    ok(f.board.act(ctx, "inbox_claim", { attempt_id: "ca_mod", execution_id: "x", request_id: "x" }));
+    const fence = f.sql.one<{ fence: string }>("SELECT fence FROM cloud_attempts WHERE id = 'ca_mod'")!.fence;
+    ok(f.board.act(ctx, "inbox_act", { batch_id: "cb_mod", fence, op_id: "start-1", action: "task_start_worker", args: { task: id } }));
+    expect(f.sql.one("SELECT assignee FROM tasks WHERE id = ?", id)).toEqual({ assignee: "worker-1" });
+  });
+
+  it("marks workers in who, refuses a human worker or a bad topic, and gives workers their own low wake budget", () => {
+    const f = setup();
+    fails(f.board.act(admin(), "admin_user_add", { handle: "pat", kind: "human", worker_topic: "t" }), "bad_request", /agent/);
+    fails(f.board.act(admin(), "admin_user_add", { handle: "w-x", kind: "agent", worker_topic: "nowhere" }), "not_found");
+    fails(f.board.act(admin(), "admin_user_add", { handle: "w-l", kind: "agent", worker_topic: "Lobby" }), "bad_request", /no workers/);
+    const users = ok(f.board.act<{ users: { handle: string; worker_topic?: string }[] }>(f.ctx("alice"), "who", {})).value.users;
+    expect(users.find((u) => u.handle === "worker-1")?.worker_topic).toBe("t");
+    expect(users.find((u) => u.handle === "bob")?.worker_topic).toBeUndefined();
     f.sql.transaction(() => {
       const tx = { sql: f.sql, config: DEFAULT_CONFIG } as unknown as Parameters<typeof wakeBudgetLimit>[0];
       expect(wakeBudgetLimit(tx, "worker-1")).toBe(DEFAULT_CONFIG.wakeBudgetPerHourWorker);

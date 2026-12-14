@@ -1261,14 +1261,14 @@ export const V39_STATEMENTS: readonly string[] = [
 
 /**
  * Version 40 (2026-12-14, issue #83, decided by Curtis on a card 2026-12-13):
- * worker sessions a topic's moderator starts for a task. `users.is_worker`
- * marks an agent account of the worker pool (set when the human admin adds
- * it); `worker_starts` records each start, for the per-task and per-hour
+ * worker sessions a topic's moderator starts for a task. `users.worker_topic`
+ * names the one topic an agent account works in as a worker (set when the
+ * human admin adds it; NULL: not a worker); `worker_starts` records each start, for the per-task and per-hour
  * limits (the audit log holds the rest). No foreign keys and no topic column:
  * a start outlives its task's archiving, and only its count matters.
  */
 export const V40_STATEMENTS: readonly string[] = [
-  `ALTER TABLE users ADD COLUMN is_worker INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE users ADD COLUMN worker_topic TEXT`,
   `CREATE TABLE worker_starts (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     task          INTEGER NOT NULL,

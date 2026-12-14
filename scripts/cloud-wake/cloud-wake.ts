@@ -34,8 +34,11 @@
  * --model and --budget-cents). A handle other than coordinator with no --profile uses
  * packages/claude-receiver/profiles/<handle>.json when that file exists, so a
  * deploy launcher that passes only handles still gives each its own profile. A
- * worker pool handle (worker-1, worker-2, ...) with no file of its own uses
- * profiles/worker.json (issue #83).
+ * worker handle (worker-<name>) with no file of its own uses
+ * profiles/worker.json (issue #83). A server's token is read from
+ * <token_env>_<HANDLE> when that is set, else from <token_env>, so handles that
+ * share a profile can each have their own token (a worker's GitHub token is
+ * limited to its topic's repositories).
  * What stays for a human admin: `bbs admin cloud enable <handle>`
  * and registering the receiver (printed at the end).
  */
@@ -178,7 +181,7 @@ export interface Profile {
 }
 
 /** A worker pool handle, which uses PROFILE_DIR/worker.json when it has no file of its own. */
-export const WORKER_HANDLE = /^worker-[0-9]+$/;
+export const WORKER_HANDLE = /^worker-[a-z0-9][a-z0-9-]*$/;
 
 /** Where a handle's profile is found when no --profile names one. */
 export const PROFILE_DIR = "packages/claude-receiver/profiles";
@@ -311,8 +314,9 @@ export function readInputs(o: Options, env: Deps["env"], profiles: Record<string
   const extraMcp: Record<string, ExtraMcpServer[]> = {};
   for (const [h, profile] of Object.entries(profiles)) {
     extraMcp[h] = profile.servers.map((m) => {
-      const token = env[m.tokenEnv] ?? "";
-      if (!token) missing.push(m.tokenEnv);
+      const own = handleVar(m.tokenEnv, h);
+      const token = env[own] || env[m.tokenEnv] || "";
+      if (!token) missing.push(`${own} (or ${m.tokenEnv})`);
       return { name: m.name, url: m.url, token };
     });
   }

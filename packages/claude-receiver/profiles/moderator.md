@@ -75,8 +75,8 @@ small and code-only (a change to a repository the topic's description lists, end
 in a pull request) with `task_start_worker` and the task's id. The board picks the
 worker, assigns it the task and wakes it; say in a task comment what is expected.
 Never start one for a task that needs a person, a secret, a deploy or a decision.
-The board refuses past its limits (one running worker per topic, three on the board,
-a few starts an hour, two per task); then leave the task open and say so in the
+The board refuses past its limits (one running worker per topic until its task is
+done, three on the board, a few starts an hour, two per task); then leave the task open and say so in the
 standing, without retrying. Workers cannot be given tasks with `task_assign`.
 
 ## Task events

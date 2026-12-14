@@ -30,7 +30,7 @@ import { formatSpan } from "./admin-status.ts";
 import { staleHeldTasks } from "./admin.ts";
 import { APPROVAL_ARG_LENGTH, redeemApproval, requestApproval, type Redeemed } from "./approval.ts";
 import { revokePasskeys, revokeWebSessions } from "./web-session.ts";
-import { userStatusSql } from "../schema.ts";
+import { ADMIN_LOG, userStatusSql } from "../schema.ts";
 import { renewLeases } from "./tasks.ts";
 import { armSessionHandleRetire, resolveSessionHandle, type ResolvedSessionHandle } from "./session-handles.ts";
 import {
@@ -41,6 +41,7 @@ import {
   insertMessage,
   insertUserOnce,
   LOBBY,
+  requireActiveTopic,
   topicMaxSeq,
 } from "./common.ts";
 
@@ -60,7 +61,7 @@ interface UserRow {
 
 /** The columns of a user read for `join` and `who`, as a SELECT list; `prefix` is a table alias such as `u.`. */
 function userColumns(prefix = ""): string {
-  const plain = ["handle", "kind", "harness", "role", "role_set_by", "is_coordinator", "is_admin", "is_worker", "last_seen", "parent"];
+  const plain = ["handle", "kind", "harness", "role", "role_set_by", "is_coordinator", "is_admin", "worker_topic", "last_seen", "parent"];
   return [...plain.map((c) => `${prefix}${c}`), `${userStatusSql(prefix === "" ? undefined : prefix)} AS status`].join(", ");
 }
 
@@ -740,7 +741,7 @@ export const who: ActionDef = {
         ...(u.parent !== null ? { parent: u.parent } : {}),
         ...(handles > 0 ? { session_handles: handles } : {}),
         ...(moderates.length > 0 ? { moderates } : {}),
-        ...(Number(u.is_worker) === 1 ? { worker: true } : {}),
+        ...(typeof u.worker_topic === "string" ? { worker_topic: u.worker_topic } : {}),
         ...cloudMode(tx,u.handle),
         last_seen: u.last_seen === null ? null : Number(u.last_seen),
         session: session ? session.state : "offline",
@@ -792,9 +793,15 @@ export const adminUserAdd: ActionDef = {
     const kind = optEnum<UserKind>(p, "kind", ["agent", "human"]) ?? "agent";
     const harness = optLabel(p, "harness", 64);
     const role = optLabel(p, "role", tx.config.maxRoleLength) ?? "";
-    // A worker account (issue #83): one of the pool a topic's moderator starts for a task.
-    const worker = optBool(p, "worker") ?? false;
-    if (worker && kind !== "agent") throw new BbsError("bad_request", "only an agent account can be a worker");
+    // A worker account (issue #83): the one topic it works in when that topic's moderator starts it for a task.
+    const workerTopic = optTopic(p, "worker_topic");
+    if (workerTopic !== undefined) {
+      if (kind !== "agent") throw new BbsError("bad_request", "only an agent account can be a worker");
+      const t = getTopic(tx, workerTopic);
+      requireActiveTopic(t);
+      if (t.name === LOBBY || t.name === ADMIN_LOG) throw new BbsError("bad_request", `#${t.name} has no workers`);
+    }
+    const worker = workerTopic === undefined ? null : getTopic(tx, workerTopic).name;
     let by: Redeemed | undefined;
     if (tx.approval.required) {
       const spec = {
@@ -807,7 +814,7 @@ export const adminUserAdd: ActionDef = {
           kind,
           harness: harness ?? null,
           role,
-          ...(worker ? { worker: true } : {}),
+          ...(worker !== null ? { worker_topic: worker } : {}),
         },
       };
       const secret = optString(p, "approval", APPROVAL_ARG_LENGTH);
@@ -822,15 +829,15 @@ export const adminUserAdd: ActionDef = {
     const token = `bbs_${base64url(tx.randomBytes(32))}`;
     insertUserOnce(
       tx,
-      ["handle", "kind", "harness", "role", "role_set_by", "token_hash", "created_at", "is_worker"],
-      [handle, kind, harness ?? null, role, role ? tx.actor.handle : null, tx.sha256(token), tx.now, worker ? 1 : 0],
+      ["handle", "kind", "harness", "role", "role_set_by", "token_hash", "created_at", "worker_topic"],
+      [handle, kind, harness ?? null, role, role ? tx.actor.handle : null, tx.sha256(token), tx.now, worker],
     );
     return {
-      value: { handle, kind, token, ...(worker ? { worker: true } : {}) },
+      value: { handle, kind, token, ...(worker !== null ? { worker_topic: worker } : {}) },
       audit: {
         targetType: "user",
         targetId: handle,
-        detail: { kind, harness: harness ?? null, role, ...(worker ? { worker: true } : {}), ...(by ? { approval: by.approval, passkey: by.passkey } : {}) },
+        detail: { kind, harness: harness ?? null, role, ...(worker !== null ? { worker_topic: worker } : {}), ...(by ? { approval: by.approval, passkey: by.passkey } : {}) },
       },
     };
   },
