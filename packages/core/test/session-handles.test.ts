@@ -1188,7 +1188,7 @@ describe("/mcp with a static token makes no session handle (review, medium)", ()
   });
 });
 
-describe("review of a task is between tokens (issue #87, issue #98)", () => {
+describe("verifying a task is between handles, not tokens (Curtis, 2026-12-15)", () => {
   function inReview(f: Fixture, creator: CallContext, submitter: CallContext): number {
     const task = ok(f.board.act<{ task: { id: number } }>(creator, "task_create", { topic: "t", title: "work" })).value.task.id;
     ok(f.board.act(submitter, "task_claim", { task }));
@@ -1197,26 +1197,31 @@ describe("review of a task is between tokens (issue #87, issue #98)", () => {
     return task;
   }
 
-  it("a handle of the submitter's token cannot approve; a handle of another token can", () => {
+  it("the submitter closes without verifying; a sibling handle of its token verifies", () => {
     const f = world();
     const one = joinHs(f, "p", "hs-one");
     const two = joinHs(f, "p", "hs-two");
     for (const s of [one, two]) subscribe(f, "p", s, "digest");
     const submit = as("p", one.session);
     const task = inReview(f, as("p", two.session), submit);
-    fails(f.board.act(submit, "task_update", { task, state: "done" }), "forbidden", /cannot approve/);
-    const sibling = fails(f.board.act(as("p", two.session), "task_update", { task, state: "done" }), "forbidden", /another handle of your token/);
-    expect(sibling.error.message).toMatch(/another agent, a coordinator or a person/i);
-    ok(f.board.act(as("boss"), "task_update", { task, state: "done" }));
+    ok(f.board.act(submit, "task_update", { task, state: "done" }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", task)).toEqual({ verified_by: null });
+    const own = fails(f.board.act(submit, "task_verify", { task }), "forbidden", /is yours/);
+    expect(own.error.message).toMatch(/another agent, a coordinator or a person/i);
+    ok(f.board.act(as("p", two.session), "task_verify", { task }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", task)).toEqual({ verified_by: two.handle });
   });
 
-  it("a coordinator token cannot approve its own session handle's task; a person always may", () => {
+  it("a coordinator token may verify its session handle's work, which is another agent; a person always may", () => {
     const f = world();
     const mine = joinHs(f, "boss", "hs-boss");
     subscribe(f, "boss", mine, "digest");
     const task = inReview(f, as("a"), as("boss", mine.session));
-    fails(f.board.act(as("boss"), "task_update", { task, state: "done" }), "forbidden", /cannot approve/);
-    ok(f.board.act(f.ctx(ADMIN, "cli"), "task_update", { task, state: "done" }));
+    ok(f.board.act(as("boss"), "task_update", { task, state: "done" }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", task)).toEqual({ verified_by: "boss" });
+    const again = inReview(f, as("a"), as("boss", mine.session));
+    ok(f.board.act(f.ctx(ADMIN, "cli"), "task_update", { task: again, state: "done" }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", again)).toEqual({ verified_by: ADMIN });
   });
 
   it("an assignee that is a session handle cannot approve its own review, and a coordinator of another token can", () => {

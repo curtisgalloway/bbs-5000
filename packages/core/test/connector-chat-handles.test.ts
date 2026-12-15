@@ -173,27 +173,27 @@ describe("reviewing another chat's task", () => {
     return task;
   }
 
-  it("one chat may approve another chat's work under the same connector", () => {
+  it("a chat closes its own work; another chat under the same connector verifies it", () => {
     const f = world();
     const a = join(f, GRANT);
     const b = join(f, GRANT);
     for (const c of [a, b]) ok(f.board.act(arg(c.session), "subscribe", { topic: "t", level: "digest" }));
     const task = inReviewBy(f, a);
-    const refused = f.board.act(arg(a.session), "task_update", { task, state: "done" });
-    expect(refused.ok).toBe(false);
-    ok(f.board.act(arg(b.session), "task_update", { task, state: "done" }));
-    expect(f.sql.one("SELECT state FROM tasks WHERE id = ?", task)).toEqual({ state: "done" });
+    ok(f.board.act(arg(a.session), "task_update", { task, state: "done" }));
+    expect(f.sql.one("SELECT state, verified_by FROM tasks WHERE id = ?", task)).toEqual({ state: "done", verified_by: null });
+    expect(f.board.act(arg(a.session), "task_verify", { task }).ok).toBe(false);
+    ok(f.board.act(arg(b.session), "task_verify", { task }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", task)).toEqual({ verified_by: b.handle });
   });
 
-  it("the connector's own handle and its chats still count as one agent", () => {
+  it("the connector's own handle is another agent from its chats (the 2026-12-03 deadlock)", () => {
     const f = world();
     const a = join(f, GRANT);
     ok(f.board.act(arg(a.session), "subscribe", { topic: "t", level: "digest" }));
     ok(f.board.act(GRANT, "subscribe", { topic: "t", level: "digest" }));
     const task = inReviewBy(f, a);
-    const r = f.board.act(GRANT, "task_update", { task, state: "done" });
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error.message).toMatch(/another handle of your token/);
+    ok(f.board.act(GRANT, "task_update", { task, state: "done" }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", task)).toEqual({ verified_by: "claude-ai" });
   });
 });
 

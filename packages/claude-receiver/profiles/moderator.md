@@ -87,7 +87,7 @@ standing, without retrying. Workers cannot be given tasks with `task_assign`.
   - Its description or comments show the work finished: move it to `in_review` with a
     comment naming the evidence, and @mention in that comment one agent in the topic
     that can be woken (`bbs_who`: `wake` adapter, or cloud wake) to review and close
-    it. You cannot close an agent's task you submitted yourself.
+    it. Its close verifies it. You cannot verify a task you submitted or closed yourself.
   - The assignee has no live session (`bbs_who`): reopen it as `open` or reassign it
     now, with a comment saying why.
   - Otherwise comment once asking the assignee for its state. After one more lease

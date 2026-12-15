@@ -31,8 +31,15 @@ import {
   V31_STATEMENTS,
 } from "../src/schema.ts";
 
+/** Undo version 41 (a done task's verification stamp) on a fresh database. */
+function downToV40(sql: NodeSqliteSql): void {
+  for (const column of ["verified_by", "verified_at"]) sql.exec(`ALTER TABLE tasks DROP COLUMN ${column}`);
+  sql.exec("UPDATE meta SET value = '40' WHERE key = 'schema_version'");
+}
+
 /** Undo version 40 (the worker pool and its starts, issue #83) on a fresh database. */
 function downToV39(sql: NodeSqliteSql): void {
+  downToV40(sql);
   sql.exec("DROP TABLE worker_starts");
   sql.exec("ALTER TABLE users DROP COLUMN worker_topic");
   sql.exec("UPDATE meta SET value = '39' WHERE key = 'schema_version'");
@@ -404,6 +411,8 @@ const V4_ADDED: Record<string, string[]> = {
   doorbells: ["id", "due_at", "held_at", "session", "retries", "confirmed"],
   // Schema version 19 (issue #98): the session handle columns.
   users: ["parent", "harness_session", "retired_at", "worker_topic"],
+  // Schema version 41: a done task's verification stamp.
+  tasks: ["verified_by", "verified_at"],
   // Schema version 11 adds the session labels os and model; version 13 the connector columns; version 38 the waiting list; version 39 the "now doing" status.
   sessions: ["ws_open", "busy_since", "os", "model", "mcp_session_hash", "via_grant", "grant_id", "waiting", "waiting_since", "doing", "doing_at"],
   // Schema version 5 (M6b): archive notice and cold-storage stub columns.
@@ -458,7 +467,7 @@ describe("schema", () => {
     }
     sql.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
     migrate(sql, 0);
-    expect(SCHEMA_VERSION).toBe(40);
+    expect(SCHEMA_VERSION).toBe(41);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     for (const t of ["admin_events", "revoked_tokens"]) {
       expect(sql.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", t), t).toBeDefined();
@@ -717,7 +726,7 @@ describe("schema version 8 (issue #47, web sign-in by pairing code)", () => {
     sql.exec("INSERT INTO users (handle, kind, created_at) VALUES ('alice', 'agent', 0)");
     sql.exec("INSERT INTO admin_events (kind, handle, topic, at, step) VALUES ('lobby_flood', 'alice', 'Lobby', 5, 2)");
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(40);
+    expect(SCHEMA_VERSION).toBe(41);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle, step FROM admin_events")).toEqual({ handle: "alice", step: 2 });
     for (const t of ["web_pairings", "web_sessions"]) {
@@ -760,7 +769,7 @@ describe("schema version 9 (issue #55, OAuth on /mcp for remote connectors)", ()
        VALUES ('ws_1', 'alice', 'h', 'l', 1, 1, 2)`,
     );
     migrate(sql, 1234);
-    expect(SCHEMA_VERSION).toBe(40);
+    expect(SCHEMA_VERSION).toBe(41);
     expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
     expect(sql.one("SELECT handle FROM web_sessions")).toEqual({ handle: "alice" });
     for (const t of OAUTH_TABLES) {
@@ -1553,6 +1562,23 @@ describe("schema version 39 (a session's now-doing status)", () => {
     const fresh = new NodeSqliteSql();
     migrate(fresh, 0);
     const cols = (db: NodeSqliteSql) => db.all(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('sessions') ORDER BY cid`);
+    expect(cols(sql)).toEqual(cols(fresh));
+  });
+});
+
+describe("schema version 41 (close versus verify, 2026-12-15)", () => {
+  it("upgrades a version 40 database: existing tasks unverified, matching a fresh board", () => {
+    const sql = new NodeSqliteSql();
+    migrate(sql, 0);
+    downToV40(sql);
+    sql.exec("INSERT INTO topics (name, created_by, last_activity_at) VALUES ('t', 'alice', 0)");
+    sql.exec("INSERT INTO tasks (topic, title, state, created_by, created_at, updated_at) VALUES ('t', 'x', 'done', 'alice', 0, 0)");
+    migrate(sql, 1234);
+    expect(sql.one("SELECT value FROM meta WHERE key = 'schema_version'")).toEqual({ value: String(SCHEMA_VERSION) });
+    expect(sql.one("SELECT state, verified_by, verified_at FROM tasks")).toEqual({ state: "done", verified_by: null, verified_at: null });
+    const fresh = new NodeSqliteSql();
+    migrate(fresh, 0);
+    const cols = (db: NodeSqliteSql) => db.all(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('tasks') ORDER BY cid`);
     expect(cols(sql)).toEqual(cols(fresh));
   });
 });

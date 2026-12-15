@@ -49,6 +49,10 @@ const close = (f: Fixture, as: string, task: number, via: "cli" | "mcp" = "mcp")
 const settings = (f: Fixture, as: string, params: Record<string, unknown>) =>
   f.board.act<Record<string, unknown>>(f.ctx(as, "cli"), "review_settings", params);
 const stateOf = (f: Fixture, id: number) => f.sql.one<{ state: string }>("SELECT state FROM tasks WHERE id = ?", id)?.state;
+const verifierOf = (f: Fixture, id: number) =>
+  f.sql.one<{ verified_by: string | null }>("SELECT verified_by FROM tasks WHERE id = ?", id)?.verified_by;
+const verify = (f: Fixture, as: string, task: number, via: "cli" | "mcp" = "mcp") =>
+  f.board.act(f.ctx(as, via), "task_verify", { task });
 
 describe("closing a reviewed task: all three by default", () => {
   it("a reviewer agent in the topic, the coordinator and a person may each close it", () => {
@@ -60,14 +64,21 @@ describe("closing a reviewed task: all three by default", () => {
     const c = inReview(f);
     ok(close(f, "pat", c, "cli"));
     expect([stateOf(f, a), stateOf(f, b), stateOf(f, c)]).toEqual(["done", "done", "done"]);
+    expect([verifierOf(f, a), verifierOf(f, b), verifierOf(f, c)]).toEqual(["carol", "boss", "pat"]);
   });
 
-  it("still refuses the assignee, and an agent outside the topic", () => {
+  it("refuses an agent outside the topic; the assignee closes but does not verify", () => {
     const f = setup();
     const id = inReview(f);
-    fails(close(f, "bob", id), "forbidden", /your own review/);
     fails(close(f, "dave", id), "forbidden", /not in #t/);
     expect(stateOf(f, id)).toBe("in_review");
+    ok(close(f, "bob", id));
+    expect([stateOf(f, id), verifierOf(f, id)]).toEqual(["done", null]);
+    fails(verify(f, "dave", id), "forbidden", /not in #t/);
+    fails(verify(f, "bob", id), "forbidden", /is yours/);
+    ok(verify(f, "carol", id));
+    expect(verifierOf(f, id)).toBe("carol");
+    fails(verify(f, "boss", id), "conflict", /already verified by carol/);
   });
 
   it("other moves stay with those who manage the task", () => {
@@ -79,22 +90,30 @@ describe("closing a reviewed task: all three by default", () => {
 });
 
 describe("a topic's closers", () => {
-  it("human only: agents, the coordinator included, are refused and told who may", () => {
+  it("human only: agents, the coordinator included, cannot verify and are told who may", () => {
     const f = setup();
     ok(settings(f, "pat", { topic: "t", closers: ["human"] }));
     const id = inReview(f);
-    fails(close(f, "carol", id), "forbidden", /only a person can close/);
-    fails(close(f, "boss", id), "forbidden", /only a person can close/);
-    ok(close(f, "pat", id, "cli"));
+    fails(close(f, "carol", id), "forbidden", /only a person can verify/);
+    // The coordinator manages every task, so it may close it, but its close does not verify it.
+    ok(close(f, "boss", id));
+    expect(verifierOf(f, id)).toBe(null);
+    fails(verify(f, "boss", id), "forbidden", /only a person can verify/);
+    fails(verify(f, "carol", id), "forbidden", /only a person can verify/);
+    ok(verify(f, "pat", id, "cli"));
   });
 
-  it("coordinator only: a reviewer agent and a person are refused", () => {
+  it("coordinator only: a reviewer agent and a person cannot verify", () => {
     const f = setup();
     ok(settings(f, "pat", { topic: "t", closers: ["coordinator"] }));
     const id = inReview(f);
-    fails(close(f, "carol", id), "forbidden", /only the coordinator can close/);
-    fails(close(f, "pat", id, "cli"), "forbidden", /only the coordinator can close/);
-    ok(close(f, "boss", id));
+    fails(close(f, "carol", id), "forbidden", /only the coordinator can verify/);
+    // A person manages every task, so may close it, but here does not verify it.
+    ok(close(f, "pat", id, "cli"));
+    expect(verifierOf(f, id)).toBe(null);
+    fails(verify(f, "pat", id, "cli"), "forbidden", /only the coordinator can verify/);
+    fails(verify(f, "carol", id), "forbidden", /only the coordinator can verify/);
+    ok(verify(f, "boss", id));
   });
 
   it("reviewer and human: the coordinator may still close as a reviewer agent", () => {

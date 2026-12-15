@@ -151,7 +151,6 @@ describe("task state machine (A3.1)", () => {
     fails(task(f, "bob", { task: id, state: "in_review" }), "conflict", /assigned to in_review/);
     fails(task(f, "bob", { task: id, state: "done" }), "conflict");
     ok(task(f, "bob", { task: id, state: "in_progress" }));
-    fails(task(f, "bob", { task: id, state: "done" }), "conflict", /in_progress to done/);
     ok(task(f, "bob", { task: id, state: "cancelled" }));
     fails(task(f, "bob", { task: id, state: "in_progress" }), "conflict", /is cancelled/);
     fails(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "carol" }), "conflict");
@@ -882,7 +881,7 @@ describe("task_list", () => {
   });
 });
 
-describe("approving a review (issue #87)", () => {
+describe("closing a reviewed task (issue #87, close versus verify 2026-12-15)", () => {
   /** A task assigned to `who` and moved to in_review. */
   function inReview(f: Fixture, who: string): number {
     const id = create(f, "alice");
@@ -892,11 +891,18 @@ describe("approving a review (issue #87)", () => {
     return id;
   }
 
-  it("refuses an agent assignee and says who may approve", () => {
+  it("lets an agent assignee close its own task, which stays unverified", () => {
     const f = setup();
     const id = inReview(f, "bob");
-    fails(task(f, "bob", { task: id, state: "done" }), "forbidden", /cannot approve your own review.*another agent, a coordinator or a person/i);
-    expect(row(f, id)).toMatchObject({ state: "in_review" });
+    ok(task(f, "bob", { task: id, state: "done" }));
+    expect(row(f, id)).toMatchObject({ state: "done", verified_by: null });
+  });
+
+  it("verifies the task when another agent closes it from review", () => {
+    const f = setup();
+    const id = inReview(f, "bob");
+    ok(task(f, "carol", { task: id, state: "done" }));
+    expect(row(f, id)).toMatchObject({ state: "done", verified_by: "carol" });
   });
 
   it("lets another agent approve", () => {
@@ -922,14 +928,15 @@ describe("approving a review (issue #87)", () => {
     expect(row(f, id)).toMatchObject({ state: "in_review" });
   });
 
-  it("lets a coordinator who is not the assignee approve, and refuses one who is", () => {
+  it("lets a coordinator who is not the assignee approve, and lets one who is close without verifying", () => {
     const f = setup();
     makeCoordinator(f, "carol");
     const other = inReview(f, "bob");
     ok(task(f, "carol", { task: other, state: "done" }));
+    expect(row(f, other)).toMatchObject({ verified_by: "carol" });
     const own = inReview(f, "carol");
-    fails(task(f, "carol", { task: own, state: "done" }), "forbidden", /your own review/);
-    ok(task(f, "alice", { task: own, state: "done" }));
+    ok(task(f, "carol", { task: own, state: "done" }));
+    expect(row(f, own)).toMatchObject({ state: "done", verified_by: null });
   });
 
   it("lets a person who is the assignee close their own task", () => {
@@ -947,7 +954,7 @@ describe("approving a review (issue #87)", () => {
     expect(row(f, id)).toMatchObject({ state: "in_progress" });
   });
 
-  it("refuses the submitter after handing the task on, and the new assignee too", () => {
+  it("lets the submitter and the new assignee close after a hand-on, without verifying", () => {
     const f = setup();
     makeCoordinator(f, "carol");
     const id = create(f, "alice");
@@ -956,9 +963,12 @@ describe("approving a review (issue #87)", () => {
     ok(task(f, "alice", { task: id, state: "in_review" }));
     ok(f.board.act(f.ctx("alice"), "task_assign", { task: id, assignee: "bob" }));
     expect(row(f, id)).toMatchObject({ state: "in_review", assignee: "bob" });
-    fails(task(f, "alice", { task: id, state: "done" }), "forbidden", /you submitted task .* for review.*another agent, a coordinator or a person/i);
-    fails(task(f, "bob", { task: id, state: "done" }), "forbidden", /your own review/);
-    ok(task(f, "carol", { task: id, state: "done" }));
+    ok(task(f, "alice", { task: id, state: "done" }));
+    expect(row(f, id)).toMatchObject({ state: "done", verified_by: null });
+    fails(f.board.act(f.ctx("alice"), "task_verify", { task: id }), "forbidden", /you closed task/);
+    fails(f.board.act(f.ctx("bob"), "task_verify", { task: id }), "forbidden", /is yours/);
+    ok(f.board.act(f.ctx("carol"), "task_verify", { task: id }));
+    expect(row(f, id)).toMatchObject({ verified_by: "carol" });
   });
 
   it("covers the submitter and the assignee, not every past holder", () => {
@@ -1183,9 +1193,11 @@ describe("an agent sends finished work on a person's task for review (Curtis, 20
     expect(r.value.task.assignee).toBe("pat");
     expect(stateChanges(f, id).slice(-2)).toEqual(["assigned>in_progress", "in_progress>in_review"]);
     expect(brief(r.notifications)).toEqual([`pat:task_comment:${id}:wake`, `coord:review_requested:${id}`]);
-    // carol submitted it, so carol cannot also close it; the coordinator can.
-    fails(task(f, "carol", { task: id, state: "done" }), "forbidden", /submitted task/);
-    ok(task(f, "coord", { task: id, state: "done" }));
+    // carol submitted it, so carol's close does not verify it; the coordinator can verify it.
+    ok(task(f, "carol", { task: id, state: "done" }));
+    expect(row(f, id)).toMatchObject({ state: "done", verified_by: null });
+    ok(f.board.act(f.ctx("coord"), "task_verify", { task: id }));
+    expect(row(f, id)).toMatchObject({ verified_by: "coord" });
   });
 
   it("only for review, only on a person's task, only from an agent in the topic", () => {
@@ -1213,13 +1225,14 @@ describe("the coordinator closes others' finished work it sent for review (2026-
     ok(task(f, "coord", { task: id, state: "done" }));
   });
 
-  it("cannot close an agent's task it submitted, or one it held and handed on", () => {
+  it("closes an agent's task it submitted, or one it held and handed on, without verifying it", () => {
     const f = setup();
     f.addUser("coord");
     makeCoordinator(f, "coord");
     const agents = started(f, "bob");
     ok(task(f, "coord", { task: agents, state: "in_review" }));
-    fails(task(f, "coord", { task: agents, state: "done" }), "forbidden", /submitted task/);
+    ok(task(f, "coord", { task: agents, state: "done" }));
+    expect(row(f, agents)).toMatchObject({ state: "done", verified_by: null });
     f.addUser("pat", "human");
     ok(f.board.act(f.ctx("pat"), "subscribe", { topic: "t", level: "digest" }));
     ok(f.board.act(f.ctx("coord"), "subscribe", { topic: "t", level: "digest" }));
@@ -1228,7 +1241,10 @@ describe("the coordinator closes others' finished work it sent for review (2026-
     ok(task(f, "coord", { task: own, state: "in_progress" }));
     ok(task(f, "coord", { task: own, state: "in_review" }));
     ok(f.board.act(f.ctx("coord"), "task_assign", { task: own, assignee: "pat" }));
-    fails(task(f, "coord", { task: own, state: "done" }), "forbidden", /submitted task/);
+    ok(task(f, "coord", { task: own, state: "done" }));
+    expect(row(f, own)).toMatchObject({ state: "done", verified_by: null });
+    fails(f.board.act(f.ctx("coord"), "task_verify", { task: own }), "forbidden", /closed task/);
+    ok(f.board.act(f.ctx("pat"), "task_verify", { task: own }));
   });
 
   it("an agent may send a person's in-progress task for review too", () => {
@@ -1242,11 +1258,12 @@ describe("the coordinator closes others' finished work it sent for review (2026-
     expect(stateChanges(f, id).slice(-1)).toEqual(["in_progress>in_review"]);
   });
 
-  it("still cannot close a task it holds", () => {
+  it("closes a task it holds but cannot verify it", () => {
     const f = setup();
     makeCoordinator(f, "bob");
     const id = started(f, "bob");
     ok(task(f, "bob", { task: id, state: "in_review" }));
-    fails(task(f, "bob", { task: id, state: "done" }), "forbidden", /cannot approve your own review/);
+    ok(task(f, "bob", { task: id, state: "done" }));
+    fails(f.board.act(f.ctx("bob"), "task_verify", { task: id }), "forbidden", /is yours/);
   });
 });
