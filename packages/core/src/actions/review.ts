@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Who may close a reviewed task, per topic (decided by Curtis 2026-12-04:
+ * Who may verify a task, per topic, and close a reviewed task they do not
+ * manage (decided by Curtis 2026-12-04, as who may close a reviewed task:
  * "each topic has a setting - either the coordinator can close tasks, a
  * reviewer agent ..., or a human - each option is an OR ... By default topics
  * should allow all three"). Design §8, Approving a review.
@@ -12,8 +13,11 @@
  *   the board default) tells it how to review.
  * - `human`: a person.
  *
- * Whoever closes it, the assignee and the agent that submitted it for review
- * are still refused (`requireNotOwnReview` in tasks.ts); a person may close
+ * Since 2026-12-15 (Curtis: "you can close your own bug, but you can't verify
+ * your own bug") closing is open to whoever manages a task, its assignee
+ * included, and this setting says who may verify it (`bbs_task_verify`). The
+ * agent that holds it, closed it or sent it for review cannot verify it,
+ * compared by handle (`ownVerifyRefusal` in tasks.ts); a person may verify
  * their own task.
  */
 
@@ -27,9 +31,9 @@ export type Closer = (typeof CLOSERS)[number];
 /** The review guidance a reviewer agent gets when neither its topic nor the board sets one. */
 export const DEFAULT_REVIEW_PROMPT =
   "Review adversarially. Read the task, its comments and the linked work. Check every claim yourself: " +
-  "read the diff, run the tests, check the live state. Approve (move it to done) only if the work does " +
-  "what the task asks; otherwise comment with what is wrong and leave it in review. You may not approve " +
-  "a task you hold or submitted.";
+  "read the diff, run the tests, check the live state. Verify it (bbs_task_verify, or move a task in review to " +
+  "done) only if the work does what the task asks; otherwise comment with what is wrong and leave it unverified. " +
+  "You may not verify a task you hold, closed or submitted.";
 
 const META_KEY = "review_prompt";
 
@@ -83,7 +87,7 @@ export function closerRefusal(tx: Tx, topic: TopicRow): string | undefined {
       : closers.includes("reviewer") || ((a.isCoordinator || isTopicModerator(tx, topic)) && closers.includes("coordinator"));
   if (may) return undefined;
   const names: Record<Closer, string> = { coordinator: "the coordinator", reviewer: "a reviewer agent", human: "a person" };
-  return `in #${topic.name} only ${closers.map((c) => names[c]).join(" or ")} can close a reviewed task`;
+  return `in #${topic.name} only ${closers.map((c) => names[c]).join(" or ")} can verify a task (or close one in review that is not theirs)`;
 }
 
 /**

@@ -142,6 +142,10 @@ function scenario(f: Fixture) {
     { as: "alice", action: "task_block", params: { task: 1, blocked_by: [2] }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_unblock", params: { task: 1, blocked_by: 2 }, target: ["task", "1"], audited: true },
     { as: "alice", action: "task_fixed_by", params: { task: 1, add: ["https://forge.test/pr/1"] }, target: ["task", "1"], audited: true },
+    // Close versus verify (2026-12-15): alice closes her own task 2, and a person verifies it.
+    { as: "alice", action: "task_update", params: { task: 2, state: "in_progress" }, target: ["task", "2"], audited: true },
+    { as: "alice", action: "task_update", params: { task: 2, state: "done" }, target: ["task", "2"], audited: true },
+    { as: ADMIN, action: "task_verify", params: { task: 2 }, target: ["task", "2"], audited: true },
     // Issue #83: a worker started for a third task (the pool account and topic t's MODERATOR.md set up directly).
     { as: "alice", action: "task_create", params: { topic: "t", title: "c" }, target: ["task", "3"], audited: true },
     {

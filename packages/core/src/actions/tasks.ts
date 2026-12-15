@@ -85,7 +85,7 @@ const FINISHED: readonly TaskState[] = ["done", "cancelled"];
 const UPDATE_TRANSITIONS: Readonly<Record<TaskState, readonly TaskState[]>> = {
   open: [],
   assigned: ["in_progress"],
-  in_progress: ["in_review"],
+  in_progress: ["in_review", "done"],
   blocked: [],
   in_review: ["done", "in_progress"],
   done: [],
@@ -105,6 +105,8 @@ export interface TaskRow {
   lease_expires_at: number | null;
   created_at: number;
   updated_at: number;
+  verified_by: string | null;
+  verified_at: number | null;
   [key: string]: unknown;
 }
 
@@ -155,17 +157,19 @@ function requireUnfinished(task: TaskRow): void {
  * coordinator, the moderator of its topic, or a person. (Assigning, claiming and commenting are open to
  * anyone in the topic, per design §8.)
  */
-function requireManager(tx: Tx, task: TaskRow): void {
+function isManager(tx: Tx, task: TaskRow): boolean {
   const a = tx.actor;
-  if (
+  return (
     a.handle === task.assignee ||
     a.handle === task.created_by ||
     a.isCoordinator ||
     a.kind === "human" ||
     isTopicModerator(tx, getTopic(tx, task.topic))
-  ) {
-    return;
-  }
+  );
+}
+
+function requireManager(tx: Tx, task: TaskRow): void {
+  if (isManager(tx, task)) return;
   throw denied(
     `only the assignee, the creator, a coordinator, the topic's moderator or a person can change task ${task.id}`,
   );
@@ -256,7 +260,7 @@ export class Notices {
   /**
    * Whether `moderator`'s token is the token of the task's holder (`skip`) or,
    * for a review request, of whoever submitted it for review (compared by
-   * token, as `requireNotOwnReview` does).
+   * token; verifying compares handles since 2026-12-15, `ownVerifyRefusal`).
    */
   holdsOrSubmitted(moderator: string, reason: TaskNoticeReason, task: TaskRow, skip: string | null): boolean {
     const mine = tokenOf(this.#tx, moderator);
@@ -423,7 +427,7 @@ export function cancelForArchive(
  * Tell the coordinators that a task in review may be ready to close (`review_requested`), when its topic
  * lets a coordinator close reviewed tasks. The copy rings a coordinator like its other notices, so a
  * cloud-woken coordinator starts. Nothing is recorded when there is no coordinator: unlike a stale lease,
- * a review with nobody to tell is not news. The assignee is skipped (it cannot close its own task).
+ * a review with nobody to tell is not news. The assignee is skipped (its own close would not verify it).
  */
 /**
  * Tell every user a task comment @mentions, as a post's @mention does: it rings an agent (an adapter
@@ -710,6 +714,8 @@ function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
     updated_at: Number(t.updated_at),
     blocked_by: blockersOf(tx, Number(t.id)),
     fixed_by: linksOf(tx, Number(t.id)),
+    verified_by: t.verified_by ?? null,
+    verified_at: t.verified_at === null || t.verified_at === undefined ? null : Number(t.verified_at),
   };
 }
 
@@ -1081,7 +1087,8 @@ export const taskStartWorker: ActionDef = {
 
 /**
  * The token a handle acts under: a session handle's parent, else the handle
- * itself (issue #98). Review is between credentials, not handles.
+ * itself (issue #98). Used to route moderator notices; verifying a task compares
+ * handles, not tokens (2026-12-15).
  */
 function tokenOf(tx: Tx, handle: string | null | undefined): string | undefined {
   if (handle === null || handle === undefined) return undefined;
@@ -1090,39 +1097,9 @@ function tokenOf(tx: Tx, handle: string | null | undefined): string | undefined 
 }
 
 /**
- * Whether `handle` is a connector chat's handle: a session handle that joined
- * through a connector approval (design §4, Session handles, item 11). Board
- * sessions are never deleted, so this holds after the chat goes idle.
- */
-function isConnectorChat(tx: Tx, handle: string): boolean {
-  return (
-    tx.sql.one(
-      `SELECT 1 AS x FROM users u JOIN sessions s ON s.handle = u.handle
-       WHERE u.handle = ? AND u.parent IS NOT NULL AND s.via_grant = 1 LIMIT 1`,
-      handle,
-    ) !== undefined
-  );
-}
-
-/**
- * Whether `other` (a task's assignee or submitter) is the same agent as the
- * caller (`me` is the caller's token handle), for the review rule. Agents are
- * compared by token, except that two different connector chats are two
- * agents: each is its own conversation, though they share the connector's
- * token. A chat and its connector's own handle
- * still count as one agent.
- */
-function sameAgent(tx: Tx, other: string | null | undefined, me: string, byToken = false): boolean {
-  if (other === null || other === undefined) return false;
-  if (other === tx.actor.handle) return true;
-  if (tokenOf(tx, other) !== me) return false;
-  return byToken || !(isConnectorChat(tx, other) && isConnectorChat(tx, tx.actor.handle));
-}
-
-/**
- * Who may close a reviewed task (`in_review -> done`): whoever the topic's
- * closers allow (design §8; actions/review.ts). A reviewer agent must be in
- * the task's topic.
+ * Who may close a reviewed task (`in_review -> done`) without managing it,
+ * and who may verify a done task: whoever the topic's closers allow (design
+ * §8; actions/review.ts). A reviewer agent must be in the task's topic.
  */
 function requireMayClose(tx: Tx, task: TaskRow): void {
   const refusal = closerRefusal(tx, getTopic(tx, task.topic));
@@ -1132,64 +1109,46 @@ function requireMayClose(tx: Tx, task: TaskRow): void {
   }
 }
 
-/**
- * Approving a review (issue #87, decided by Curtis 2026-11-25: "Anyone but
- * assignee"): `in_review -> done` is refused to an agent that is the task's
- * assignee or the agent that submitted it for review (the actor of its latest
- * `in_progress>in_review` move, read from the state-change comments), so
- * handing the task on cannot get round the rule. A coordinator agent gets no
- * exception for a task it holds. A past holder who did not submit it may approve. A person may
- * always approve, even their own task (decided by Curtis 2026-11-25: "a
- * person can close their own task, yes"). A coordinator may close a person's
- * task that it submitted and never held (2026-12-08, `coordinatorClosesPersonsTask`). Compared by token (issue #98, the
- * coordinator's choice): two handles of one token, a token's own handle and
- * its session handles, count as one agent, so they cannot approve each
- * other's work. Two connector chats of one connector are the exception
- * (`sameAgent`): each is its own conversation, so one may review another.
- * The exception does not reach a caller whose right to close comes only from
- * moderating the topic: the moderator's closing right always compares tokens.
- */
-/**
- * A coordinator that sent a person's task for review, on the strength of an agent's recorded result,
- * did not do that work, so it may close it (Curtis, 2026-12-08: a person's task whose step is done
- * must not sit on their list). Only when it submitted the task itself (not another handle of its
- * token), a person holds the task, and the coordinator never held it, so handing a task on still
- * cannot get round the rule.
- */
-function coordinatorClosesPersonsTask(tx: Tx, task: TaskRow, submitter: string | undefined): boolean {
-  const me = tx.actor.handle;
-  if (!tx.actor.isCoordinator || submitter !== me || task.assignee === null) return false;
-  const holder = tx.sql.one<{ kind: string }>("SELECT kind FROM users WHERE handle = ?", task.assignee);
-  if (holder?.kind !== "human") return false;
-  const held = tx.sql.one(
-    "SELECT 1 AS x FROM task_comments WHERE task = ? AND (body = ? OR body = ?)",
-    task.id,
-    `assigned to ${me}`,
-    `claimed by ${me}`,
-  );
-  return held === undefined;
+/** The author of a task's latest state change matching `change` (for example `in_progress>in_review`). */
+function latestChangeBy(tx: Tx, task: number, like: string): string | undefined {
+  return tx.sql.one<{ author: string }>(
+    `SELECT author FROM task_comments WHERE task = ? AND state_change LIKE ? ORDER BY id DESC LIMIT 1`,
+    task,
+    like,
+  )?.author;
 }
 
-function requireNotOwnReview(tx: Tx, task: TaskRow): void {
-  if (tx.actor.kind === "human") return;
-  const me = tx.actor.parent ?? tx.actor.handle;
-  const who = "Another agent, a coordinator or a person can move it to done.";
-  const topic = getTopic(tx, task.topic);
-  const byToken = !tx.actor.isCoordinator && !closersOf(topic).includes("reviewer") && isTopicModerator(tx, topic);
-  if (sameAgent(tx, task.assignee, me, byToken)) {
-    const holder = task.assignee === tx.actor.handle ? "yours" : "held by another handle of your token";
-    throw denied(`task ${task.id} is ${holder} (${task.state}); you cannot approve your own review. ${who}`);
-  }
-  const submitter = tx.sql.one<{ author: string }>(
-    `SELECT author FROM task_comments
-     WHERE task = ? AND state_change = 'in_progress>in_review'
-     ORDER BY id DESC LIMIT 1`,
+/**
+ * Closing versus verifying (decided by Curtis 2026-12-15, replacing the
+ * "Anyone but assignee" approval rule of issue #87 and the by-token comparison
+ * of issue #98): "you can close your own bug, but you can't verify your own
+ * bug." An agent may close a task it manages, its own included, and a closed
+ * task counts as finished at once. Verifying it is a separate stamp
+ * (`bbs_task_verify`), refused to an agent that is the task's assignee, that
+ * closed it, or that sent it for review. Agents are compared by handle, not by
+ * token: two chats or two sessions under one token are two agents. A person
+ * may verify any task, their own included.
+ */
+function ownVerifyRefusal(tx: Tx, task: TaskRow, closer: string | undefined): string | undefined {
+  if (tx.actor.kind === "human") return undefined;
+  const me = tx.actor.handle;
+  if (task.assignee === me) return `task ${task.id} is yours; you cannot verify your own work`;
+  if (closer === me) return `you closed task ${task.id}, so you cannot verify it`;
+  if (latestChangeBy(tx, task.id, "%>in_review") === me) return `you sent task ${task.id} for review, so you cannot verify it`;
+  return undefined;
+}
+
+/** Stamp a done task as verified by the actor, with a comment in its log. */
+function stampVerified(tx: Tx, task: TaskRow, comment: string): TaskRow {
+  tx.sql.exec(
+    "UPDATE tasks SET verified_by = ?, verified_at = ?, updated_at = ? WHERE id = ? AND verified_by IS NULL",
+    tx.actor.handle,
+    tx.now,
+    tx.now,
     task.id,
   );
-  if (sameAgent(tx, submitter?.author, me, byToken) && !coordinatorClosesPersonsTask(tx, task, submitter?.author)) {
-    const by = submitter?.author === tx.actor.handle ? "you" : "another handle of your token";
-    throw denied(`${by} submitted task ${task.id} for review, so you cannot approve it. ${who}`);
-  }
+  addComment(tx, task.id, tx.actor.handle, comment === "" ? "verified" : `verified: ${comment}`, null);
+  return getTask(tx, task.id);
 }
 
 /**
@@ -1220,11 +1179,12 @@ export const taskUpdate: ActionDef = {
     const task = getTask(tx, id);
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
-    // Closing a reviewed task follows the topic's closers (coordinator, reviewer agent, person; all three by
-    // default), not the manager rule: a reviewer need not hold or have made the task (issue #87, "Anyone but
-    // assignee"). `requireNotOwnReview` below still refuses the assignee and the submitter.
+    // A manager (the assignee included) may close a task itself (Curtis, 2026-12-15: "you can close your
+    // own bug"). A reviewed task may also be closed by whoever the topic's closers allow, though they do not
+    // manage it; that close verifies it too when they may verify it (design §8, Closing and verifying).
     const forPerson = isPersonsTaskForReview(tx, task, to);
-    if (to === "done" && task.state === "in_review") requireMayClose(tx, task);
+    const reviewerClose = to === "done" && task.state === "in_review" && !isManager(tx, task);
+    if (reviewerClose) requireMayClose(tx, task);
     else if (!forPerson) requireManager(tx, task);
     if (forPerson && task.state === "assigned") {
       setState(tx, task, "in_progress", tx.actor.handle, "");
@@ -1248,22 +1208,69 @@ export const taskUpdate: ActionDef = {
     if (to === "in_progress" && task.assignee === null) {
       throw new BbsError("conflict", `task ${id} has no assignee`);
     }
-    if (to === "done") requireNotOwnReview(tx, task);
+    // Closing a reviewed task as someone other than its assignee and its submitter is a verification too, when
+    // the topic's closers let the closer verify: the review is what verifying means.
+    const verifiesOnClose =
+      to === "done" &&
+      task.state === "in_review" &&
+      closerRefusal(tx, getTopic(tx, task.topic)) === undefined &&
+      // The closer is the actor here, and closing is its review, so only the assignee and submitter rules apply.
+      ownVerifyRefusal(tx, task, undefined) === undefined;
     const notices = new Notices(tx);
     // Links first, so the coordinator rung below already sees them.
     const added = addLinks(tx, task.id, fixedBy);
     if (added.length) addComment(tx, task.id, tx.actor.handle, linkNote(tx, added), null);
-    const after = setState(tx, task, to, tx.actor.handle, comment, {
+    let after = setState(tx, task, to, tx.actor.handle, comment, {
       prior: to === "cancelled" ? task.prior_state : null,
     });
+    if (verifiesOnClose) after = stampVerified(tx, after, "");
     notices.add(after.assignee, "assignee", "task_comment", after, true);
     mentionNotices(tx, after, comment, notices);
     // A task sent for review rings the coordinator when the topic lets it close reviewed tasks, so it can
     // check the work and close it without anyone having to @mention it (Curtis, 2026-12-06: the cloud
-    // coordinator should mark finished tasks done). The assignee is skipped: it cannot close its own task.
+    // coordinator should mark finished tasks done). The assignee is skipped: it cannot verify its own task.
     if (to === "in_review") askCoordinatorToReview(tx, after, notices);
     if (to === "done" || to === "cancelled") afterFinished(tx, after, notices);
-    return changed(tx, task, after, notices, {}, added.length ? { fixed_by_added: added.length } : {});
+    const detail: Record<string, unknown> = {};
+    if (added.length) detail.fixed_by_added = added.length;
+    if (verifiesOnClose) detail.verified = true;
+    return changed(tx, task, after, notices, {}, detail);
+  },
+};
+
+/**
+ * `bbs_task_verify`: stamp a done task as verified (Curtis, 2026-12-15: "you
+ * can't verify your own bug"; design §8, Closing and verifying). Refused to an
+ * agent that holds it, closed it or sent it for review (by handle); the
+ * topic's closers say who else may (coordinator, reviewer agent, person). A
+ * task is verified once. Finding it not done is a comment and a new task, not
+ * a reopen.
+ */
+export const taskVerify: ActionDef = {
+  name: "task_verify",
+  kind: "change",
+  run(tx, input) {
+    const p = asParams(input);
+    const id = reqTaskId(p);
+    const comment = optString(p, "comment", tx.config.maxTaskCommentLength) ?? "";
+    const task = getTask(tx, id);
+    if (task.state !== "done") throw new BbsError("conflict", `task ${id} is ${task.state}; only a done task can be verified`);
+    if (task.verified_by !== null) {
+      throw new BbsError("conflict", `task ${id} was already verified by ${task.verified_by}`);
+    }
+    requireActiveTopic(getTopic(tx, task.topic));
+    requireMayClose(tx, task);
+    const refusal = ownVerifyRefusal(tx, task, latestChangeBy(tx, id, "%>done"));
+    if (refusal !== undefined) throw denied(`${refusal}. Another agent, a coordinator or a person can verify it.`);
+    const after = stampVerified(tx, task, comment);
+    const notices = new Notices(tx);
+    notices.add(after.assignee, "assignee", "task_comment", after, false);
+    mentionNotices(tx, after, comment, notices);
+    return {
+      value: { task: taskView(tx, after) },
+      audit: { targetType: "task", targetId: String(id), topic: task.topic, detail: { notify: notices.summary() } },
+      notifications: notices.list,
+    };
   },
 };
 
@@ -1483,8 +1490,12 @@ export const taskList: ActionDef = {
     const assignee = optString(p, "assignee", 64);
     const stale = optBool(p, "stale");
     const ready = optBool(p, "ready");
+    const unverified = optBool(p, "unverified");
     if (ready === true && state !== undefined && state !== "open") {
       throw new BbsError("bad_request", "ready means open tasks; drop state or use state open");
+    }
+    if (unverified === true && state !== undefined && state !== "done") {
+      throw new BbsError("bad_request", "unverified means done tasks; drop state or use state done");
     }
     // Column names are fixed strings; only values are bound.
     const where: string[] = [];
@@ -1513,6 +1524,7 @@ export const taskList: ActionDef = {
            WHERE b.task = tasks.id AND bt.state <> 'done')`,
       );
     }
+    if (unverified === true) where.push("state = 'done' AND verified_by IS NULL");
     const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const rows = tx.sql.all<TaskRow>(
       `SELECT * FROM tasks ${clause} ORDER BY updated_at DESC, id DESC LIMIT ?`,

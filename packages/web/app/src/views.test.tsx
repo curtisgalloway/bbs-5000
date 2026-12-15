@@ -357,7 +357,25 @@ describe("the task sheet", () => {
       ],
     }),
     2: detail(task(2, "in_progress", { title: "Work" })),
+    6: detail(task(6, "done", { title: "Closed", verified_by: null, verified_at: null })),
+    7: detail(task(7, "done", { title: "Checked", verified_by: "carol", verified_at: "2026-12-15T18:00:00.000Z" })),
   };
+
+  it("offers Verify on a done task nobody has verified, and shows who verified one", async () => {
+    await open("#task/6", { tasks: [details[6]], details });
+    const unverified = await screen.findByRole("dialog");
+    await within(unverified).findByText("Comments (0)");
+    expect(unverified.textContent).toContain("Done, not verified yet.");
+    expect(within(unverified).getByRole("button", { name: "Verify" })).toBeTruthy();
+  });
+
+  it("shows the verifier and no Verify button once verified", async () => {
+    await open("#task/7", { tasks: [details[7]], details });
+    const verified = await screen.findByRole("dialog");
+    await within(verified).findByText("Comments (0)");
+    expect(verified.textContent).toContain("by carol");
+    expect(within(verified).queryByRole("button", { name: "Verify" })).toBeNull();
+  });
 
   it("shows facts, blockers, the log with state changes, and review buttons in review", async () => {
     await open("#task/1", { tasks: [inReview], details });

@@ -80,6 +80,9 @@ export interface Task {
   blocked_by: BlockedBy[];
   /** Links to the changes that finish it (any forge); absent from boards older than schema 32. */
   fixed_by?: string[];
+  /** Who verified a done task, and when (schema 41); null until then, absent from older boards. */
+  verified_by?: string | null;
+  verified_at?: string | null;
 }
 
 export interface TaskComment {
