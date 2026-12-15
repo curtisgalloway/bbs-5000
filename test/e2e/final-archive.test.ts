@@ -157,6 +157,12 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     expect((await b.raw(coord, "bbs_task_start_worker", { task: t2 })).status).toBe(403);
     await b.ok(dev, "bbs_task_list", { topic: "proj" });
     await b.ok(coord, "bbs_task_update", { task: t4, state: "cancelled" });
+    // Close versus verify (2026-12-15): dev closes its own task and coord, another agent, verifies it.
+    const t6 = (await b.ok(coord, "bbs_task_create", { topic: "proj", title: "small fix" })).task.id as number;
+    await b.ok(dev, "bbs_task_claim", { task: t6 });
+    await b.ok(dev, "bbs_task_update", { task: t6, state: "in_progress" });
+    await b.ok(dev, "bbs_task_update", { task: t6, state: "done" });
+    await b.ok(coord, "bbs_task_verify", { task: t6, comment: "checked" });
 
     // A lease runs out: coord holds a task in side and goes quiet past the lease.
     const t5 = (await b.ok(coord, "bbs_task_create", { topic: "side", title: "watch" })).task.id as number;
@@ -279,7 +285,7 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     // Cold by the alarm, then restored by the human admin; the tasks come back cancelled.
     await until("cold", async () => (await topicState("proj")) === "cold");
     const restored = await b.ok(H, "bbs_topic_unarchive", { topic: "proj" }, asCli);
-    expect(restored).toMatchObject({ state: "active", restored: { tasks: 3 } });
+    expect(restored).toMatchObject({ state: "active", restored: { tasks: 4 } });
     expect((await b.ok(H, "bbs_task_list", { task: t1 }, asCli)).tasks[0]).toMatchObject({ state: "cancelled" });
     // An unarchive of an archived (not cold) topic too.
     await b.ok(coord, "bbs_topic_archive", { topic: "chat", reason: "quiet" });

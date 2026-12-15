@@ -275,6 +275,8 @@ describe("/mcp", () => {
       "bbs_task_start_worker",
       "bbs_task_unblock",
       "bbs_task_update",
+      // Close versus verify (2026-12-15).
+      "bbs_task_verify",
       // M6b: archiving (force is refused for every agent inside core, B37).
       "bbs_topic_archive",
       "bbs_topic_create",
