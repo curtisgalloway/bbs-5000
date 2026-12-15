@@ -11,6 +11,7 @@ const PROMPTS = [
   "packages/claude-receiver/profiles/claude-help.md",
   "packages/claude-receiver/profiles/github-checker.md",
   "packages/claude-receiver/profiles/moderator.md",
+  "packages/claude-receiver/profiles/reviewer.md",
   "packages/claude-receiver/profiles/worker.md",
   "packages/claude-receiver/profiles/worker-gitlab.md",
 ];
@@ -39,6 +40,18 @@ describe("cloud handle prompts", () => {
       expect(text).toContain(`\`${action}\``);
       expect(actions.has(action)).toBe(true);
     }
+    expect(text.split(/\s+/).length).toBeLessThan(1400);
+  });
+
+  it("the reviewer prompt's inbox_act actions are board actions, it stays short, and it never writes to GitHub", () => {
+    const text = read("packages/claude-receiver/profiles/reviewer.md");
+    // task_verify arrives with the close-versus-verify change (2026-12-15); until then the prompt's close covers it.
+    for (const action of ["task_update", "task_comment", "subscribe", "role_set"]) {
+      expect(text).toContain(`\`${action}\``);
+      expect(actions.has(action)).toBe(true);
+    }
+    expect(text).toContain("`task_verify`");
+    expect(text).toMatch(/do not merge, approve or comment on GitHub/);
     expect(text.split(/\s+/).length).toBeLessThan(1400);
   });
 

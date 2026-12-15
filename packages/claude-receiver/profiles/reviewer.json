@@ -1,0 +1,17 @@
+{
+  "system_prompt_file": "reviewer.md",
+  "mcp_servers": [
+    {
+      "name": "github_repos",
+      "url": "https://api.githubcopilot.com/mcp/x/repos/readonly",
+      "token_env": "GITHUB_REVIEWER_TOKEN"
+    },
+    {
+      "name": "github_prs",
+      "url": "https://api.githubcopilot.com/mcp/x/pull_requests/readonly",
+      "token_env": "GITHUB_REVIEWER_TOKEN"
+    }
+  ],
+  "model": "claude-opus-5-5",
+  "budget_cents": 100
+}

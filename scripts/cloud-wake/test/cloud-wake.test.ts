@@ -420,6 +420,28 @@ describe("profiles found in the repository", () => {
     expect(logs.join("\n")).toContain("github-checker (claude-sonnet-5-5, 20c)");
   });
 
+  it("gives reviewer its checked-in profile: GitHub's read-only repo and PR tools, Opus, a 100 cent cap", async () => {
+    const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "reviewer"]);
+    const { d, api, logs } = deps();
+    d.readFile = (p: string) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+    expect(profilePaths(two, d.readFile)).toEqual({ reviewer: `${PROFILE_DIR}/reviewer.json` });
+    d.env.BBS_CLOUD_TOKEN_REVIEWER = "tok2";
+    await expect(runCloudWake(two, d)).rejects.toThrow(/GITHUB_REVIEWER_TOKEN/);
+    d.env.GITHUB_REVIEWER_TOKEN = "ghtok";
+    await runCloudWake(two, d);
+    const agent = api.agents.find((a) => a.metadata.bbs_handle === "reviewer")!.params!;
+    expect(agent.model).toBe("claude-opus-5-5");
+    // Read-only GitHub only: a reviewer that could push or merge would not be independent.
+    expect(agent.mcp_servers).toEqual([
+      { name: "bbs", type: "url", url: "https://api.example.com/mcp" },
+      { name: "github_repos", type: "url", url: "https://api.githubcopilot.com/mcp/x/repos/readonly" },
+      { name: "github_prs", type: "url", url: "https://api.githubcopilot.com/mcp/x/pull_requests/readonly" },
+    ]);
+    expect(String(agent.system)).toContain("You are `reviewer`");
+    expect(String(agent.system)).not.toContain("SPDX");
+    expect(logs.join("\n")).toContain("reviewer (claude-opus-5-5, 100c)");
+  });
+
   it("gives moderator its checked-in profile: the board's tools only, Sonnet, a 100 cent cap", async () => {
     const two = parseArgs(["--domain", "example.com", "--handle", "coordinator", "--handle", "moderator"]);
     const { d, api, logs } = deps();
