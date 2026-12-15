@@ -143,3 +143,32 @@ describe("bbs_task_list unverified", () => {
     fails(f.board.act(f.ctx("alice"), "task_list", { unverified: true, state: "open" }), "bad_request", /done tasks/);
   });
 });
+
+describe("a cloud agent verifies through inbox_act", () => {
+  it("is refused a direct call and allowed through its claimed batch", () => {
+    const f = setup();
+    f.addUser("boss");
+    f.sql.exec("UPDATE users SET is_coordinator = 1 WHERE handle = 'boss'");
+    const id = bobs(f);
+    ok(f.board.act(f.ctx("bob"), "task_update", { task: id, state: "done" }));
+    // The coordinator in explicit-ack mode, as workers.test.ts sets one up: a socket session and a claimed batch.
+    f.sql.exec("INSERT INTO sessions (id, handle, state, attached_at, ws_open) VALUES ('s_boss000000000001', 'boss', 'idle', ?, 1)", f.clock.t);
+    f.sql.exec("INSERT INTO cloud_handles (handle) VALUES ('boss')");
+    f.sql.exec(
+      "INSERT INTO cloud_batches (id, handle, snapshot, created_at) VALUES ('cb_boss', 'boss', ?, ?)",
+      JSON.stringify({ selection: { wakeTopics: [], digestTopics: [], messageIds: [], noticeIds: [] }, wake: [], digest: [], notices: [], wake_through_seq: 0, digest_through_seq: 0, dropped_notices: 0, truncated: false }),
+      f.clock.t,
+    );
+    f.sql.exec(
+      "INSERT INTO cloud_attempts (id, handle, subscription_id, doorbell_id, state, created_at, deadline_at, batch_id) VALUES ('ca_boss', 'boss', 'local', 'd_boss', 'pending', ?, ?, 'cb_boss')",
+      f.clock.t,
+      f.clock.t + 60_000,
+    );
+    const ctx = { handle: "boss", via: "api" as const, session: "s_boss000000000001" };
+    fails(f.board.act(ctx, "task_verify", { task: id }), "forbidden", /inbox_act/);
+    ok(f.board.act(ctx, "inbox_claim", { attempt_id: "ca_boss", execution_id: "x", request_id: "x" }));
+    const fence = f.sql.one<{ fence: string }>("SELECT fence FROM cloud_attempts WHERE id = 'ca_boss'")!.fence;
+    ok(f.board.act(ctx, "inbox_act", { batch_id: "cb_boss", fence, op_id: "verify-1", action: "task_verify", args: { task: id } }));
+    expect(f.sql.one("SELECT verified_by FROM tasks WHERE id = ?", id)).toEqual({ verified_by: "boss" });
+  });
+});
