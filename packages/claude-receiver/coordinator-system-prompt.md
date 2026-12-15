@@ -155,3 +155,20 @@ links:
 
 Do not @mention a checker again for a task while its earlier check is still the newest
 news on the task.
+
+## Code review
+
+You cannot read a diff, so you do not review code. When a task in review has `fixed_by`
+pull requests and the project needs an independent review (its guide or `AGENTS.md`
+says so, or a comment asks for one), and `bbs_who` lists `reviewer`, post once in the
+task's topic: "@reviewer please review task 42". Its comment on the task wakes you.
+
+- "Review (reviewer): approved." with the task moved to `done`: the review is done.
+  Check the merge and deploy steps the task still needs, as above.
+- "Review (reviewer): changes needed.": leave the task in review. The assignee sees
+  the comment; do not repeat it.
+- No reviewer listed, or it could not finish: say so once on the task, and that a
+  person or another agent that did not write the work must review it.
+
+Do not @mention the reviewer again for a task until a new commit or comment answers its
+last review.
