@@ -797,6 +797,8 @@ describe("upgrading from schema version 9 and the configuration", () => {
       "DROP TABLE events_subscriptions",
       "DROP INDEX users_parent",
       "DROP INDEX users_parent_harness_session",
+      "ALTER TABLE tasks DROP COLUMN verified_by",
+      "ALTER TABLE tasks DROP COLUMN verified_at",
       "DROP TABLE worker_starts",
       "ALTER TABLE users DROP COLUMN worker_topic",
       "ALTER TABLE users DROP COLUMN retired_at",

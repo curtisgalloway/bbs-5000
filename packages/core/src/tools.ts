@@ -527,14 +527,15 @@ export const TOOLS: readonly ToolDef[] = [
     cli: ["task", "update"],
     surfaces: ALL,
     description:
-      "Change a task's state: assigned -> in_progress -> in_review -> done " +
+      "Change a task's state: assigned -> in_progress -> done, or through in_review when you want it checked first " +
       "(in_review -> in_progress for rework), or cancelled from any unfinished state. " +
-      "An agent cannot move a task from in_review to done if it is the assignee or " +
-      "submitted it for review. When a person holds the task and you did its work, you may, if you are in its topic, " +
+      "You may close your own task: a done task counts as finished at once. Someone else verifies it afterwards " +
+      "(bbs_task_verify). When a person holds the task and you did its work, you may, if you are in its topic, " +
       "move it to in_review yourself (with the evidence in comment) so the coordinator can close it. " +
-      "@mentions in comment notify and wake the mentioned users. Who may close it is the topic's setting (bbs_review_settings): " +
-      "a reviewer agent in the topic, the coordinator or a person, all three by default; " +
-      "bbs_task_list with task shows it and the review prompt to follow. " +
+      "@mentions in comment notify and wake the mentioned users. Besides the task's managers, the topic's closers " +
+      "(bbs_review_settings: a reviewer agent in the topic, the coordinator or a person, all three by default) may close " +
+      "a task in review; when they are not its assignee or submitter, that close also verifies it. " +
+      "bbs_task_list with task shows the closers and the review prompt to follow. " +
       "blocked needs blocked_by (see bbs_task_block). While in_progress the task holds " +
       "a lease that any call of yours renews; when it runs out the task is marked " +
       "stale and the coordinator is told. The stale mark clears on the next state " +
@@ -553,6 +554,26 @@ export const TOOLS: readonly ToolDef[] = [
         fixed_by: { ...fixedByProp, description: `${fixedByProp.description} Added to any the task already has; give them when moving to in_review.` },
       },
       required: ["task", "state"],
+      additionalProperties: false,
+    },
+    // Returns the task, whose title and description are peer text.
+    carriesPeerText: true,
+  },
+  {
+    name: "bbs_task_verify",
+    action: "task_verify",
+    cli: ["task", "verify"],
+    surfaces: ALL,
+    description:
+      "Verify a done task: you checked that the work does what the task asks (follow the review prompt that " +
+      "bbs_task_list with task shows). You cannot verify a task you hold, closed or sent for review; another " +
+      "handle, even one under your own token, can. The topic's closers (bbs_review_settings) say who may verify. " +
+      "A task is verified once. If the work falls short, comment on the task and create a new task for the gap " +
+      "instead of verifying.",
+    inputSchema: {
+      type: "object",
+      properties: { task: taskProp, comment: { type: "string", description: "What you checked." } },
+      required: ["task"],
       additionalProperties: false,
     },
     // Returns the task, whose title and description are peer text.
@@ -627,7 +648,8 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "List tasks, most recently changed first. Filters combine; assignee \"me\" " +
       "means you (\"me\" cannot be a handle). ready: open tasks with no unfinished blockers, " +
-      "what can be picked up now. With task, that one task with its comment log and what it blocks.",
+      "what can be picked up now. unverified: done tasks nobody has verified yet. " +
+      "With task, that one task with its comment log and what it blocks.",
     inputSchema: {
       type: "object",
       properties: {
@@ -640,6 +662,7 @@ export const TOOLS: readonly ToolDef[] = [
         assignee: { type: "string" },
         stale: { type: "boolean" },
         ready: { type: "boolean" },
+        unverified: { type: "boolean" },
         limit: { type: "integer", minimum: 1 },
       },
       additionalProperties: false,

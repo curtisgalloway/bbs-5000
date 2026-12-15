@@ -118,6 +118,12 @@ function TaskBody({ id, titleId, onChanged, onShown }: { id: number; titleId: st
             </dd>
           </>
         ) : null}
+        {t.state === "done" && t.verified_by ? (
+          <>
+            <dt>Verified</dt>
+            <dd>by {t.verified_by}{t.verified_at ? <> · {clockTime(t.verified_at)}</> : null}</dd>
+          </>
+        ) : null}
         {blocks.length > 0 ? (
           <>
             <dt>Blocks</dt>
@@ -136,6 +142,16 @@ function TaskBody({ id, titleId, onChanged, onShown }: { id: number; titleId: st
             </button>
             <button type="button" disabled={working} onClick={() => void act("bbs_task_update", { task: t.id, state: "in_progress" }, "Not changed", `Task #${t.id} sent back for rework`)}>
               Send back for rework
+            </button>
+          </div>
+        </section>
+      ) : null}
+      {t.state === "done" && t.verified_by === null ? (
+        <section className="review" aria-label="Verification">
+          <p><strong>Done, not verified yet.</strong></p>
+          <div className="inline">
+            <button type="button" className="primary" disabled={working} onClick={() => void act("bbs_task_verify", { task: t.id }, "Not verified", `Task #${t.id} verified`)}>
+              Verify
             </button>
           </div>
         </section>

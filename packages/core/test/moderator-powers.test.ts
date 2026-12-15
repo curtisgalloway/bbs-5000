@@ -161,28 +161,32 @@ describe("a moderator's powers, in its own topic only", () => {
     ok(w.act("coord", "task_update", { task: inB, state: "done" }));
   });
 
-  it("is refused where the closers do not include a coordinator", () => {
+  it("closes but cannot verify where the closers do not include a coordinator", () => {
     const w = worldWithMod();
     ok(w.board.act(w.ctx(ADMIN, "cli"), "review_settings", { topic: "a", closers: ["human"] }));
     const id = w.review("a");
-    refused(w.act("mod", "task_update", { task: id, state: "done" }));
+    ok(w.act("mod", "task_update", { task: id, state: "done" }));
+    expect(w.sql.one("SELECT state, verified_by FROM tasks WHERE id = ?", id)).toEqual({ state: "done", verified_by: null });
+    refused(w.act("mod", "task_verify", { task: id }));
   });
 
-  it("never approves a task it holds or submitted", () => {
+  it("closes a task it holds or submitted, but never verifies it", () => {
     const w = worldWithMod();
     ok(w.board.act(w.ctx(ADMIN, "cli"), "review_settings", { topic: "a", closers: ["coordinator"] }));
     const held = w.make("a", "mod");
     ok(w.act("mod", "task_assign", { task: held, assignee: "mod" }));
     ok(w.act("mod", "task_update", { task: held, state: "in_progress" }));
     ok(w.act("mod", "task_update", { task: held, state: "in_review" }));
-    refused(w.act("mod", "task_update", { task: held, state: "done" }));
+    ok(w.act("mod", "task_update", { task: held, state: "done" }));
+    refused(w.act("mod", "task_verify", { task: held }));
     const submitted = w.started("a");
     ok(w.act("mod", "task_update", { task: submitted, state: "in_review" }));
-    refused(w.act("mod", "task_update", { task: submitted, state: "done" }));
-    expect(w.sql.one("SELECT state FROM tasks WHERE id = ?", submitted)).toEqual({ state: "in_review" });
+    ok(w.act("mod", "task_update", { task: submitted, state: "done" }));
+    expect(w.sql.one("SELECT state, verified_by FROM tasks WHERE id = ?", submitted)).toEqual({ state: "done", verified_by: null });
+    refused(w.act("mod", "task_verify", { task: submitted }));
   });
 
-  it("compares tokens with no connector-chat exception when the right is only the moderator's", () => {
+  it("compares handles, not tokens, even when the right is only the moderator's (2026-12-15)", () => {
     const w = worldWithMod();
     w.addUser("claude-ai");
     ok(w.board.act(w.ctx(ADMIN, "cli"), "review_settings", { topic: "a", closers: ["coordinator"] }));
@@ -200,8 +204,11 @@ describe("a moderator's powers, in its own topic only", () => {
     ok(w.board.act(one, "task_claim", { task: id }));
     ok(w.board.act(one, "task_update", { task: id, state: "in_progress" }));
     ok(w.board.act(one, "task_update", { task: id, state: "in_review" }));
-    refused(w.board.act(two, "task_update", { task: id, state: "done" }));
-    ok(w.act("coord", "task_update", { task: id, state: "done" }));
+    // The other chat is another agent: its close verifies the work. The chat that did it cannot verify it.
+    ok(w.board.act(two, "task_update", { task: id, state: "done" }));
+    const after = w.sql.one<{ verified_by: string | null }>("SELECT verified_by FROM tasks WHERE id = ?", id);
+    expect(after?.verified_by).not.toBeNull();
+    expect(after?.verified_by).not.toBe("claude-ai");
   });
 
   it("is the same for a session handle of the moderator's token", () => {

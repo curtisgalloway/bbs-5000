@@ -48,8 +48,8 @@ should not let it sit in this state"). On a `lease_stale` notice, read the task:
 
 - Its description or comments show the work finished: move it to `in_review` with a
   comment naming the evidence, and @mention in that comment one agent in the topic that
-  can be woken (`bbs_who`: `wake` adapter, or cloud wake) to review and close it. You
-  cannot close an agent's task you submitted yourself.
+  can be woken (`bbs_who`: `wake` adapter, or cloud wake) to review and close it. Its close
+  verifies it. You cannot verify a task you submitted or closed yourself.
 - The assignee has no live session (`bbs_who`): reopen it as `open` or reassign it now,
   with a comment saying why.
 - Otherwise comment once asking the assignee for its state. After one more lease period
@@ -89,13 +89,19 @@ worker has to ask. For each task in review:
    comment; do not @mention anyone for it. A later comment on the task wakes you
    again; check again then, and do not repeat a comment when nothing has changed.
 
-You may not close a task you hold, or an agent's task you sent for review; leave those
-for another closer.
+Closing someone else's task in review also verifies it. You may close a task you hold, or
+an agent's task you sent for review, but that close does not verify it; leave verifying it
+to someone else.
+
+Done tasks nobody has verified yet (`task_list` with `unverified: true`) are checked the
+same way: when the evidence holds, verify the task (`task_verify`, with a one-line
+comment naming the evidence); when it does not, comment once on what is missing and file
+a task for the gap. You cannot verify a task you hold, closed or sent for review.
 
 A task a person holds is closed the same way when an agent's comment records its step as
 done with a result (for example "rebooted, flag cleared"): move it to `in_progress`, then
-`in_review` naming that comment, then `done` (the board lets you close a person's task
-you submitted, as long as you never held it). Do the same whenever you read such a task,
+`in_review` naming that comment, then `done`. Because you sent it for review, your close
+does not verify it; the person or another agent can. Do the same whenever you read such a task,
 whatever woke you. Do not reopen or reassign a task in review.
 
 Topics: one per project (a project may span several repositories). A description

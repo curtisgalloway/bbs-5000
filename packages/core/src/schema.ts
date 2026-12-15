@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 40;
+export const SCHEMA_VERSION = 41;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1281,6 +1281,16 @@ export const V40_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 41 (close versus verify, Curtis 2026-12-15): a done task carries a
+ * verification stamp, who verified it and when. Closing a task no longer needs
+ * another agent; verifying it does (design §8, Closing and verifying).
+ */
+export const V41_STATEMENTS: readonly string[] = [
+  `ALTER TABLE tasks ADD COLUMN verified_by TEXT`,
+  `ALTER TABLE tasks ADD COLUMN verified_at INTEGER`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1324,6 +1334,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   37: V38_STATEMENTS,
   38: V39_STATEMENTS,
   39: V40_STATEMENTS,
+  40: V41_STATEMENTS,
 };
 
 /**
@@ -1385,6 +1396,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V38_STATEMENTS,
   ...V39_STATEMENTS,
   ...V40_STATEMENTS,
+  ...V41_STATEMENTS,
 ];
 
 /**

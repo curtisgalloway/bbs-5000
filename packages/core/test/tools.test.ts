@@ -34,6 +34,8 @@ describe("tool definitions (P4)", () => {
         "bbs_task_comment", "bbs_task_list", "bbs_task_block", "bbs_task_unblock",
         // Fixed-by links (2026-12-08).
         "bbs_task_fixed_by",
+        // Close versus verify (2026-12-15).
+        "bbs_task_verify",
         // Issue #83: a moderator starts a cloud worker for a task.
         "bbs_task_start_worker",
         // Design §12 item 19: an agent asks for an admin change the person approves on the phone.
@@ -155,7 +157,7 @@ describe("task tools and peer content (review M3)", () => {
       .sort();
     expect(peer).toEqual(
       [
-        "bbs_task_assign", "bbs_task_block", "bbs_task_claim", "bbs_task_fixed_by", "bbs_task_list", "bbs_task_start_worker",
+        "bbs_task_assign", "bbs_task_block", "bbs_task_claim", "bbs_task_fixed_by", "bbs_task_list", "bbs_task_start_worker", "bbs_task_verify",
         "bbs_task_unblock", "bbs_task_update",
       ].sort(),
     );

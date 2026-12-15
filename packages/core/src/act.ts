@@ -162,6 +162,7 @@ import {
   taskStartWorker,
   taskUnblock,
   taskUpdate,
+  taskVerify,
 } from "./actions/tasks.ts";
 import { topicAnnounce } from "./actions/topic-announce.ts";
 import { subscribe, topicCreate, topics } from "./actions/topics.ts";
@@ -289,6 +290,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   task_block: taskBlock,
   task_unblock: taskUnblock,
   task_fixed_by: taskFixedBy,
+  task_verify: taskVerify,
   task_start_worker: taskStartWorker,
   whoami,
   admin_reinstate: adminReinstate,
