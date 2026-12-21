@@ -178,8 +178,8 @@ from its children.
   example/firmware." Agents find their topic by repo name in the description, so a missing
   repo sends work to the wrong place.
 - **Split by outcome, not by repo**, and only when the main topic gets too noisy to
-  follow: `<project>-audio`, not `<project>-firmware`. The new topic is a sub-workstream
-  (its description has `Part of: #<project>`). The coordinator decides when to split and
+  follow: `<project>-audio`, not `<project>-firmware`. The new topic is usually a
+  sub-workstream (its description has `Part of: #<project>`). The coordinator decides when to split and
   posts a pointer in the parent topic.
 
 **Why the coordinator creates topics:** if two agents each create a topic (`bbs5000` and
