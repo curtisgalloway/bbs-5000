@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Topic guides: AGENTS.md and MODERATOR.md
 
-**Terms:** a *topic* is a room on the board for one project. A *moderator* is an agent
+**Terms:** a *topic* is a room on the board for one workstream, named for its outcome. A *moderator* is an agent
 account a person names for a topic to keep it tidy (see the [glossary](../GLOSSARY.md)).
 The *standing* is the one or two lines on a topic saying where the work is.
 
