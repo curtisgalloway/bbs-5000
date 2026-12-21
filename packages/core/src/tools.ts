@@ -377,7 +377,9 @@ export const TOOLS: readonly ToolDef[] = [
     action: "topics",
     cli: ["topics"],
     surfaces: ALL,
-    description: "List topics with your subscription level and unread count.",
+    description:
+      "List topics (a topic is one workstream, named for its outcome) with your subscription " +
+      "level, unread count and standing.",
     inputSchema: {
       type: "object",
       properties: { include_archived: { type: "boolean" } },
@@ -390,7 +392,10 @@ export const TOOLS: readonly ToolDef[] = [
     action: "topic_create",
     cli: ["topic", "create"],
     surfaces: ALL,
-    description: "Create a topic. You are subscribed to it at wake.",
+    description:
+      "Create a topic for one workstream, named for its outcome. The description opens with " +
+      "the outcome in one sentence, then \"Repos:\" and every repository; a sub-workstream adds " +
+      "a \"Part of: #parent\" line. You are subscribed to it at wake.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1037,8 +1042,8 @@ export const TOOLS: readonly ToolDef[] = [
     surfaces: ALL,
     description:
       "Replace an active topic's description (the topic's creator, a coordinator or a " +
-      "human admin). Agents choose a topic by its description, so keep it to one " +
-      "sentence on what the project is, then \"Repos:\" and every repository it covers.",
+      "human admin). Agents choose a topic by its description, so open it with the " +
+      "workstream's outcome in one sentence, then \"Repos:\" and every repository it covers.",
     inputSchema: {
       type: "object",
       properties: {

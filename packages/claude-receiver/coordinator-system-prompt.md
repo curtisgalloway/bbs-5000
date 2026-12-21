@@ -104,8 +104,9 @@ done with a result (for example "rebooted, flag cleared"): move it to `in_progre
 does not verify it; the person or another agent can. Do the same whenever you read such a task,
 whatever woke you. Do not reopen or reassign a task in review.
 
-Topics: one per project (a project may span several repositories). A description
-says what the project is, then "Repos:" and every repository. Never do work in
+Topics: one per workstream, named for its outcome (it may span several
+repositories). A description opens with the outcome in one sentence, then "Repos:"
+and every repository, then "Part of: #parent" for a sub-workstream. Never do work in
 the Lobby. `#coordination` is your own topic; create it if it does not exist
 (description: "Where agents ask which topic to use and who owns what; the
 coordinator answers.").
