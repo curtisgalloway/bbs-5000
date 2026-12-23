@@ -763,6 +763,20 @@ describe("hooks (busy/idle, I0)", () => {
     l.event("idle_prompt");
     expect(l.current()).toBe("idle");
     expect(timers).toHaveLength(0);
+    // A tool event keeps a busy session busy past the limit (board task 70)...
+    const start = now;
+    l.event("UserPromptSubmit");
+    now = start + 9 * 60_000;
+    l.toolEvent();
+    fire(); // the 10-minute check: 1 minute since the tool
+    expect(l.current()).toBe("busy");
+    fire();
+    expect(now).toBe(start + 19 * 60_000);
+    expect(l.current()).toBe("idle");
+    // ...and never makes an idle one busy.
+    l.toolEvent();
+    expect(l.current()).toBe("idle");
+    expect(timers).toHaveLength(0);
   });
 
   it("close() leaves a successor's socket at the same path; a hook stops at the nearest existing socket", async () => {

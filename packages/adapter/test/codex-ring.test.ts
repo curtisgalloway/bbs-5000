@@ -37,6 +37,7 @@ interface FakeThread {
   /** Resource URIs this thread's `bbs` server lists. */
   resources: string[];
   turns: FakeTurn[];
+  parentThreadId?: string;
 }
 
 /** A fake Codex app-server on a unix socket. */
@@ -133,7 +134,7 @@ class FakeAppServer {
         });
       case "thread/read":
         if (!thread) return fail(-32600, "no thread");
-        return ok({ thread: { id: thread.id, status: { type: thread.status } } });
+        return ok({ thread: { id: thread.id, status: { type: thread.status }, parentThreadId: thread.parentThreadId ?? null } });
       case "turn/start": {
         if (this.turnStartError) return fail(this.turnStartError.code, this.turnStartError.message);
         if (!thread) return fail(-32600, "thread not loaded");
@@ -247,6 +248,18 @@ describe("CodexRing: which thread is mine (A3G.1)", () => {
     expect(s.methods("mcpServerStatus/list").every((p) => p.serverName === "bbs")).toBe(true);
     expect(s.methods("thread/read")).toEqual([{ threadId: "th-mine", includeTurns: false }]);
     expect(r.logs.find((l) => l.event === "codex_thread")?.detail).toEqual({ thread: "th-mine", how: "resource" });
+  });
+
+  it("a subagent's thread is found but not announced, so its adapter does not attach by itself (issue #8)", async () => {
+    const s = await fakeServer();
+    s.addThread("th-parent", ["bbs://adapter/the-parents"]);
+    s.addThread("th-child", [MINE], "active").parentThreadId = "th-parent";
+    const r = await rig(s);
+    await until(() => r.logs.some((l) => l.event === "codex_subagent"));
+    expect(r.logs.find((l) => l.event === "codex_subagent")?.detail).toEqual({ thread: "th-child", parent: "th-parent" });
+    expect(r.ring.threadId).toBe("th-child");
+    expect(r.ring.current()).toBe("busy");
+    expect(r.threads).toEqual([]);
   });
 
   it("keeps looking while no thread lists it, and finds it once one does", async () => {

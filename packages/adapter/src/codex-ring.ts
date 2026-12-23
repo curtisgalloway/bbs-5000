@@ -17,6 +17,13 @@
  * is this adapter's. Every `tools/call` also carries `_meta.threadId`, which
  * pins it when the search has not found it yet (never moves it afterwards).
  *
+ * Subagents: a thread another thread spawned gets an adapter process of its own
+ * when it inherits the server. `thread/read` names its parent
+ * (`parentThreadId`), and `onThread` is then not called, so that adapter does
+ * not join or attach by itself: the parent is the session to wake (issue #8).
+ * If the subagent's model calls a board tool, the call joins first, as it does
+ * for any adapter, under a handle of the subagent's own thread id.
+ *
  * Busy/idle: `thread/status/changed` is sent to every app-server client
  * (`active` busy, anything else idle); no subscription and no hooks needed.
  *
@@ -79,7 +86,7 @@ export interface CodexRingOptions {
   name?: string;
   /** Called once the MCP client has initialized. */
   onInitialized?: () => void;
-  /** Called each time the thread becomes known (again, after `thread/closed`). */
+  /** Called each time the thread becomes known (again, after `thread/closed`); not for a subagent's thread. */
   onThread?: (threadId: string) => void;
   prepareCall?: (call?: { name: string; args: unknown }) => Promise<void>;
   sessionEnded?: () => void;
@@ -294,19 +301,28 @@ export class CodexRing implements RingFunction, StateSource {
     this.#o.log("codex_thread", { thread: id, how });
     // The thread may be mid-turn already (the tool call that named it is one).
     if (how === "tool_call") this.#set("busy");
-    await this.#readStatus(id);
-    if (this.#thread === id) this.#o.onThread?.(id);
+    const parent = await this.#readStatus(id);
+    if (this.#thread !== id) return;
+    if (parent !== undefined) {
+      this.#o.log("codex_subagent", { thread: id, parent });
+      return;
+    }
+    this.#o.onThread?.(id);
   }
 
-  async #readStatus(id: string): Promise<void> {
-    if (!this.#o.app.ready) return;
+  /** Take the thread's state from the app-server. Returns its parent thread's id when it is a subagent's. */
+  async #readStatus(id: string): Promise<string | undefined> {
+    if (!this.#o.app.ready) return undefined;
     try {
       const r = (await this.#o.app.request("thread/read", { threadId: id, includeTurns: false })) as {
-        thread?: { status?: { type?: unknown } };
+        thread?: { status?: { type?: unknown }; parentThreadId?: unknown };
       };
       if (this.#thread === id) this.#set(stateOf(r?.thread?.status?.type));
+      const parent = r?.thread?.parentThreadId;
+      return typeof parent === "string" && parent !== "" ? parent.slice(0, 64) : undefined;
     } catch (err) {
       this.#o.log("codex_status_failed", { error: errText(err) });
+      return undefined;
     }
   }
 
