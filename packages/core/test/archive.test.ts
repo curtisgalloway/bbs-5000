@@ -551,10 +551,55 @@ describe("archive scan timer", () => {
     expect(ok(f.board.ensureArchiveScan()!).value).toEqual({ due: f.clock.t + 60_000 });
     f.clock.advance(60_000);
     f.board.runDueTimers();
-    expect(f.sql.all("SELECT due_at FROM timers WHERE kind = 'archive_scan'")).toEqual([{ due_at: f.clock.t + 60_000 }]);
+    // Nothing is near due: the next scan is an idle one, 24 intervals away.
+    expect(f.sql.all("SELECT due_at FROM timers WHERE kind = 'archive_scan'")).toEqual([{ due_at: f.clock.t + 24 * 60_000 }]);
     f.sql.exec("DELETE FROM timers WHERE kind = 'archive_scan'");
     expect(f.board.ensureArchiveScan()).not.toBeNull();
     expect(count(f, "SELECT COUNT(*) AS n FROM timers WHERE kind = 'archive_scan'")).toBe(1);
+  });
+
+  it("runs once a day while nothing is due, and on time for each step (issue #7)", () => {
+    const HOUR = 60 * 60_000;
+    const f = world();
+    const start = f.clock.t;
+    ok(f.board.ensureArchiveScan()!);
+    const at: Record<string, number> = {};
+    // Let each timer fire at its own time, as the alarm does.
+    for (;;) {
+      const due = f.board.nextTimerDue();
+      if (due === null || due > start + 31 * DAY) break;
+      f.clock.advance(Math.max(0, due - f.clock.t));
+      f.board.runDueTimers();
+      const t = topicRow(f);
+      if (t.archive_notice_at !== null) at.notice ??= f.clock.t;
+      if (t.state === "archived") at.archived ??= f.clock.t;
+    }
+    // The topic was last active at most a few milliseconds from `start`.
+    expect(at.notice! - start).toBeGreaterThanOrEqual(27 * DAY - HOUR);
+    expect(at.notice! - start).toBeLessThanOrEqual(27 * DAY + HOUR);
+    expect(at.archived! - at.notice!).toBeGreaterThanOrEqual(3 * DAY);
+    expect(at.archived! - at.notice!).toBeLessThanOrEqual(3 * DAY + HOUR);
+    // It was 24 rows a day, 744 for these 31 days.
+    expect(count(f, "SELECT COUNT(*) AS n FROM audit WHERE action = 'archive_scan'")).toBeLessThanOrEqual(36);
+  });
+
+  it("a topic held back from going cold is only looked into once its time has come (issue #7)", () => {
+    let rec: RecordingSql | undefined;
+    const f = makeBoard({ wrap: (raw) => (rec = new RecordingSql(raw)) });
+    f.addUser("coord");
+    ok(f.board.act(f.ctx(ADMIN), "admin_coordinator_grant", { handle: "coord" }));
+    ok(f.board.act(f.ctx("coord"), "topic_create", { name: "t" }));
+    ok(f.board.act(f.ctx("coord"), "topic_archive", { topic: "t", reason: "r" }));
+    const reads = () => {
+      const from = rec!.log.length;
+      const due = f.board.nextColdExportDue();
+      return { due, sql: rec!.log.slice(from).map((e) => e.sql) };
+    };
+    const early = reads();
+    expect(early.due).toBe(f.clock.t + 90 * DAY);
+    expect(early.sql.join("\n")).not.toMatch(/task_blocks/);
+    f.clock.advance(90 * DAY);
+    expect(reads().sql.join("\n")).toMatch(/task_blocks/);
   });
 });
 

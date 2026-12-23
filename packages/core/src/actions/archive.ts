@@ -366,23 +366,36 @@ interface Candidate {
   archive_notice_at: number | null;
 }
 
-/** Active topics meeting conditions 2-4 whose idle time has reached the notice point. */
+/**
+ * Active topics meeting conditions 2-4, with `step_at`: when the scan next has
+ * something to do for each. A topic with a notice that still stands is due when
+ * both the notice and the idle time have run out (the archive); any other is due
+ * at the notice point. `nextStep` says which of the two it is. Parameters:
+ * `stepParams`.
+ */
+const STEPS_SQL = `SELECT name, activity, archive_notice_at,
+    CASE WHEN archive_notice_at > activity THEN MAX(archive_notice_at + ?, activity + ?) ELSE activity + ? END AS step_at
+  FROM (
+    SELECT t.name, ${ACTIVITY_SQL} AS activity, t.archive_notice_at
+    FROM topics t
+    WHERE t.state = 'active' AND t.keep = 0 AND t.name NOT IN (?, ?) AND (? IS NULL OR t.name = ?)
+      AND ${NO_UNFINISHED_SQL} AND ${NOT_BLOCKING_SQL})`;
+
+function stepParams(tx: Tx, only?: string): (string | number | null)[] {
+  const { archiveIdleMs, archiveNoticeMs } = tx.config;
+  return [archiveNoticeMs, archiveIdleMs, archiveIdleMs - archiveNoticeMs, LOBBY, ADMIN_LOG, only ?? null, only ?? null];
+}
+
+/**
+ * Topics with a step due now, longest idle first. A topic that only waits for
+ * its notice to run out is not among them, so it takes no place in the limit.
+ */
 function candidates(tx: Tx, limit: number, only?: string): Candidate[] {
-  const cutoff = tx.now - (tx.config.archiveIdleMs - tx.config.archiveNoticeMs);
   return tx.sql
     .all<Candidate>(
-      `SELECT name, activity, archive_notice_at FROM (
-         SELECT t.name, ${ACTIVITY_SQL} AS activity, t.archive_notice_at
-         FROM topics t
-         WHERE t.state = 'active' AND t.keep = 0 AND t.name NOT IN (?, ?) AND (? IS NULL OR t.name = ?)
-           AND ${NO_UNFINISHED_SQL} AND ${NOT_BLOCKING_SQL})
-       WHERE activity <= ?
-       ORDER BY activity, name LIMIT ?`,
-      LOBBY,
-      ADMIN_LOG,
-      only ?? null,
-      only ?? null,
-      cutoff,
+      `SELECT name, activity, archive_notice_at FROM (${STEPS_SQL}) WHERE step_at <= ? ORDER BY activity, name LIMIT ?`,
+      ...stepParams(tx, only),
+      tx.now,
       limit,
     )
     .map((r) => ({
@@ -392,12 +405,9 @@ function candidates(tx: Tx, limit: number, only?: string): Candidate[] {
     }));
 }
 
-/** What the scan does for one candidate now: post the notice, archive, or wait. */
-function nextStep(tx: Tx, c: Candidate): "notice" | "archive" | "wait" {
-  const noticeValid = c.archive_notice_at !== null && c.archive_notice_at > c.activity;
-  if (!noticeValid) return "notice";
-  const due = Math.max(c.archive_notice_at! + tx.config.archiveNoticeMs, c.activity + tx.config.archiveIdleMs);
-  return tx.now >= due ? "archive" : "wait";
+/** The step due for a candidate: archive it when its notice still stands (no activity since), else post the notice. */
+function nextStep(c: Candidate): "notice" | "archive" {
+  return c.archive_notice_at !== null && c.archive_notice_at > c.activity ? "archive" : "notice";
 }
 
 /** A span in words for the notice: days, or hours/minutes/seconds for short (test) settings. */
@@ -417,9 +427,27 @@ function spanWords(ms: number): string {
   return `${ms} ms`;
 }
 
-function scheduleScan(tx: Tx): number {
+/** An idle scan waits at most this many `archiveScanIntervalMs` (a day by default). */
+export const ARCHIVE_SCAN_IDLE_INTERVALS = 24;
+
+/**
+ * When the scan should run next: when the next topic has a step due, no sooner
+ * than `archiveScanIntervalMs` and no later than `ARCHIVE_SCAN_IDLE_INTERVALS`
+ * of them. Every run writes an audit row, so a scan with nothing to do is put
+ * off instead of run each interval. The upper limit is for topics that become
+ * due without any time passing (keep turned off, a blocker removed); it is never
+ * longer than the notice or the idle span, which only short test settings reach.
+ */
+function nextScanAt(tx: Tx): number {
+  const { archiveScanIntervalMs: every, archiveIdleMs, archiveNoticeMs } = tx.config;
+  const row = tx.sql.one<{ at: number | null }>(`SELECT MIN(step_at) AS at FROM (${STEPS_SQL})`, ...stepParams(tx));
+  const latest = tx.now + Math.min(every * ARCHIVE_SCAN_IDLE_INTERVALS, archiveNoticeMs, archiveIdleMs - archiveNoticeMs);
+  const step = row?.at === null || row?.at === undefined ? latest : Number(row.at);
+  return Math.max(tx.now + every, Math.min(step, latest));
+}
+
+function scheduleScan(tx: Tx, due: number): number {
   tx.sql.exec("DELETE FROM timers WHERE kind = 'archive_scan'");
-  const due = tx.now + tx.config.archiveScanIntervalMs;
   tx.sql.exec("INSERT INTO timers (due_at, kind, ref) VALUES (?, 'archive_scan', 'board')", due);
   return due;
 }
@@ -429,14 +457,14 @@ export const archiveScanSchedule: ActionDef = {
   name: "archive_scan_schedule",
   kind: "change",
   run(tx) {
-    const due = scheduleScan(tx);
+    const due = scheduleScan(tx, tx.now + tx.config.archiveScanIntervalMs);
     return { value: { due }, audit: { targetType: "timer", detail: { kind: "archive_scan", due } } };
   },
 };
 
 /**
  * The archive scan timer: picks up to `archiveScanMaxTopics` candidates and
- * returns a follow-up for each that needs a step, then re-arms itself.
+ * returns a follow-up for each, then re-arms itself (`nextScanAt`).
  */
 export const archiveScan: ActionDef = {
   name: "archive_scan",
@@ -445,11 +473,9 @@ export const archiveScan: ActionDef = {
     const notices: string[] = [];
     const archives: string[] = [];
     for (const c of candidates(tx, tx.config.archiveScanMaxTopics)) {
-      const step = nextStep(tx, c);
-      if (step === "notice") notices.push(c.name);
-      else if (step === "archive") archives.push(c.name);
+      (nextStep(c) === "notice" ? notices : archives).push(c.name);
     }
-    const due = scheduleScan(tx);
+    const due = scheduleScan(tx, nextScanAt(tx));
     return {
       value: { notices, archives, next: due },
       audit: { targetType: "timer", detail: { notices, archives, next: due } },
@@ -473,7 +499,7 @@ export const archiveNotice: ActionDef = {
   run(tx, input) {
     const topic = reqTopic(asParams(input));
     const c = candidates(tx, 1, topic)[0];
-    if (!c || nextStep(tx, c) !== "notice") {
+    if (!c || nextStep(c) !== "notice") {
       return { value: { outcome: "skipped" }, audit: { targetType: "topic", targetId: topic, topic, detail: { outcome: "skipped" } } };
     }
     const at = Math.max(tx.now + tx.config.archiveNoticeMs, c.activity + tx.config.archiveIdleMs);
@@ -512,7 +538,7 @@ export const topicAutoArchive: ActionDef = {
   run(tx, input) {
     const topic = reqTopic(asParams(input));
     const c = candidates(tx, 1, topic)[0];
-    if (!c || nextStep(tx, c) !== "archive") {
+    if (!c || nextStep(c) !== "archive") {
       return { value: { outcome: "skipped" }, audit: { targetType: "topic", targetId: topic, topic, detail: { outcome: "skipped" } } };
     }
     const reason = `no message or task change for ${spanWords(tx.config.archiveIdleMs)}`;
@@ -540,6 +566,9 @@ export const topicAutoArchive: ActionDef = {
  */
 export const COLD_ELIGIBLE_SQL = `t.state = 'archived' AND t.keep = 0 AND t.cold_conflict_at IS NULL
   AND ${NO_LIVE_DEPENDENT_SQL}`;
+
+/** `COLD_ELIGIBLE_SQL` without its look at other topics' tasks: reads the topics table only. */
+export const COLD_MAYBE_SQL = `t.state = 'archived' AND t.keep = 0 AND t.cold_conflict_at IS NULL`;
 
 /** When an eligible topic is due: its cold age, or the retry delay after the last attempt. */
 export const COLD_DUE_SQL = `MAX(t.archived_at + ?, COALESCE(t.cold_attempt_at + ?, 0))`;

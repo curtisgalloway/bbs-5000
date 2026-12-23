@@ -50,7 +50,10 @@ beforeAll(async () => {
     BBS_TASK_LEASE_MS: String(LEASE_MS),
     BBS_LOBBY_WINDOW_MS: String(SPAN_MS),
     BBS_LOBBY_MUTE_MS: String(SPAN_MS),
+    // An idle scan is put off (issue #7), but never past the notice span: so one alarm run
+    // every 3 s, which the wait for cold storage below counts.
     BBS_ARCHIVE_SCAN_MS: "3000",
+    BBS_ARCHIVE_NOTICE_MS: "3000",
   });
 });
 
