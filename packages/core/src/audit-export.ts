@@ -8,7 +8,8 @@
  *
  * A batch is a contiguous seq range of audit rows written as one NDJSON
  * object at `audit/dt=YYYY-MM-DD/<board_id>-<first_seq>-<last_seq>.ndjson`,
- * where `dt` is the UTC date of the batch's first row and `board_id` the
+ * where `dt` is the UTC date of the batch's first row (a batch ends at UTC
+ * midnight, so of every row; older batches may run on) and `board_id` the
  * board's random id (`meta.board_id`; decided by Curtis 2026-11-20, so two
  * boards, or one board after a storage reset, never share an object name).
  * Each line is the row's canonical JSON (the hashed fields,

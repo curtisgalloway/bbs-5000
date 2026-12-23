@@ -153,8 +153,47 @@ describe("export through AuditSink (A6.1)", () => {
     post(f, 1);
     f.clock.advance(15 * MIN);
     const run = await exportAudit(f.board, sink);
-    expect(run.exported).toHaveLength(1);
-    expect(sink.readAll()).toHaveLength(2);
+    // Two batches, since the export's own rows are ten days older (one UTC day per batch).
+    expect(run.exported).toHaveLength(2);
+    expect(sink.readAll()).toHaveLength(3);
+    f.clock.advance(10 * DAY);
+    expect((await exportAudit(f.board, sink)).exported).toEqual([]);
+  });
+
+  it("no batch crosses a UTC midnight, so every row is filed under its own day (issue #2)", async () => {
+    const f = board();
+    const midnight = Math.ceil(f.clock.t / DAY) * DAY;
+    f.clock.advance(midnight - 1 - f.clock.t);
+    post(f, 2); // the last millisecond of the day
+    f.clock.advance(1);
+    post(f, 1); // exactly at midnight
+    f.clock.advance(3 * DAY);
+    post(f, 1);
+    f.clock.advance(15 * MIN);
+    const sink = tempSink();
+    const run = await exportAudit(f.board, sink);
+    expect(run.exported.map((b) => b.path.slice("audit/dt=".length, "audit/dt=".length + 10))).toEqual([
+      "2026-11-20", "2026-11-21", "2026-11-24",
+    ]);
+    const files = sink.readAll();
+    for (const file of files) {
+      for (const line of file.body.trimEnd().split("\n")) {
+        const day = new Date(JSON.parse(line).ts).toISOString().slice(0, 10);
+        expect(file.path.startsWith(`audit/dt=${day}/`)).toBe(true);
+      }
+    }
+    for (let i = 1; i < run.exported.length; i++) expect(run.exported[i]!.first).toBe(run.exported[i - 1]!.last + 1);
+    expect(f.board.verifyAuditWithArchive(files)).toMatchObject({ ok: true });
+  });
+
+  it("a batch fixed before the day rule is retried with its own range", async () => {
+    const f = board();
+    f.clock.advance(DAY);
+    post(f, 1);
+    const top = Number(f.sql.one<{ m: number }>("SELECT MAX(seq) AS m FROM audit")?.m);
+    f.sql.exec("INSERT INTO meta (key, value) VALUES ('audit_export_pending', ?)", JSON.stringify({ first: 1, last: top }));
+    const run = await exportAudit(f.board, tempSink());
+    expect(run.exported[0]).toMatchObject({ first: 1, last: top });
   });
 
   it("is not due before the interval and fixes no batch early", () => {
@@ -300,7 +339,7 @@ describe("chain across the hot/archive boundary (A6.4)", () => {
     const sink = tempSink();
     await exportAudit(f.board, sink);
     f.clock.advance(DAY + 1);
-    post(f, 2);
+    post(f, 7); // enough for a batch of the new day, whose rows are still hot
     await exportAudit(f.board, sink);
     expect(Number(meta(f, "audit_tail_seq"))).toBeGreaterThan(1);
     return { f, sink };

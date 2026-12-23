@@ -577,8 +577,10 @@ export interface BoardConfig {
   archiveIdleMs: number;
   /** The auto-archive notice is posted this long before (3 days); less than `archiveIdleMs`. */
   archiveNoticeMs: number;
-  /** How often the archive scan timer runs (1 hour). */
+  /** The shortest gap between two archive scans (1 hour); a scan with nothing near due waits longer. */
   archiveScanIntervalMs: number;
+  /** The longest gap between two archive scans (1 day; issue #7). */
+  archiveScanIdleMs: number;
   /** Most topics one scan notices or archives; the rest wait for the next scan. */
   archiveScanMaxTopics: number;
   /** An archived topic goes cold (exported to the cold store, rows deleted) after this long (90 days). */
@@ -838,6 +840,7 @@ export const DEFAULT_CONFIG: BoardConfig = {
   archiveIdleMs: 30 * 24 * 60 * 60_000,
   archiveNoticeMs: 3 * 24 * 60 * 60_000,
   archiveScanIntervalMs: 60 * 60_000,
+  archiveScanIdleMs: 24 * 60 * 60_000,
   archiveScanMaxTopics: 50,
   coldAfterMs: 90 * 24 * 60 * 60_000,
   coldRetryMs: 60 * 60_000,

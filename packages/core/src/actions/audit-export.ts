@@ -197,6 +197,24 @@ export function pruneDue(sql: Sql, config: BoardConfig): number | null {
   return Number(oldest.ts) + config.auditHotMs;
 }
 
+const UTC_DAY_MS = 24 * 3600 * 1000;
+
+/**
+ * The last seq of the batch that starts at `first`: at most `last`, and never
+ * past the UTC day of its first row. The batch's object is filed under that day
+ * (`dt=`), so a query for one day finds every row of it there (issue #2).
+ */
+function endOfDay(sql: Sql, first: number, last: number): number {
+  const start = sql.one<{ ts: number }>("SELECT ts FROM audit WHERE seq = ?", first);
+  if (!start) return last;
+  const day = Math.floor(Number(start.ts) / UTC_DAY_MS) * UTC_DAY_MS;
+  const other = sql.one<{ seq: number }>(
+    "SELECT seq FROM audit WHERE seq > ? AND seq <= ? AND (ts < ? OR ts >= ?) ORDER BY seq LIMIT 1",
+    first, last, day, day + UTC_DAY_MS,
+  );
+  return other ? Number(other.seq) - 1 : last;
+}
+
 /** `audit_export_begin`: fix the next batch's range. */
 export const auditExportBegin: ActionDef = {
   name: "audit_export_begin",
@@ -207,7 +225,7 @@ export const auditExportBegin: ActionDef = {
     const top = maxSeq(tx.sql);
     if (top <= s.exportedSeq) throw new BbsError("conflict", "nothing to export");
     const first = s.exportedSeq + 1;
-    const last = Math.min(top, s.exportedSeq + tx.config.auditExportBatchRows);
+    const last = endOfDay(tx.sql, first, Math.min(top, s.exportedSeq + tx.config.auditExportBatchRows));
     setMeta(tx.sql, "audit_export_pending", JSON.stringify({ first, last }));
     return {
       value: { first, last },

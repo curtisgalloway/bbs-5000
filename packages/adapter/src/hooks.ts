@@ -82,7 +82,9 @@ export type WaitingKind = "permission" | "question";
 /**
  * Busy with no hook event for this long is reported idle (M2 independent
  * review M2): "Stop ... Does not run if the stoppage occurred due to a user
- * interrupt" (https://code.claude.com/docs/en/hooks, read 2026-11-20). The
+ * interrupt" (https://code.claude.com/docs/en/hooks, read 2026-11-20). A tool
+ * event counts while the session is busy (`toolEvent`), so a long turn stays
+ * busy as long as its tools keep running. The
  * board has its own, longer limit (`busyMaxMs`, 15 min).
  */
 export const BUSY_MAX_MS = 10 * 60_000;
@@ -264,6 +266,15 @@ export class HookListener implements StateSource {
     this.#setWaiting(w);
   }
 
+  /**
+   * A tool is about to run or a batch of tools ran: a busy session is still at
+   * work, so its limit starts again. It never makes an idle session busy, since a
+   * late or background tool hook can arrive after the turn's `Stop`.
+   */
+  toolEvent(): void {
+    if (this.#state === "busy") this.#lastEventAt = this.#now();
+  }
+
   /** When the turn started by doorbell `id`'s channel event began, if seen. */
   doorbellTurnAt(id: string): number | undefined {
     return this.#doorbellTurns.get(id);
@@ -344,6 +355,7 @@ export class HookListener implements StateSource {
           ...(origin ? { origin: "doorbells" in origin ? "doorbell" : "prompt" } : {}),
         });
         if (m.event === "UserPromptSubmit") this.#handlers.turnStarted?.();
+        if (m.event === "PreToolUse" || m.event === "PostToolBatch") this.toolEvent();
         if (m.event === "PreToolUse") {
           if (typeof m.tool === "string") this.#handlers.toolUsed?.(m.tool.slice(0, MAX_TOOL_NAME));
         } else if (m.event in WAITING_EVENTS) {

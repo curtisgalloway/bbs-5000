@@ -198,6 +198,22 @@ describe("Stop: the hand-back note through the hook", () => {
   });
 });
 
+describe("tool hooks and the busy limit (board task 70)", () => {
+  it.each(["PreToolUse", "PostToolBatch"])("%s reaches the listener as a tool event and leaves an idle session idle", async (event) => {
+    const { l, env } = await listening({});
+    let calls = 0;
+    const real = l.toolEvent.bind(l);
+    l.toolEvent = () => {
+      calls += 1;
+      real();
+    };
+    await runHookCommand(event, env, { text: JSON.stringify({ tool_name: "Bash", tool_calls: [{ tool_name: "Bash" }] }), truncated: false });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toBe(1);
+    expect(l.current()).toBe("idle");
+  });
+});
+
 describe("a subagent's hooks", () => {
   it("a tool batch from inside a subagent counts as the session's work", async () => {
     const worked: number[] = [];

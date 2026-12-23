@@ -53,6 +53,7 @@ import {
   buildColdObject,
   COLD_DUE_SQL,
   COLD_ELIGIBLE_SQL,
+  COLD_MAYBE_SQL,
   coldRestoreKey,
   coldSizeEstimate,
   topicColdBegin,
@@ -2509,15 +2510,23 @@ export class Board implements AuditExporter, ColdExporter {
 
   /**
    * When an archived topic is next due to go cold (ms since the epoch), or
-   * null. The Board DO arms its alarm for this when it has a cold store.
+   * null. The Board DO arms its alarm for this when it has a cold store, and
+   * asks after every call, so the usual answer (none, or none yet) comes from
+   * the topics table alone. Only once a topic's time has come are the tasks
+   * that may hold it back looked at. So a time still ahead can be that of a
+   * topic that turns out to be held back; the question is asked again then.
    */
   nextColdExportDue(): number | null {
-    const row = this.#sql.one<{ due: number | null }>(
-      `SELECT MIN(${COLD_DUE_SQL}) AS due FROM topics t WHERE ${COLD_ELIGIBLE_SQL}`,
-      this.config.coldAfterMs,
-      this.config.coldRetryMs,
-    );
-    return row?.due === null || row?.due === undefined ? null : Number(row.due);
+    const earliest = (where: string): number | null => {
+      const row = this.#sql.one<{ due: number | null }>(
+        `SELECT MIN(${COLD_DUE_SQL}) AS due FROM topics t WHERE ${where}`,
+        this.config.coldAfterMs,
+        this.config.coldRetryMs,
+      );
+      return row?.due === null || row?.due === undefined ? null : Number(row.due);
+    };
+    const maybe = earliest(COLD_MAYBE_SQL);
+    return maybe === null || maybe > this.#now() ? maybe : earliest(COLD_ELIGIBLE_SQL);
   }
 
   /**

@@ -301,15 +301,14 @@ describe("archive scan cap (archiveScanMaxTopics)", () => {
     expect(noticed()).toHaveLength(2);
     f.clock.advance(60 * 60_000);
     f.board.runDueTimers();
-    // Waiting topics still count toward the cap (B54), so the third waits until the first two are archived.
-    expect(noticed()).toHaveLength(2);
+    // Topics waiting for their notice to run out take no place in the cap (issue #7), so the third is noticed now.
+    expect(noticed()).toHaveLength(3);
     f.clock.advance(3 * DAY);
     f.board.runDueTimers();
     expect((f.sql.all("SELECT name FROM topics WHERE state = 'archived' ORDER BY name") as unknown[]).length).toBe(2);
     f.clock.advance(60 * 60_000);
     f.board.runDueTimers();
-    // The third, never noticed yet, is noticed by the next scan.
-    expect(f.sql.all("SELECT name FROM topics WHERE state = 'active' AND archive_notice_at IS NOT NULL")).toHaveLength(1);
+    expect((f.sql.all("SELECT name FROM topics WHERE state = 'archived' ORDER BY name") as unknown[]).length).toBe(3);
     expect(f.board.verifyAudit()).toMatchObject({ ok: true });
   });
 });
