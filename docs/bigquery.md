@@ -61,10 +61,14 @@ Notes:
 
 - `format`: the DDL reference lists "NEWLINE_DELIMITED_JSON (or JSON)" for
   `CREATE EXTERNAL TABLE`; this page uses the long name (backlog B14).
-- `dt` is the UTC date of each batch's **first** row, so a batch that crosses midnight
-  holds a few rows of the next day under the earlier `dt`. Filter on `dt` to limit the
-  bytes read, and on `ts` for exact times: widen the `dt` range by a day on the early
-  side.
+- `dt` is the UTC date of every row in the batch: a batch ends at UTC midnight. A `dt`
+  range is therefore exact for whole UTC days. For any other window, name every UTC day it
+  touches in `dt` (which limits the bytes read) and add the exact times on `ts`, for example
+  `ts >= UNIX_MILLIS(TIMESTAMP '2026-11-21 08:00:00+00') AND ts < UNIX_MILLIS(TIMESTAMP '2026-11-22 08:00:00+00')`.
+- An archive with batches written before 2026-12-23 is different: those are filed under
+  their **first** row's date and can hold rows of any later day, because an idle board's
+  export records waited for the next event. No fixed number of extra days is safe. Start the
+  `dt` range at or before the oldest such batch, and filter on `ts` for the window.
 - `require_hive_partition_filter = true` makes every query name a `dt` range, so a
   query never scans the whole archive by accident.
 - `board_id` is a column on every line (decided by implementer, rather than parsing
@@ -148,7 +152,7 @@ rows (actor `system`, `detail.handle` the agent).
 
 For one board, every `seq` from 1 upward should be present exactly once. These scan
 every partition (`dt >= '2000-01-01'` satisfies the partition filter), so a gap that
-spans a year boundary or a batch filed under the previous day is not missed. The full
+spans a year boundary is not missed. The full
 chain check (hashes) is `verifyAuditArchive` in `packages/core`.
 
 Gaps (a run of missing `seq`, and a missing start):

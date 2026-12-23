@@ -41,8 +41,9 @@ audit/dt=YYYY-MM-DD/<board_id>-<first_seq>-<last_seq>.ndjson
   same name. *(Decided by Curtis 2026-11-20: "Board id in name".)* The name carries no
   chain value (B43, decided by Curtis: "Do as you suggest for B43").
 - A batch is a contiguous `seq` range, at most `auditExportBatchRows` (1,000) rows.
-- `dt` is the UTC date of the batch's first row (`ts`). A batch that crosses midnight
-  stays in the first row's partition.
+- `dt` is the UTC date (`ts`) of the batch's rows. A batch ends at UTC midnight, so all its
+  rows are of that one day. *(2026-12-23, issue #2. Batches written by an earlier version
+  may hold rows of later days under their first row's date.)*
 - The file is NDJSON (newline-delimited JSON): one row per line, each line ending with
   `\n`, UTF-8.
 
