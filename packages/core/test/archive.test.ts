@@ -551,8 +551,8 @@ describe("archive scan timer", () => {
     expect(ok(f.board.ensureArchiveScan()!).value).toEqual({ due: f.clock.t + 60_000 });
     f.clock.advance(60_000);
     f.board.runDueTimers();
-    // Nothing is near due: the next scan is an idle one, 24 intervals away.
-    expect(f.sql.all("SELECT due_at FROM timers WHERE kind = 'archive_scan'")).toEqual([{ due_at: f.clock.t + 24 * 60_000 }]);
+    // Nothing is near due: the next scan is an idle one, a day away.
+    expect(f.sql.all("SELECT due_at FROM timers WHERE kind = 'archive_scan'")).toEqual([{ due_at: f.clock.t + DAY }]);
     f.sql.exec("DELETE FROM timers WHERE kind = 'archive_scan'");
     expect(f.board.ensureArchiveScan()).not.toBeNull();
     expect(count(f, "SELECT COUNT(*) AS n FROM timers WHERE kind = 'archive_scan'")).toBe(1);
@@ -583,7 +583,7 @@ describe("archive scan timer", () => {
     expect(count(f, "SELECT COUNT(*) AS n FROM audit WHERE action = 'archive_scan'")).toBeLessThanOrEqual(36);
   });
 
-  it("a topic held back from going cold is only looked into once its time has come (issue #7)", () => {
+  it("the cold-due check looks at tasks only once a topic's time has come (issue #7)", () => {
     let rec: RecordingSql | undefined;
     const f = makeBoard({ wrap: (raw) => (rec = new RecordingSql(raw)) });
     f.addUser("coord");

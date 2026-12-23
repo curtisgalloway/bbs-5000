@@ -65,7 +65,8 @@ Notes:
   range is therefore exact for whole UTC days. For any other window, name every UTC day it
   touches in `dt` (which limits the bytes read) and add the exact times on `ts`, for example
   `ts >= UNIX_MILLIS(TIMESTAMP '2026-11-21 08:00:00+00') AND ts < UNIX_MILLIS(TIMESTAMP '2026-11-22 08:00:00+00')`.
-- An archive with batches written before 2026-12-23 is different: those are filed under
+- An archive with batches from a board version before this rule (2026-12-23, issue #2) is
+  different, and so is a batch already pending at the upgrade: those are filed under
   their **first** row's date and can hold rows of any later day, because an idle board's
   export records waited for the next event. No fixed number of extra days is safe. Start the
   `dt` range at or before the oldest such batch, and filter on `ts` for the window.

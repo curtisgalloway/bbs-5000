@@ -55,8 +55,8 @@ How topics are archived and moved to cold storage (design §14), as built in M6b
 A timer of kind `archive_scan` looks for topics to archive. The Board DO
 starts it at its first start (`archive_scan_schedule`, audited once) and again if it was
 ever dropped; each run re-arms it for the time the next topic has a step due (a notice or
-an archive), no sooner than `archiveScanIntervalMs` (1 hour) and no later than 24 of those
-(a day). Every run writes an audit row, so a board with nothing to archive gets one a day.
+an archive), no sooner than `archiveScanIntervalMs` (1 hour) and no later than
+`archiveScanIdleMs` (1 day). Every run writes an audit row, so a board with nothing to archive gets one a day.
 A topic that becomes due without time passing (keep turned off, a blocker in another topic
 removed) is therefore picked up within a day. *(2026-12-23, issue #7; it ran every hour
 before.)* A topic is a candidate when all four design
@@ -209,7 +209,8 @@ The archive reason (peer text) in the object's header goes with the object.
 |---------|---------|----------------------------|
 | `archiveIdleMs` | 30 days | `BBS_ARCHIVE_IDLE_MS` |
 | `archiveNoticeMs` | 3 days | `BBS_ARCHIVE_NOTICE_MS` |
-| `archiveScanIntervalMs` (shortest gap between scans; the longest is 24 of them) | 1 hour | `BBS_ARCHIVE_SCAN_MS` |
+| `archiveScanIntervalMs` (shortest gap between scans) | 1 hour | `BBS_ARCHIVE_SCAN_MS` |
+| `archiveScanIdleMs` (longest gap between scans) | 1 day | none |
 | `archiveScanMaxTopics` | 50 | none |
 | `coldAfterMs` | 90 days | `BBS_COLD_AFTER_MS` |
 | `coldRetryMs` | 1 hour | `BBS_COLD_RETRY_MS` |

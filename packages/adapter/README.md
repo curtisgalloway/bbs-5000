@@ -431,7 +431,8 @@ outlive its credential.
   the stoppage occurred due to a user interrupt". The `idle_prompt` notification hook
   covers the wait for input after it; as a backstop the adapter reports idle after 10
   minutes with no hook event (a tool event counts while the session is busy, so a long turn
-  stays busy while its tools run, and never makes an idle session busy), and the board treats a session busy for more than 15
+  stays busy while its tools run, and never makes an idle session busy; Curtis,
+  2026-12-13), and the board treats a session busy for more than 15
   minutes as idle when it rings. It also means no hand-back note after an interrupt.
 - **Ring confirmation reads the prompt (B57).** An inbox ring's turn has the message
   itself as its prompt, `BBS-5000: ... [bbs doorbell d_...]`; the hook takes the id only
@@ -590,7 +591,8 @@ Limits for Codex:
   app-server's `thread/read` does not join or attach by itself, so a spawned subagent
   neither shows up as a session nor gets doorbells; its parent does. A board tool the
   subagent calls still works: the call joins under a handle of the subagent's own thread
-  id, beside the parent's. A tool call from another thread never moves an adapter off the
+  id, beside the parent's. When the app-server does not answer `thread/read`, the parent is
+  not known and the adapter attaches as for any thread. A tool call from another thread never moves an adapter off the
   thread it found. *(Seen with a real Codex CLI 0.180.0 app-server and a fake model on
   2026-12-23: the spawned thread starts its own adapter process, and before this change
   that adapter joined the board at once as one more session, without a tool call.)*

@@ -427,21 +427,17 @@ function spanWords(ms: number): string {
   return `${ms} ms`;
 }
 
-/** An idle scan waits at most this many `archiveScanIntervalMs` (a day by default). */
-export const ARCHIVE_SCAN_IDLE_INTERVALS = 24;
-
 /**
  * When the scan should run next: when the next topic has a step due, no sooner
- * than `archiveScanIntervalMs` and no later than `ARCHIVE_SCAN_IDLE_INTERVALS`
- * of them. Every run writes an audit row, so a scan with nothing to do is put
+ * than `archiveScanIntervalMs` and no later than `archiveScanIdleMs`. Every run writes an audit row, so a scan with nothing to do is put
  * off instead of run each interval. The upper limit is for topics that become
  * due without any time passing (keep turned off, a blocker removed); it is never
  * longer than the notice or the idle span, which only short test settings reach.
  */
 function nextScanAt(tx: Tx): number {
-  const { archiveScanIntervalMs: every, archiveIdleMs, archiveNoticeMs } = tx.config;
+  const { archiveScanIntervalMs: every, archiveScanIdleMs, archiveIdleMs, archiveNoticeMs } = tx.config;
   const row = tx.sql.one<{ at: number | null }>(`SELECT MIN(step_at) AS at FROM (${STEPS_SQL})`, ...stepParams(tx));
-  const latest = tx.now + Math.min(every * ARCHIVE_SCAN_IDLE_INTERVALS, archiveNoticeMs, archiveIdleMs - archiveNoticeMs);
+  const latest = tx.now + Math.min(archiveScanIdleMs, archiveNoticeMs, archiveIdleMs - archiveNoticeMs);
   const step = row?.at === null || row?.at === undefined ? latest : Number(row.at);
   return Math.max(tx.now + every, Math.min(step, latest));
 }
