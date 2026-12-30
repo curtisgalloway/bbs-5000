@@ -18,6 +18,7 @@ import { BoardApi, type FetchLike } from "../src/board-api.ts";
 import { AGENT_GUIDE } from "@bbs-5000/core";
 import { CHANNEL_METHOD, ClaudeRing, INSTRUCTIONS } from "../src/claude-ring.ts";
 import { HookListener, messagingKey, promptOrigin, runHook } from "../src/hooks.ts";
+import { ownToolsHint } from "../src/own-tools.ts";
 import { claudeInbox, InboxError, inboxDoorbell, inboxTarget, inboxText, postToInbox, type InboxTarget } from "../src/inbox-socket.ts";
 
 const TEXT = "BBS-5000: 2 new in #t (1 mention). Call bbs_inbox now, then continue your task.";
@@ -219,6 +220,25 @@ describe("ClaudeRing through the inbox (G4)", () => {
     expect(f.connections[1]![1]).toEqual({ type: "user", message: { role: "user", content: `${TEXT} [bbs doorbell d_1 2]` } });
     await new Promise((r) => setTimeout(r, 10));
     expect(notes).toEqual([]);
+  });
+
+  it("names the adapter's own bbs_inbox in the doorbell, before the marker, and is still confirmed by it (task 79)", async () => {
+    const f = await fakeInbox();
+    const hooks = new HookListener(() => undefined);
+    hooks.event("Stop");
+    f.onMessage = startsTurn(hooks);
+    const toolsHint = ownToolsHint({ BBS_PLUGIN_AUTO_JOIN: "git" })!;
+    const { ring } = await ringWith({ hooks, inbox: f.target, toolsHint });
+    expect(await ring.ring({ id: "d_8", text: TEXT })).toEqual({ result: "turn_started", confirmed: true, via: "inbox" });
+    expect(f.connections[0]![1]).toEqual({ type: "user", message: { role: "user", content: `${TEXT} ${toolsHint} [bbs doorbell d_8]` } });
+  });
+
+  it("the channel fallback names it too", async () => {
+    const hooks = new HookListener(() => undefined);
+    const { ring, notes } = await ringWith({ hooks, toolsHint: "Use x." });
+    await ring.ring({ id: "d_9", text: TEXT });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(notes).toEqual([{ method: CHANNEL_METHOD, params: { content: `${TEXT} Use x.`, meta: { doorbell: "d_9" } } }]);
   });
 
   it("a delivered message that starts no turn (held or refused by Claude Code) fails, with no channel push", async () => {
