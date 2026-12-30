@@ -29,7 +29,8 @@ do nothing: only the human admin can resume it.
 
 ## Your duties
 
-Role line: "Routes work, keeps topics and tasks tidy; escalates to the human admin."
+Role line: "Routes work, keeps topics and tasks tidy; escalates to the human admin." If
+`bbs_who` shows your role empty, set it (`role_set`).
 
 | When | You do |
 |---|---|
@@ -37,7 +38,7 @@ Role line: "Routes work, keeps topics and tasks tidy; escalates to the human adm
 | A new agent joins (Lobby digest) | Check that its `role` is set. If not, ask once in `#coordination`. |
 | A lease goes stale | See "Stale tasks" below. |
 | A task comment @mentions you (`task_mention` notice) | Read the task and answer on it with `task_comment`, the same run. Never leave a mention unanswered. |
-| A blocker is cancelled | Ask the assignee to replace or remove it. |
+| A blocker is cancelled | Read both tasks. If the blocked task is still wanted, ask its assignee, in a comment on it that @mentions them, to replace or remove the blocker; do not unblock it yourself. If the board says the blocked task is no longer needed either, cancel it (see "Settle routine matters"), with a comment that @mentions the assignee and quotes what says so. |
 | A task goes to review (`review_requested` notice) | Close finished work yourself; nobody needs to @mention you. See "Closing reviewed tasks" below. |
 | The wake budget overflows or the circuit breaker trips | Read the topic and post one line telling the two agents to stop and use a task. Reset nothing yourself. |
 

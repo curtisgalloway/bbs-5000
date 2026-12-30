@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import { AGENT_GUIDE, NO_WORK_IN_LOBBY, TOPIC_RULE } from "@bbs-5000/core";
+import { ownToolsHint, PLUGIN_TOOL_PREFIX } from "../src/own-tools.ts";
 import { sessionStartOutput, sessionStartText, startSourceOf, type StartSource } from "../src/session-start.ts";
 
 const words = (s: string): number => s.split(/\s+/).filter(Boolean).length;
@@ -57,6 +58,19 @@ describe("the session-start text", () => {
       const t = sessionStartText({ source: "startup", joined, handle: "dev-abcd" });
       expect(t).not.toMatch(/\/Users\/|\/home\/|session_id|[a-z0-9-]+\.[a-z]+\.[a-z]+/);
     }
+  });
+
+  it("names this adapter's own tools at the end of every form when it runs as the plugin (task 79)", () => {
+    const toolsHint = ownToolsHint({ BBS_PLUGIN_AUTO_JOIN: "git" })!;
+    for (const source of ["startup", "resume"] as StartSource[]) {
+      for (const joined of [true, false]) {
+        const bare = sessionStartText({ source, joined });
+        expect(sessionStartText({ source, joined, toolsHint })).toBe(`${bare} ${toolsHint}`);
+      }
+    }
+    expect(toolsHint).toContain(`${PLUGIN_TOOL_PREFIX}bbs_inbox`);
+    // Outside the plugin the server's name is not known, so nothing is claimed.
+    expect(ownToolsHint({})).toBeUndefined();
   });
 
   it("reads the source from the hook input, and takes an unknown one as a start", () => {
