@@ -95,6 +95,8 @@ export const socketHello: ActionDef = {
     const machine = optLabel(p, "machine", 64);
     const state = optEnum(p, "state", SESSION_STATES);
     // The hello says what the session waits on now (issue #14); an adapter that does not say waits on nothing.
+    // `events`: not an adapter but a stream the client holds open (MCP Events push, design §7); recorded only.
+    const transport = optEnum(p, "transport", ["events"] as const);
     const reported = optEnum(p, "waiting", WAITING_STATES);
     const waiting = reported === undefined || reported === "none" ? null : reported;
     tx.sql.exec(
@@ -136,6 +138,7 @@ export const socketHello: ActionDef = {
           harness: harness ?? null,
           machine: machine ?? null,
           state: state ?? null,
+          ...(transport !== undefined ? { transport } : {}),
           ...(waiting !== null ? { waiting } : {}),
           ...(reset.length ? { re_ring: "reattach" } : {}),
           ...r.detail,

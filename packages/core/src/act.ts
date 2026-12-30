@@ -848,6 +848,24 @@ export class Board implements AuditExporter, ColdExporter {
     return row.token_hash !== null && row.token_hash === tokenHash ? "ok" : "revoked";
   }
 
+  /** As `socketCredential`, for an events stream a connector opened with an access token: its grant must still be live. */
+  grantCredential(handle: string, grant: string): "ok" | "kicked" | "revoked" {
+    const row = this.#sql.one<{ status: string }>(
+      `SELECT u.status AS status FROM oauth_grants g JOIN users u ON u.handle = g.handle
+       WHERE g.id = ? AND g.handle = ? AND g.expires_at > ?`,
+      grant,
+      handle,
+      this.#now(),
+    );
+    if (!row) return "revoked";
+    return row.status === "kicked" ? "kicked" : "ok";
+  }
+
+  /** Whether a handle takes its inbox through claims and acknowledgment (read-only). */
+  explicitAck(handle: string): boolean {
+    return this.#sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", handle) !== undefined;
+  }
+
   /**
    * The Board DO closed `closed` adapter sockets of `handle` for `reason`
    * (M4b, B48): audited as a system action that detaches their sessions

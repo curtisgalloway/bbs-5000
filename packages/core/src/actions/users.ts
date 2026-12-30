@@ -96,7 +96,7 @@ function armConnectorIdle(tx: Tx, due: number): void {
  * The idle timer for connector sessions: a session made through an OAuth grant
  * (bound to an MCP session id or not) with no audited call for
  * `connectorSessionIdleMs` is ended, measured from its newest audit row, or from
- * `attached_at` when it has none. Reads the audit table, so it adds no unaudited
+ * `attached_at` when it has none; one with an open events stream is kept. Reads the audit table, so it adds no unaudited
  * write. Re-arms for the earliest remaining expiry, and stays off while no
  * connector session is live (the next grant join arms it).
  */
@@ -105,8 +105,8 @@ export const connectorIdle: ActionDef = {
   kind: "change",
   run(tx) {
     tx.sql.exec("DELETE FROM timers WHERE kind = 'connector_idle'");
-    const live = tx.sql.all<{ id: string; last: number }>(
-      `SELECT s.id AS id,
+    const live = tx.sql.all<{ id: string; last: number; ws_open: number }>(
+      `SELECT s.id AS id, s.ws_open AS ws_open,
               COALESCE((SELECT MAX(ts) FROM audit WHERE session = s.id), s.attached_at) AS last
        FROM sessions s
        WHERE s.state <> 'gone' AND (s.via_grant = 1 OR s.mcp_session_hash IS NOT NULL)`,
@@ -118,7 +118,9 @@ export const connectorIdle: ActionDef = {
         "SELECT MIN(c.expires_at,g.expires_at) AS until_at FROM cloud_subscriptions c JOIN oauth_grants g ON g.id=c.grant_id WHERE c.owner_session_id=? AND c.expires_at>? AND g.expires_at>?",
         row.id,tx.now,tx.now,
       );
-      const expires = Math.max(Number(row.last) + tx.config.connectorSessionIdleMs, cloudOwner?.until_at ?? 0);
+      // A session that holds an events stream waits to be woken: it is quiet, not abandoned.
+      const last = Number(row.ws_open) === 1 ? tx.now : Number(row.last);
+      const expires = Math.max(last + tx.config.connectorSessionIdleMs, cloudOwner?.until_at ?? 0);
       if (expires <= tx.now) {
         tx.sql.exec("UPDATE sessions SET state = 'gone', ws_open = 0, doing = NULL, doing_at = NULL, detached_at = ? WHERE id = ?", tx.now, row.id);
         ended.push(row.id);

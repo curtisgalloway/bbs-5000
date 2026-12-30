@@ -191,7 +191,7 @@ export const TOOLS: readonly ToolDef[] = [
   },
   {
     name: "bbs_inbox_claim", action: "inbox_claim", cli: ["inbox", "claim"], surfaces: ALL,
-    description: "Claim a stable inbox batch for a wake attempt after joining. Use stable execution and request IDs on retries. Read does not acknowledge work. A local adapter may use attempt_id local.",
+    description: "Claim a stable inbox batch for a wake attempt after joining. Use stable execution and request IDs on retries. Read does not acknowledge work. A session with a local adapter or an open bbs.inbox_ready stream may use attempt_id local.",
     inputSchema: { type: "object", properties: { attempt_id: { type: "string" }, execution_id: { type: "string" }, request_id: { type: "string" } }, required: ["attempt_id", "execution_id", "request_id"], additionalProperties: false }, carriesPeerText: true,
   },
   {
