@@ -89,10 +89,10 @@ export interface ColdTask {
   lease_expires_at: number | null;
   created_at: number;
   updated_at: number;
-  /** A done task's verification stamp (schema 41); absent from an object written without it. */
+  /** A done task's verification stamp (schema 41); absent when it has none, and from objects written before 2026-12-30. */
   verified_by?: string | null;
   verified_at?: number | null;
-  /** The task it was found from (schema 42); absent from an object written before it existed. */
+  /** The task it was found from (schema 42); absent when it has none. */
   discovered_from?: number | null;
 }
 
@@ -177,9 +177,10 @@ export function readColdContent(sql: Sql, topic: string): ColdContent {
         lease_expires_at: numOrNull(r.lease_expires_at),
         created_at: num(r.created_at),
         updated_at: num(r.updated_at),
-        verified_by: strOrNull(r.verified_by),
-        verified_at: numOrNull(r.verified_at),
-        discovered_from: numOrNull(r.discovered_from),
+        // Written only when set: a task without them gives the same bytes as before they existed, so an
+        // export begun by the older code and finished by this one still matches its stored object.
+        ...(r.verified_by != null ? { verified_by: String(r.verified_by), verified_at: numOrNull(r.verified_at) } : {}),
+        ...(r.discovered_from != null ? { discovered_from: num(r.discovered_from) } : {}),
       }),
     );
   const comments = sql

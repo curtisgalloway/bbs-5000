@@ -99,8 +99,10 @@ object is ever overwritten. Example: `topics/proj/1795200000000.ndjson`.
 2. `{"type":"message",...}` per message, by `seq`: every `messages` column, with
    `mentions` as a JSON array;
 3. `{"type":"task",...}` per task, by `id`: every `tasks` column (`verified_by`,
-   `verified_at` and `discovered_from` are absent from objects written before 2026-12-30's
-   version; a restore then leaves them empty);
+   `verified_at` and `discovered_from` only when set, and never in objects written before
+   schema version 42; a restore leaves an absent one empty). A topic holding a verified
+   task whose object was stored but not recorded when the board was upgraded to version 42
+   is reported as a conflict: unarchive it and archive it again;
 4. `{"type":"comment",...}` per task comment, by `id`;
 5. `{"type":"block",...}` per blocker row with either side in the topic (`task`,
    `blocked_by`, `created_by`, `created_at`).

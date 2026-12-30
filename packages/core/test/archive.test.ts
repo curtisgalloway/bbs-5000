@@ -540,6 +540,50 @@ describe("cold storage (design §14 cold, R2)", () => {
     expect(f.board.verifyAudit()).toMatchObject({ ok: true });
   });
 
+  it("restores an object written before the stamp and the source existed, leaving both empty", async () => {
+    const { f, store } = coldWorld();
+    f.clock.advance(90 * DAY);
+    await exportColdTopics(f.board, store);
+    const key = String(topicRow(f).cold_key);
+    const now = store.objects.get(key)!;
+    const old = now.body
+      .split("\n")
+      .map((l) => {
+        if (l === "") return l;
+        const { verified_by: _v, verified_at: _a, discovered_from: _d, ...rest } = JSON.parse(l) as Record<string, unknown>;
+        return JSON.stringify(rest);
+      })
+      .join("\n");
+    expect(old).not.toBe(now.body);
+    store.objects.set(key, { ...now, body: old });
+    f.sql.exec("UPDATE topics SET cold_sha256 = ? WHERE name = 't'", sha256(old));
+    const r = await callToolWithCold(f.board, store, f.ctx("coord"), "bbs_topic_unarchive", { topic: "t" }, "mcp");
+    expect(r.structuredContent).toMatchObject({ state: "active" });
+    expect(f.sql.one("SELECT state, verified_by, verified_at, discovered_from FROM tasks WHERE id = 4")).toEqual({
+      state: "done", verified_by: null, verified_at: null, discovered_from: null,
+    });
+  });
+
+  it("writes the stamp and the source only on tasks that have them, so other tasks keep their old bytes", () => {
+    const { before } = coldWorld();
+    const byId = new Map(before.tasks.map((t) => [t.id, t]));
+    for (const key of ["verified_by", "verified_at", "discovered_from"]) expect(byId.get(1)).not.toHaveProperty(key);
+    expect(byId.get(4)).toMatchObject({ verified_by: "coord", discovered_from: 1 });
+  });
+
+  it("a source in a cold topic can be linked to, and tasks found there return to `discovered` with the topic", async () => {
+    const { f, store } = coldWorld();
+    f.clock.advance(90 * DAY);
+    await exportColdTopics(f.board, store);
+    ok(f.board.act(f.ctx("alice"), "task_create", { topic: "other", title: "late", discovered_from: 2 })); // 6
+    const discovered = (id: number) =>
+      ok(f.board.act<{ tasks: { discovered: number[] }[] }>(f.ctx("alice"), "task_list", { task: id })).value.tasks[0]!.discovered;
+    await callToolWithCold(f.board, store, f.ctx("coord"), "bbs_topic_unarchive", { topic: "t" }, "mcp");
+    expect(discovered(2)).toEqual([6]);
+    expect(discovered(1)).toEqual([4]);
+    expect(discovered(4)).toEqual([5]);
+  });
+
   it("restore keeps a blocker row whose other task is cold elsewhere until that topic is restored", async () => {
     const { f, store } = coldWorld();
     // #other goes cold too, after t (its task 3 blocked by t's task 2: the row is in t's object only).
