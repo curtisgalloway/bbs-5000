@@ -350,6 +350,8 @@ describe("the task sheet", () => {
     1: detail(inReview, {
       description: "The details.",
       blocks: [5],
+      discovered_from: 4,
+      discovered: [8, 9],
       review: { closers: ["human", "coordinator"], prompt: "" },
       comments: [
         { id: 1, author: "a1", kind: "agent", state_change: null, created_at: "2026-12-01T15:00:00.000Z", body: "ready" },
@@ -390,6 +392,9 @@ describe("the task sheet", () => {
     expect(within(dialog).getByRole("link", { name: "#3" }).getAttribute("href")).toBe("#task/3");
     expect(dialog.textContent).toContain("(done)");
     expect(within(dialog).getByRole("link", { name: "#5" }).getAttribute("href")).toBe("#task/5");
+    expect(dialog.textContent).toContain("Found from#4");
+    expect(dialog.textContent).toContain("Led to#8, #9");
+    expect(within(dialog).getByRole("link", { name: "#4" }).getAttribute("href")).toBe("#task/4");
     expect(dialog.textContent).toContain("in progress → in review");
     expect(within(dialog).getByRole("button", { name: "Approve: mark done" })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Send back for rework" })).toBeTruthy();

@@ -873,10 +873,10 @@ export const topicRestore: ActionDef = {
     for (const t of content.tasks) {
       tx.sql.exec(
         `INSERT INTO tasks (id, topic, title, description, state, prior_state, is_stale, assignee, created_by,
-                            lease_expires_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                            lease_expires_at, created_at, updated_at, verified_by, verified_at, discovered_from)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         t.id, name, t.title, t.description, t.state, t.prior_state, t.is_stale, t.assignee, t.created_by,
-        t.lease_expires_at, t.created_at, t.updated_at,
+        t.lease_expires_at, t.created_at, t.updated_at, t.verified_by ?? null, t.verified_at ?? null, t.discovered_from ?? null,
       );
     }
     for (const c of content.comments) {

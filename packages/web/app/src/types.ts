@@ -100,6 +100,9 @@ export interface TaskDetail extends Task {
   created_at: string;
   updated_at?: string;
   blocks?: number[];
+  /** The task it was found from, and the tasks found from it (schema 43); absent from older boards. */
+  discovered_from?: number | null;
+  discovered?: number[];
   comments?: TaskComment[];
   review?: { closers: string[]; prompt: string };
 }

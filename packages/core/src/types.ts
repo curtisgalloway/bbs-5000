@@ -725,7 +725,7 @@ export interface BoardConfig {
   attachmentMaxBytes: number;
   /** Largest attachment sent or returned as Base64 inside a tool call (`bbs_attachment_upload`, `bbs_attachment_get` with `content`). */
   attachmentInlineMaxBytes: number;
-  /** Size of each stored piece of an attachment's bytes (a Durable Object row holds at most 2 MB). */
+  /** Size of each stored piece of an attachment's bytes (a Durable Object row held at most 2 MB when this was chosen; 8 MB as of 2026-12-30). */
   attachmentChunkBytes: number;
   /** Most attachments on one post. */
   attachmentsPerPost: number;

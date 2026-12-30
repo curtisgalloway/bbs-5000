@@ -457,7 +457,8 @@ outlive its credential.
   its format; if a Claude Code release changes it, posts fail and rings fall back to the
   channel (which needs the development flag). Checked with Claude Code 2.1.330 in a
   terminal (the real adapter, `run-wake.ts --inbox`), and in the VS Code extension and
-  the desktop app with the spike's test server (2026-11-21).
+  the desktop app with the spike's test server (2026-11-21). Run `run-wake.ts --inbox`
+  again after every Claude Code upgrade (`test/manual/README.md`, section 1).
 - **A session can have the board twice (task 79, 2026-12-29).** On a claude.ai login that also has
   the board as a connector, a session gets both this plugin's `bbs_*` tools and the connector's,
   and the connector acts as another handle. Seen with Claude Code 2.1.358: a woken session called the

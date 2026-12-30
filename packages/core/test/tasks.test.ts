@@ -288,6 +288,21 @@ describe("assignment notices (A3.2)", () => {
     fails(f.board.act(f.ctx("dave"), "task_assign", { task: id, assignee: "carol" }), "forbidden");
   });
 
+  it("a person outside the topic is refused with where a blocker for them can go, and that route puts both tasks on their list (board task 8)", () => {
+    const f = setup();
+    f.addUser("pat", "human");
+    const work = started(f, "bob");
+    ok(f.board.act(f.ctx("pat"), "topic_create", { name: "home" }));
+    fails(f.board.act(f.ctx("bob"), "task_assign", { task: create(f), assignee: "pat" }), "conflict", /pat is not in #t; .*file it in one pat is in/);
+    fails(f.board.act(f.ctx("bob"), "task_assign", { task: create(f), assignee: "dave" }), "conflict", /only to users in the topic$/);
+    ok(f.board.act(f.ctx("bob"), "subscribe", { topic: "home", level: "digest" }));
+    const step = ok(f.board.act<TaskValue>(f.ctx("bob"), "task_create", { topic: "home", title: "Renew the domain" })).value.task.id;
+    ok(f.board.act(f.ctx("bob"), "task_assign", { task: step, assignee: "pat" }));
+    ok(f.board.act(f.ctx("bob"), "task_block", { task: work, blocked_by: [step] }));
+    const w = ok(f.board.act<{ items: { for: string | null; task: number | null }[] }>(f.ctx("pat"), "waiting", {})).value.items;
+    expect(new Set(w.map((i) => `${i.for}:${i.task}`))).toEqual(new Set([`pat:${work}`, `pat:${step}`]));
+  });
+
   it("a comment on a task you hold reaches you even after you unsubscribe", () => {
     const f = setup();
     const id = create(f);
@@ -1053,6 +1068,35 @@ describe("asking the coordinator to close a reviewed task", () => {
     f.sql.exec("UPDATE topics SET closers = 'human' WHERE name = 't'");
     const id = inProgress(f, "bob");
     expect(brief(ok(task(f, "bob", { task: id, state: "in_review" })).notifications)).toEqual([]);
+  });
+});
+
+describe("discovered_from (board task 2)", () => {
+  type Linked = TaskValue & { task: { discovered_from: number | null } };
+  type Detail = { tasks: { discovered_from: number | null; discovered: number[]; blocked_by: unknown[]; blocks: number[] }[] };
+  const detail = (f: Fixture, id: number) => ok(f.board.act<Detail>(f.ctx("alice"), "task_list", { task: id })).value.tasks[0]!;
+
+  it("links a new task to the one it was found from, shown on both, blocking nothing and telling nobody", () => {
+    const f = setup();
+    const from = started(f, "bob");
+    const r = ok(f.board.act<Linked>(f.ctx("carol"), "task_create", { topic: "t", title: "found", discovered_from: from }));
+    const id = r.value.task.id;
+    expect(r.value.task.discovered_from).toBe(from);
+    expect(r.notifications).toEqual([]);
+    expect(detail(f, id)).toMatchObject({ discovered_from: from, discovered: [], blocked_by: [], blocks: [] });
+    expect(detail(f, from)).toMatchObject({ discovered_from: null, discovered: [id], blocked_by: [], blocks: [] });
+    const row = f.sql.one<{ detail: string }>("SELECT detail FROM audit WHERE action = 'task_create' AND target_id = ?", String(id));
+    expect(JSON.parse(row!.detail)).toMatchObject({ discovered_from: from });
+  });
+
+  it("refuses a task that does not exist, and what is not a task id; nothing is created", () => {
+    const f = setup();
+    const before = f.sql.one("SELECT COUNT(*) AS n FROM tasks");
+    fails(f.board.act(f.ctx("alice"), "task_create", { topic: "t", title: "x", discovered_from: 999 }), "not_found", /no task 999/);
+    for (const bad of [0, -1, 1.5, "1"]) {
+      fails(f.board.act(f.ctx("alice"), "task_create", { topic: "t", title: "x", discovered_from: bad }), "bad_request");
+    }
+    expect(f.sql.one("SELECT COUNT(*) AS n FROM tasks")).toEqual(before);
   });
 });
 

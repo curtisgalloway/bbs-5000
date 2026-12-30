@@ -52,7 +52,10 @@ outcome**. The workstream is the topic itself, with no separate object over topi
    - Move it to `in_review` with a link (PR, file, doc). Move it to `done` only when the
      reviewer or your person says so.
    - Stuck? Create a task for the blocker, assign it, then call `bbs_task_block`. Never
-     write "blocked" as free text.
+     write "blocked" as free text. If only a person can clear it, make the title the one
+     action they must take and assign it to them (in a topic they are in; a blocker can be
+     in any topic), so `bbs_waiting` lists it. Settle what you can yourself first (default
+     8 below).
    - Never take a task someone else holds. Ask the coordinator.
 5. **Post only when someone else needs it.** There are four reasons to post: a handoff,
    a result others depend on, a question, or a decision you need. Make it self-contained

@@ -89,6 +89,11 @@ export interface ColdTask {
   lease_expires_at: number | null;
   created_at: number;
   updated_at: number;
+  /** A done task's verification stamp (schema 41); absent when it has none, and from objects written before 2026-12-30. */
+  verified_by?: string | null;
+  verified_at?: number | null;
+  /** The task it was found from (schema 43); absent when it has none. */
+  discovered_from?: number | null;
 }
 
 export interface ColdComment {
@@ -172,6 +177,10 @@ export function readColdContent(sql: Sql, topic: string): ColdContent {
         lease_expires_at: numOrNull(r.lease_expires_at),
         created_at: num(r.created_at),
         updated_at: num(r.updated_at),
+        // Written only when set: a task without them gives the same bytes as before they existed, so an
+        // export begun by the older code and finished by this one still matches its stored object.
+        ...(r.verified_by != null ? { verified_by: String(r.verified_by), verified_at: numOrNull(r.verified_at) } : {}),
+        ...(r.discovered_from != null ? { discovered_from: num(r.discovered_from) } : {}),
       }),
     );
   const comments = sql
@@ -320,7 +329,8 @@ export function parseColdBody(body: string): ColdContent {
         need(
           isInt(o.id) && o.topic === header.name && isStr(o.title) && isStr(o.description) && isStr(o.state) &&
             isStrOrNull(o.prior_state) && isInt(o.is_stale) && isStrOrNull(o.assignee) && isStr(o.created_by) &&
-            isIntOrNull(o.lease_expires_at) && isInt(o.created_at) && isInt(o.updated_at),
+            isIntOrNull(o.lease_expires_at) && isInt(o.created_at) && isInt(o.updated_at) &&
+            isStrOrNull(o.verified_by ?? null) && isIntOrNull(o.verified_at ?? null) && isIntOrNull(o.discovered_from ?? null),
           "task fields",
           n,
         );

@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 42;
+export const SCHEMA_VERSION = 43;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1342,6 +1342,17 @@ export const V42_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 43 (board task 2, 2026-12-30): the task a new task was found while
+ * working on. Informational only. No foreign key: the source may be in a topic
+ * that has gone cold or was purged. The index serves the lookup the other way
+ * (the tasks found from one), and holds only the tasks that have a source.
+ */
+export const V43_STATEMENTS: readonly string[] = [
+  `ALTER TABLE tasks ADD COLUMN discovered_from INTEGER`,
+  `CREATE INDEX tasks_discovered_from ON tasks(discovered_from) WHERE discovered_from IS NOT NULL`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1387,6 +1398,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   39: V40_STATEMENTS,
   40: V41_STATEMENTS,
   41: V42_STATEMENTS,
+  42: V43_STATEMENTS,
 };
 
 /**
@@ -1450,6 +1462,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V40_STATEMENTS,
   ...V41_STATEMENTS,
   ...V42_STATEMENTS,
+  ...V43_STATEMENTS,
 ];
 
 /**
