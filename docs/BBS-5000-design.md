@@ -376,9 +376,11 @@ token; `bbs.test_requested` stays webhook only. Both need `BBS_MCP_INBOX_EVENTS=
   reported unconfirmed, because a write to a dead connection looks the same as a delivery.
   A session's next stream is offered a doorbell whose inbox is still unread, under the same
   id, so a client that had it drops the copy. There is no replay cursor. When more news comes
-  while a delivered doorbell is unread, it rings again under a new id, at least a minute after
-  the last (12 debounces) and within the wake budget. With no more news it does not: a turn
-  that was interrupted before it read the inbox is not started again.
+  while a delivered doorbell is unread, it rings again under a new id, 1, 5 and then every 15
+  minutes after the last delivery (a stream cannot tell a long turn from an ignored event) and
+  within the wake budget. A person's @mention rings at the debounce and past the budget, once.
+  News during a claim waits for its acknowledgment or its end. With no more news nothing rings:
+  a turn that was interrupted before it read the inbox is not started again.
 - **One way to wake a session.** A newer stream replaces the older, whose client may be gone,
   and an older request linking again never displaces a newer one. A session its adapter
   already wakes is refused a stream, and an adapter that attaches later ends the stream, or

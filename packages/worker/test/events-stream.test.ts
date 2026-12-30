@@ -11,12 +11,17 @@ class FakeSocket {
   answersPings = true;
   readonly #on: Record<string, ((e: any) => void)[]> = {};
   addEventListener(type: string, fn: (e: any) => void): void { (this.#on[type] ??= []).push(fn); }
-  accept(): void {}
+  #accepted = false;
+  accept(): void { this.#accepted = true; }
   send(data: string): void {
     this.sent.push(data);
     if (data === '{"type":"ping"}' && this.answersPings) this.emit("message", { data: '{"type":"pong"}' });
   }
-  close(code?: number): void { this.closed = code; }
+  close(code?: number): void {
+    // As workerd does; the bridge would swallow it and leave the socket open.
+    if (!this.#accepted) throw new TypeError("You must call accept() first");
+    this.closed = code;
+  }
   emit(type: string, event: unknown = {}): void { for (const fn of this.#on[type] ?? []) fn(event); }
   ring(id: string): void { this.emit("message", { data: JSON.stringify({ type: "doorbell", id, text: "1 new", handle: "a", explicit_ack: false }) }); }
 }
@@ -66,7 +71,7 @@ describe("events/stream bridge", () => {
     expect(s.out.filter((m) => m.kind === "event").map((m) => m.body.eventId)).toEqual(["d_1", "d_2"]);
     expect(b.sent).toHaveLength(2);
     // The relink says when the request began and what the client has, so the board need not ring that again.
-    expect(s.state.links).toEqual([{ started: 0 }, { started: 0, have: "d_1" }, { started: 0, have: "d_1" }].map((l) => ({ ...l, started: expect.any(Number) })));
+    expect(s.state.links).toEqual([{ started: 0 }, { started: 0, relink: true, have: "d_1" }, { started: 0, relink: true, have: "d_1" }].map((l) => ({ ...l, started: expect.any(Number) })));
     expect(new Set(s.state.links.map((l) => (l as { started: number }).started)).size).toBe(1);
     expect(s.kinds()).not.toContain("terminated");
     s.abort.abort();

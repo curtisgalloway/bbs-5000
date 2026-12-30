@@ -66,6 +66,7 @@ import {
   WAITING_VIEWER_HEADER,
   type WaitingSocketAttachment,
 } from "./ws-protocol.ts";
+import type { LinkInfo } from "./events-stream.ts";
 
 /** Internal headers the Worker sets when it forwards an authenticated `/ws` upgrade. */
 export const WS_HANDLE_HEADER = "x-bbs-ws-handle";
@@ -980,7 +981,7 @@ export class BoardDO extends DurableObject<Env> {
     const handle = request.headers.get(WS_HANDLE_HEADER);
     const requestId = request.headers.get(WS_REQUEST_HEADER) ?? crypto.randomUUID();
     const tokenHash = request.headers.get(WS_TOKEN_HASH_HEADER) ?? undefined;
-    const { session, grant, started, have } = JSON.parse(header) as { session: string; grant?: string; started: number; have?: string };
+    const { session, grant, started, relink, have } = JSON.parse(header) as { session: string; grant?: string } & LinkInfo;
     if (!handle || (tokenHash === undefined) === (grant === undefined) || !this.#inboxEventsEnabled()) {
       return new Response("not found", { status: 404 });
     }
@@ -1006,7 +1007,7 @@ export class BoardDO extends DurableObject<Env> {
           transport: "events",
         }, "conflict"));
       }
-      if (others.some(({ a }) => (a.started ?? 0) > started)) {
+      if (relink && others.some(({ a }) => (a.started ?? 0) > started)) {
         return refusal(this.refuse(ctx, "socket_open", "a newer subscription for this session replaced this one", { transport: "events" }, "conflict"));
       }
       const opened = this.#board.socketAct(ctx, "socket_open", {});

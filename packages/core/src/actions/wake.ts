@@ -9,7 +9,7 @@
  * result reported by the adapter).
  */
 
-import { armDoorbellTimer, attemptDetail, countRing, NEWS_SINCE_RING, reringStreamed, STREAMED, tryRing } from "../notify.ts";
+import { armDoorbellTimer, attemptDetail, countRing, NEWS_SINCE_RING, STREAMED, streamDelivered, tryRing } from "../notify.ts";
 import { base64url } from "./common.ts";
 import { asParams, optBool, optEnum, optInt, optLabel, reqString } from "../params.ts";
 import { BbsError, denied, type ActionDef, type FollowUp, type NotificationWork, type Tx } from "../types.ts";
@@ -321,8 +321,7 @@ export const ringResult: ActionDef = {
           streamed ? STREAMED : confirmed === undefined ? null : confirmed ? 1 : 0,
           me,
         );
-        // News that came between the ring and this report rings again too, as in `addEvent`.
-        if (streamed && Number(bell.confirmed) === NEWS_SINCE_RING) reringStreamed(tx, me, tx.now);
+        if (streamed) streamDelivered(tx, me, Number(bell.confirmed) === NEWS_SINCE_RING);
       } else if (result === "failed") {
         // Retry on a timer (review M3): at most `doorbellRetryMs.length`
         // times, then wait for the next idle, attach or new event.

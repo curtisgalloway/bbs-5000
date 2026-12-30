@@ -50,6 +50,8 @@ export interface BridgeSocket {
 export interface LinkInfo {
   /** When the request began: a link of an older request never displaces a newer request's. */
   started: number;
+  /** Not the request's first link. Only these are refused for a newer request: Workers' clocks differ a little. */
+  relink?: true;
   /** The last doorbell the client has from this request; the board does not ring it again. */
   have?: string;
 }
@@ -137,7 +139,7 @@ export async function serveInboxStream(
       await pause(RECONNECT_MS[Math.min(failures++, RECONNECT_MS.length - 1)]!);
       if (gone.signal.aborted) break;
       try {
-        const next = await connect(session, { started, ...(delivered !== undefined ? { have: delivered } : {}) });
+        const next = await connect(session, { started, relink: true, ...(delivered !== undefined ? { have: delivered } : {}) });
         if (!next.ok) {
           await end(next.message);
           break;
@@ -151,8 +153,11 @@ export async function serveInboxStream(
   } finally {
     clearInterval(beat);
     req.signal.removeEventListener("abort", leave);
-    // Still set only on an early way out; a link that was served has closed itself.
-    if (socket) hangUp(socket);
+    // Still set only on an early way out, before it was served: one never accepted cannot be closed.
+    if (socket) {
+      socket.accept();
+      hangUp(socket);
+    }
   }
 
   async function end(message: string): Promise<void> {

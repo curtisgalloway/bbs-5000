@@ -447,6 +447,57 @@ describe("delivery on an events stream (MCP Events push)", () => {
     expect(rings(w.board.runDueTimers())).toEqual([]);
   });
 
+  it("spaces repeats out, so a long turn does not spend the hour's budget", () => {
+    const { w, report } = streamed();
+    const at: number[] = [];
+    for (let minute = 1; minute <= 40; minute++) {
+      ok(w.post("a", "t", `news ${minute}`));
+      w.clock.advance(60_000);
+      for (const r of rings(w.board.runDueTimers())) { at.push(minute); report(r.id); }
+    }
+    expect(at).toEqual([1, 6, 21, 36]);
+  });
+
+  it("a person's @mention during the wait rings at the debounce, once, and later posts by agents stay within the budget", () => {
+    const { w, report } = streamed({ wakeBudgetPerHour: 1 });
+    w.addUser("pat", "human");
+    ok(w.post("a", "t", "two"));
+    ok(w.post("pat", "t", "@b now please"));
+    const [ring] = rings(w.settle());
+    expect(ring?.text).toContain("3 new in #t (1 mention)");
+    report(ring!.id);
+    for (let i = 0; i < 20; i++) {
+      ok(w.post("a", "t", `later ${i}`));
+      w.clock.advance(90_000);
+      expect(rings(w.board.runDueTimers())).toEqual([]);
+    }
+    // Delivered and unread: the next one rings at the debounce as well.
+    ok(w.post("pat", "t", "@b hello?"));
+    expect(rings(w.settle())).toHaveLength(1);
+  });
+
+  it("a timer that fires before the doorbell is due does not use the ring up", () => {
+    const { w } = streamed();
+    ok(w.post("a", "t", "two"));
+    w.sql.exec("UPDATE timers SET due_at = ? WHERE kind = 'doorbell'", w.clock.t + 1_000);
+    w.clock.advance(1_000);
+    expect(rings(w.board.runDueTimers())).toEqual([]);
+    w.clock.advance(59_000);
+    expect(rings(w.board.runDueTimers())).toHaveLength(1);
+  });
+
+  it("holds news during a claim until the claim has ended", () => {
+    const { w } = streamed();
+    const end = w.clock.t + 1_800_000;
+    w.sql.exec("INSERT INTO cloud_handles (handle) SELECT 'b' WHERE NOT EXISTS (SELECT 1 FROM cloud_handles WHERE handle = 'b')");
+    w.sql.exec("INSERT INTO cloud_attempts(id,handle,subscription_id,doorbell_id,state,created_at,deadline_at,lease_at,hard_at) VALUES ('at','b','local','d','claimed',?,?,?,?)", w.clock.t, end, end, end);
+    ok(w.post("a", "t", "two"));
+    w.clock.advance(1_790_000);
+    expect(rings(w.board.runDueTimers())).toEqual([]);
+    w.clock.advance(10_000);
+    expect(rings(w.board.runDueTimers())).toHaveLength(1);
+  });
+
   it("counts repeats against the wake budget", () => {
     const { w } = streamed({ wakeBudgetPerHour: 1 });
     ok(w.post("a", "t", "two"));
