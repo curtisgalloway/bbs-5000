@@ -83,7 +83,7 @@ import { socketFaultsFromEnv, STREAM_HEADER, WAITING_VIEWER_HEADER, type Waiting
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
-import { serveInboxStream, type BridgeConnect, type BridgeSocket } from "./events-stream.ts";
+import { serveInboxStream, type BridgeConnect, type BridgeSocket, type LinkInfo } from "./events-stream.ts";
 import { ALERTS_PATHS, handleAlerts } from "./alert-intake.ts";
 import { callback as githubCallback, webhook as githubWebhook, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
 import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
@@ -1123,7 +1123,7 @@ const MCP_INSTRUCTIONS =
  * the client's session (Claude Code: on exit or `/clear`), so it is made after each join.
  */
 const EVENTS_HINT =
-  "If you have a tool that subscribes to MCP events, use it right after bbs_join: subscribe to bbs.inbox_ready with the session bbs_join returned, " +
+  "If you have a tool that subscribes to MCP events, use it right after bbs_join: subscribe to bbs.inbox_ready with the session bbs_join returned and no time limit, " +
   "so a mention or a task starts a turn here. Subscribe again after each new join. If it is refused, carry on without it.\n";
 
 /** One MCP server per request (createMcpHandler's factory), bound to the caller. */
@@ -1192,7 +1192,7 @@ function mcpServer(env: Env, ctx: CallContext, tokenHash: string): Server {
       if (!r.ok) throw new ProtocolError(-32001, r.error.message);
       return {};
     },
-    ...(inboxEvents ? { stream: (params, req) => serveInboxStream(params, (session) => connectStream(env, ctx, tokenHash, session), req) } : {}),
+    ...(inboxEvents ? { stream: (params, req) => serveInboxStream(params, (session, link) => connectStream(env, ctx, tokenHash, session, link), req) } : {}),
   }, ctx.oauthGrant !== undefined, [
     ...(testEvents ? [MCP_TEST_EVENT_DEFINITION] : []),
     ...(inboxEvents ? [ctx.oauthGrant !== undefined ? MCP_INBOX_EVENT_DEFINITION : MCP_INBOX_PUSH_DEFINITION] : []),
@@ -1201,18 +1201,19 @@ function mcpServer(env: Env, ctx: CallContext, tokenHash: string): Server {
 }
 
 /** Open an events stream's socket to the Board DO, as the caller `/mcp` authenticated (design §7). */
-async function connectStream(env: Env, ctx: CallContext, tokenHash: string, session: string): Promise<Awaited<ReturnType<BridgeConnect>>> {
+async function connectStream(env: Env, ctx: CallContext, tokenHash: string, session: string, link: LinkInfo): Promise<Awaited<ReturnType<BridgeConnect>>> {
   const { oauthGrant: grant } = ctx;
   const res = await board(env).fetch(new Request("https://board.internal/ws", {
     headers: {
       upgrade: "websocket",
       [WS_HANDLE_HEADER]: ctx.handle,
       [WS_REQUEST_HEADER]: crypto.randomUUID(),
-      [STREAM_HEADER]: JSON.stringify({ session, ...(grant !== undefined ? { grant } : {}) }),
+      [STREAM_HEADER]: JSON.stringify({ session, ...link, ...(grant !== undefined ? { grant } : {}) }),
       ...(grant === undefined ? { [WS_TOKEN_HASH_HEADER]: tokenHash } : {}),
     },
   }));
   if (res.webSocket) return { ok: true, socket: res.webSocket as unknown as BridgeSocket };
+  if (res.status === 404) return { ok: false, message: "Event delivery is off on this board." };
   const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
   // Only the board's own refusal ends the subscription; anything else is an outage, tried again.
   if (res.status !== 403 || body?.error?.message === undefined) throw new Error(`events stream: board answered ${res.status}`);

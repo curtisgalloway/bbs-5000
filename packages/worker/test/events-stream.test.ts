@@ -26,8 +26,9 @@ const params = { name: "bbs.inbox_ready", arguments: { session: "s_1" }, heartbe
 function start(connects: (() => Awaited<ReturnType<BridgeConnect>>)[], input: unknown = params) {
   const out: { kind: string; body: any }[] = [];
   const abort = new AbortController();
-  const state = { failWrites: false, connected: 0 };
-  const result = serveInboxStream(input, async () => {
+  const state = { failWrites: false, connected: 0, links: [] as unknown[] };
+  const result = serveInboxStream(input, async (_session, info) => {
+    state.links.push(info);
     const next = connects[state.connected++];
     if (!next) throw new Error("board away");
     return next();
@@ -64,6 +65,9 @@ describe("events/stream bridge", () => {
     await settle();
     expect(s.out.filter((m) => m.kind === "event").map((m) => m.body.eventId)).toEqual(["d_1", "d_2"]);
     expect(b.sent).toHaveLength(2);
+    // The relink says when the request began and what the client has, so the board need not ring that again.
+    expect(s.state.links).toEqual([{ started: 0 }, { started: 0, have: "d_1" }, { started: 0, have: "d_1" }].map((l) => ({ ...l, started: expect.any(Number) })));
+    expect(new Set(s.state.links.map((l) => (l as { started: number }).started)).size).toBe(1);
     expect(s.kinds()).not.toContain("terminated");
     s.abort.abort();
     await expect(s.result).resolves.toEqual({ _meta: { "io.modelcontextprotocol/subscriptionId": 3 } });
@@ -98,7 +102,7 @@ describe("events/stream bridge", () => {
     expect(s.state.connected).toBe(1);
   });
 
-  it.each([[CLOSE.sessionEnded, "bbs_join"], [CLOSE.credentialRevoked, "revoked"]])("ends the subscription on close %i", async (code, text) => {
+  it.each([[CLOSE.sessionEnded, "bbs_join"], [CLOSE.credentialRevoked, "revoked"], [CLOSE.replaced, "newer subscription"]])("ends the subscription on close %i", async (code, text) => {
     const a = new FakeSocket();
     const s = start([link(a)]);
     await settle();
@@ -107,14 +111,55 @@ describe("events/stream bridge", () => {
     expect(s.out.at(-1)).toMatchObject({ kind: "terminated", body: { error: { code: -32024, message: expect.stringContaining(text) } } });
   });
 
-  it("ends quietly when a newer stream took over, and with the reason when a relink is refused", async () => {
+  it("keeps the granted heartbeat through a long board outage, at the longest interval too", async () => {
+    const a = new FakeSocket();
+    const s = start([link(a)], { ...params, heartbeatMs: 55_000 });
+    await settle();
+    a.emit("close", { code: 1006 });
+    await vi.advanceTimersByTimeAsync(10 * 55_000);
+    expect(s.kinds().filter((k) => k === "heartbeat")).toHaveLength(10);
+    s.state.failWrites = true;
+    await vi.advanceTimersByTimeAsync(55_000);
+    await s.result;
+  });
+
+  it("frees a board socket that opens after the client left, or whose first write fails", async () => {
+    const a = new FakeSocket();
+    const s = start([link(a)]);
+    s.abort.abort();
+    await s.result;
+    expect(a.closed).toBe(1000);
+
+    const [b, late] = [new FakeSocket(), new FakeSocket()];
+    let open!: () => void;
+    const t = start([link(b), (() => new Promise((r) => { open = () => r(link(late)()); })) as any]);
+    await settle();
+    b.emit("close", { code: 1006 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    t.abort.abort();
+    open();
+    await t.result;
+    expect(late.closed).toBe(1000);
+
+    const c = new FakeSocket();
+    const u = start([link(c)]);
+    u.state.failWrites = true;
+    await expect(u.result).rejects.toThrow("client gone");
+    expect(c.closed).toBe(1000);
+  });
+
+  it("points an explicit-acknowledgment handle at the claim, not at bbs_inbox", async () => {
     const a = new FakeSocket();
     const s = start([link(a)]);
     await settle();
-    a.emit("close", { code: CLOSE.replaced });
+    a.emit("message", { data: JSON.stringify({ type: "doorbell", id: "d_1", text: "BBS-5000: 1 new in #x. Call bbs_inbox now, then continue your task.", handle: "a", explicit_ack: true }) });
+    await settle();
+    expect(s.out.at(-1)!.body.data).toMatchObject({ attempt_id: "local", summary: 'BBS-5000: 1 new in #x. Claim it with bbs_inbox_claim, attempt_id "local".' });
+    s.abort.abort();
     await s.result;
-    expect(s.kinds()).toEqual(["active"]);
+  });
 
+  it("ends with the reason when a relink is refused", async () => {
     const b = new FakeSocket();
     const t = start([link(b), () => ({ ok: false, message: "no longer yours" })]);
     await settle();

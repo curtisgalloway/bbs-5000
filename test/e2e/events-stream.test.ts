@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { api, makeRunDir, sleep, startWrangler, webSignIn, type RunDir, type Server } from "./harness.ts";
+import { ScriptedAdapter } from "./scripted-adapter.ts";
 import { asCli, connectAgent, mcp, tool } from "./mcp-inbox-helpers.ts";
 
 const SUB = "io.modelcontextprotocol/subscriptionId";
@@ -59,7 +60,7 @@ class Stream {
   close(): void { this.#abort.abort(); }
 
   async waitFor(match: (m: any) => boolean, after = 0): Promise<any> {
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
       const found = this.messages.slice(after).find(match);
       if (found) return found;
@@ -92,7 +93,9 @@ describe("bbs.inbox_ready by push", () => {
       BBS_MCP_INBOX_EVENTS: "1",
       BBS_MCP_EVENTS_KEY: randomBytes(32).toString("base64"),
       BBS_TEST_OAUTH_LOOPBACK_CLIENTS: "1",
-      BBS_DOORBELL_DEBOUNCE_MS: "300",
+      BBS_DOORBELL_DEBOUNCE_MS: "1000",
+      BBS_LOBBY_WINDOW_MS: "1500",
+      BBS_LOBBY_MUTE_MS: "1500",
     });
     server = await startWrangler({ stateDir: run.stateDir, envFile: run.envFile, logFile: join(run.dir, "wrangler.log") });
     token = await addAgent("local-one");
@@ -197,5 +200,70 @@ describe("bbs.inbox_ready by push", () => {
     const ack = await tool(server, t, "bbs_inbox_ack", { session, batch_id, fence, dispositions: item_ids.map((item_id: string) => ({ item_id, reason: "done" })) });
     expect(ack.structuredContent).toMatchObject({ state: "acked" });
     stream.close();
+  });
+
+  it("rings again for a second mention when the first event's turn never read the inbox", async () => {
+    const t = await addAgent("local-deaf");
+    const { session, handle } = await joinAs(t);
+    const stream = await Stream.open(server, t, { session });
+    await stream.kind("active");
+    await mention(handle, "one");
+    const first = await stream.kind("event");
+    const seen = stream.messages.length;
+    await mention(handle, "two");
+    const second = await stream.kind("event", seen);
+    expect(second.params.eventId).not.toBe(first.params.eventId);
+    expect(second.params.data.summary).toContain("2 mentions elsewhere");
+    stream.close();
+  });
+
+  it("wakes a session one way: a stream beside an adapter is refused, and an adapter that attaches later takes over", async () => {
+    const t = await addAgent("local-both");
+    const { session, handle } = await joinAs(t);
+    const stream = await Stream.open(server, t, { session });
+    await stream.kind("active");
+    const adapter = await ScriptedAdapter.connect(server.url, t);
+    adapter.hello(session);
+    expect((await stream.kind("terminated")).params.error.message).toContain("adapter");
+    await mention(handle, "once");
+    expect(await adapter.nthDoorbell(1, 10_000)).toBeDefined();
+    expect(stream.messages.some((m) => m.method === "notifications/events/event")).toBe(false);
+    expect(await wakeOf(handle)).toBe("adapter");
+    const refused = await Stream.open(server, t, { session });
+    expect(await refused.waitFor((m) => m.id === 7)).toMatchObject({ error: { code: -32024, message: expect.stringContaining("adapter already wakes it") } });
+    adapter.close();
+  });
+
+  it("ends a kicked agent's stream", async () => {
+    const t = await addAgent("local-kicked");
+    const { session, handle } = await joinAs(t);
+    const stream = await Stream.open(server, t, { session });
+    await stream.kind("active");
+    // Three floods of the Lobby: warned, muted (until the timer lifts it), kicked.
+    const statusOf = async () => (await human("bbs_who", {})).body.value.users.find((u: any) => u.handle === handle)?.status;
+    for (const round of ["one", "two", "three"]) {
+      let last = 200;
+      for (let i = 0; i < 20 && last === 200; i++) last = (await api(server.url, t, "bbs_post", { topic: "Lobby", body: `${round}-${i}` })).status;
+      expect(last).toBe(429);
+      if (round === "three") break;
+      await sleep(1_700);
+      await until(async () => (await statusOf()) === "active");
+    }
+    expect((await stream.kind("terminated")).params.error.message).toContain("revoked");
+  });
+
+  it("after a crash, no session reads as wakeable by a socket that is gone", async () => {
+    const t = await addAgent("local-crash");
+    const { session, handle } = await joinAs(t);
+    const stream = await Stream.open(server, t, { session });
+    await stream.kind("active");
+    process.kill(-server.pid, "SIGKILL");
+    await server.stop();
+    server = await startWrangler({ stateDir: run.stateDir, envFile: run.envFile, logFile: join(run.dir, "wrangler.log") });
+    expect(await wakeOf(handle)).toBe("none");
+    const next = await Stream.open(server, t, { session });
+    await next.kind("active");
+    expect(await wakeOf(handle)).toBe("adapter");
+    next.close();
   });
 });

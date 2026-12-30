@@ -28,6 +28,13 @@ const RECONNECT_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 /** A link that lasted this long was healthy: the next reconnect starts at the first delay again. */
 const STABLE_LINK_MS = 60_000;
 
+/** Close codes that end the subscription, and what the client is told. Any other is an outage: link again. */
+const ENDED: Readonly<Record<number, string>> = {
+  [CLOSE.sessionEnded]: "This board session has ended. Call bbs_join, then subscribe again with the new session.",
+  [CLOSE.credentialRevoked]: "Access to the board was revoked.",
+  [CLOSE.replaced]: "A newer subscription or this session's adapter now wakes it; this subscription is no longer needed.",
+};
+
 /** The part of a WebSocket the bridge uses. */
 export interface BridgeSocket {
   /** Start receiving; frames sent before it are kept. */
@@ -39,7 +46,16 @@ export interface BridgeSocket {
   addEventListener(type: "error", listener: () => void): void;
 }
 
-export type BridgeConnect = (session: string) => Promise<{ ok: true; socket: BridgeSocket } | { ok: false; message: string }>;
+/** What a link says about its request, so the board can tell a relink from a new subscription. */
+export interface LinkInfo {
+  /** When the request began: a link of an older request never displaces a newer request's. */
+  started: number;
+  /** The last doorbell the client has from this request; the board does not ring it again. */
+  have?: string;
+}
+
+/** `ok: false` is final and ends the subscription; a failure that may pass is thrown, and tried again. */
+export type BridgeConnect = (session: string, link: LinkInfo) => Promise<{ ok: true; socket: BridgeSocket } | { ok: false; message: string }>;
 
 export interface StreamRequest {
   /** The JSON-RPC id of the `events/stream` request; it names the subscription. */
@@ -66,6 +82,13 @@ function doorbellFrame(data: unknown): Doorbell | undefined {
   }
 }
 
+/** The doorbell line names `bbs_inbox`, which a handle in explicit-acknowledgment mode may not call. */
+function summaryOf(bell: Doorbell): string {
+  return bell.explicitAck
+    ? bell.text.replace(/ Call bbs_inbox now.*$/, ' Claim it with bbs_inbox_claim, attempt_id "local".')
+    : bell.text;
+}
+
 /** Serve one `events/stream` request until the client leaves or the subscription ends. */
 export async function serveInboxStream(
   params: unknown,
@@ -77,93 +100,105 @@ export async function serveInboxStream(
   const _meta = { [SUBSCRIPTION_ID]: req.id };
   const notify = (kind: string, body: Record<string, unknown>) => req.notify(`notifications/events/${kind}`, { ...body, _meta });
 
-  const first = await connect(session);
-  if (!first.ok) throw new ProtocolError(EVENTS_ERROR.forbidden, first.message);
-  /** The open board link; undefined while the board cannot be reached. */
-  let socket: BridgeSocket | undefined = first.socket;
-  await notify("active", { cursor: null, truncated: false, heartbeatMs });
-
-  /** The last doorbell written to this stream: a relinked board offers it again, the client has it. */
+  const started = Date.now();
+  /** The last doorbell written to this stream. */
   let delivered: string | undefined;
-  let failures = 0;
-  /** A write failed: the client is gone even if its request was never aborted. */
-  let gone = false;
-  while (!req.signal.aborted && !gone) {
-    if (socket) {
-      const started = Date.now();
-      const code = await serveLink(socket);
-      socket = undefined;
-      if (req.signal.aborted || gone || code === CLOSE.replaced) break;
-      if (code === CLOSE.sessionEnded || code === CLOSE.credentialRevoked) {
-        await end(code === CLOSE.sessionEnded
-          ? "This board session has ended. Call bbs_join, then subscribe again with the new session."
-          : "Access to the board was revoked.");
-        break;
+  /** The open board link; undefined while the board cannot be reached. */
+  let socket: BridgeSocket | undefined;
+  let beat: ReturnType<typeof setInterval> | undefined;
+  /** Aborted when the client is gone: its request was aborted, or a write to it failed. */
+  const gone = new AbortController();
+  const leave = () => gone.abort();
+  req.signal.addEventListener("abort", leave, { once: true });
+  if (req.signal.aborted) leave();
+  try {
+    const first = await connect(session, { started });
+    if (!first.ok) throw new ProtocolError(EVENTS_ERROR.forbidden, first.message);
+    socket = first.socket;
+    if (gone.signal.aborted) return { _meta };
+    await notify("active", { cursor: null, truncated: false, heartbeatMs });
+    // One timer for the whole request: the client hears from us while the board is away too.
+    beat = setInterval(() => void notify("heartbeat", { cursor: null }).catch(leave), heartbeatMs);
+
+    let failures = 0;
+    while (!gone.signal.aborted) {
+      if (socket) {
+        const linked = Date.now();
+        const code = await serveLink(socket);
+        socket = undefined;
+        if (gone.signal.aborted) break;
+        const ended = ENDED[code];
+        if (ended !== undefined) {
+          await end(ended);
+          break;
+        }
+        if (Date.now() - linked >= STABLE_LINK_MS) failures = 0;
       }
-      if (Date.now() - started >= STABLE_LINK_MS) failures = 0;
-    }
-    await pause(RECONNECT_MS[Math.min(failures++, RECONNECT_MS.length - 1)]!);
-    if (req.signal.aborted || gone) break;
-    try {
-      const next = await connect(session);
-      if (!next.ok) {
-        await end(next.message);
-        break;
+      await pause(RECONNECT_MS[Math.min(failures++, RECONNECT_MS.length - 1)]!);
+      if (gone.signal.aborted) break;
+      try {
+        const next = await connect(session, { started, ...(delivered !== undefined ? { have: delivered } : {}) });
+        if (!next.ok) {
+          await end(next.message);
+          break;
+        }
+        socket = next.socket;
+      } catch {
+        // The board is restarting: try again after the next delay.
       }
-      socket = next.socket;
-    } catch {
-      // The board is restarting: try again after the next delay.
     }
+    return { _meta };
+  } finally {
+    clearInterval(beat);
+    req.signal.removeEventListener("abort", leave);
+    // Still set only on an early way out; a link that was served has closed itself.
+    if (socket) hangUp(socket);
   }
-  return { _meta };
 
   async function end(message: string): Promise<void> {
     await notify("terminated", { error: { code: EVENTS_ERROR.forbidden, message } }).catch(() => undefined);
+  }
+
+  function hangUp(link: BridgeSocket): void {
+    try { link.close(1000, "events stream closed"); } catch { /* already closed */ }
   }
 
   function pause(ms: number): Promise<void> {
     return new Promise((done) => {
       const finish = () => {
         clearTimeout(timer);
-        clearInterval(beat);
-        req.signal.removeEventListener("abort", finish);
+        gone.signal.removeEventListener("abort", finish);
         done();
       };
       const timer = setTimeout(finish, ms * (1 + Math.random() * 0.2));
-      // The client still hears from us while the board is away.
-      const beat = setInterval(() => void notify("heartbeat", { cursor: null }).catch(() => { gone = true; finish(); }), heartbeatMs);
-      req.signal.addEventListener("abort", finish, { once: true });
+      gone.signal.addEventListener("abort", finish, { once: true });
     });
   }
 
   /** Relay one board link until it closes; answers its close code. */
-  function serveLink(socket: BridgeSocket): Promise<number> {
+  function serveLink(link: BridgeSocket): Promise<number> {
     return new Promise((done) => {
       let ponged = true;
       let over = false;
-      const finish = (code: number, close?: number) => {
+      const finish = (code: number, close = false) => {
         if (over) return;
         over = true;
-        clearInterval(beat);
-        req.signal.removeEventListener("abort", leave);
-        if (close !== undefined) {
-          try { socket.close(close, "events stream closed"); } catch { /* already closed */ }
-        }
+        clearInterval(ping);
+        gone.signal.removeEventListener("abort", stop);
+        if (close) hangUp(link);
         done(code);
       };
-      const leave = () => finish(1000, 1000);
-      const lost = () => { gone = true; leave(); };
-      const beat = setInterval(() => {
-        if (!ponged) return finish(1006, 1000);
+      const stop = () => finish(1000, true);
+      const ping = setInterval(() => {
+        if (!ponged) return finish(1006, true);
         ponged = false;
-        try { socket.send('{"type":"ping"}'); } catch { return finish(1006); }
-        notify("heartbeat", { cursor: null }).catch(lost);
+        try { link.send('{"type":"ping"}'); } catch { finish(1006); }
       }, heartbeatMs);
-      req.signal.addEventListener("abort", leave, { once: true });
-      if (req.signal.aborted) return leave();
-      socket.addEventListener("close", (event) => finish(event.code));
-      socket.addEventListener("error", () => finish(1006));
-      socket.addEventListener("message", (event) => {
+      gone.signal.addEventListener("abort", stop, { once: true });
+      if (gone.signal.aborted) return stop();
+      link.addEventListener("close", (event) => finish(event.code));
+      link.addEventListener("error", () => finish(1006));
+      link.addEventListener("message", (event) => {
         if (event.data === '{"type":"pong"}') { ponged = true; return; }
         const bell = doorbellFrame(event.data);
         if (!bell) return;
@@ -171,22 +206,24 @@ export async function serveInboxStream(
           // Unconfirmed: the write may never have reached the client. The board then rings
           // again when this session's next stream opens, unless the inbox was read meanwhile.
           try {
-            socket.send(JSON.stringify({ type: "ring_result", id: bell.id, result: "turn_started", confirmed: false }));
+            link.send(JSON.stringify({ type: "ring_result", id: bell.id, result: "turn_started", confirmed: false }));
           } catch { finish(1006); }
-        }, lost);
+        }, leave);
       });
-      socket.accept();
+      link.accept();
     });
   }
 
   async function deliver(bell: Doorbell): Promise<void> {
+    // Rung again only when the report of its delivery was lost with the last link.
     if (bell.id === delivered) return;
     await notify("event", {
-      // Stable across a reconnect, so a client drops the copy of one it already has.
+      // The same id means the same news, so a client may drop a copy: news added to a
+      // doorbell already delivered gives it a new id (`addEvent` in core's notify.ts).
       eventId: bell.id,
       name: MCP_INBOX_EVENT_NAME,
       timestamp: new Date().toISOString(),
-      data: { handle: bell.handle, doorbell_id: bell.id, ...(bell.explicitAck ? { attempt_id: "local" } : {}), summary: bell.text },
+      data: { handle: bell.handle, doorbell_id: bell.id, ...(bell.explicitAck ? { attempt_id: "local" } : {}), summary: summaryOf(bell) },
       cursor: null,
     });
     delivered = bell.id;

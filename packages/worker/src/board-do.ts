@@ -259,10 +259,25 @@ export class BoardDO extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     // A rotated or retired credential closes sockets bound to it (B48).
     this.#closeRevokedSockets();
+    this.#detachLostSessions();
     // The archive scan timer (M6b): started once per board, audited; it re-arms itself.
     this.#board.ensureArchiveScan();
     // Timers survive restarts in SQLite; make sure the alarm matches them.
     void ctx.blockConcurrencyWhile(() => this.#syncAlarm());
+  }
+
+  /**
+   * A restart can drop sockets without their close handler (a crash, a deploy).
+   * Their sessions would read as wakeable for good, and a connector's would never
+   * idle out. Hibernated sockets are still listed, so waking up finds none.
+   */
+  #detachLostSessions(): void {
+    const recorded = this.#board.attachedSessions();
+    if (recorded.length === 0) return;
+    const held = new Set(this.ctx.getWebSockets().map((ws) => (ws.deserializeAttachment() as { session?: string | null } | null)?.session));
+    for (const s of recorded) {
+      if (!held.has(s.id)) this.#board.socketsClosed(s.handle, "lost_in_restart", 0, 1006, undefined, s.id);
+    }
   }
 
   /**
@@ -829,6 +844,8 @@ export class BoardDO extends DurableObject<Env> {
           requestId: info.requestId,
         })
       : auth;
+    // A replayed code or refresh token ends its grant here.
+    this.#closeRevokedSockets(info.requestId);
     await this.#syncAlarm();
     return result;
   }
@@ -963,14 +980,15 @@ export class BoardDO extends DurableObject<Env> {
     const handle = request.headers.get(WS_HANDLE_HEADER);
     const requestId = request.headers.get(WS_REQUEST_HEADER) ?? crypto.randomUUID();
     const tokenHash = request.headers.get(WS_TOKEN_HASH_HEADER) ?? undefined;
-    const { session, grant } = JSON.parse(header) as { session: string; grant?: string };
+    const { session, grant, started, have } = JSON.parse(header) as { session: string; grant?: string; started: number; have?: string };
     if (!handle || (tokenHash === undefined) === (grant === undefined) || !this.#inboxEventsEnabled()) {
       return new Response("not found", { status: 404 });
     }
     const refusal = (error: { code: string; message: string }) =>
-      new Response(JSON.stringify({ ok: false, error }), { status: 403 });
+      // 403 ends the subscription; a failure that may pass is 503, and the Worker tries again.
+      new Response(JSON.stringify({ ok: false, error }), { status: error.code === "rate_limited" || error.code === "internal" ? 503 : 403 });
     const att: SocketAttachment = {
-      handle, session: null, openedAt: Date.now(), stream: true,
+      handle, session: null, openedAt: Date.now(), stream: true, started,
       ...(tokenHash !== undefined ? { tokenHash } : {}), ...(grant !== undefined ? { grant } : {}),
     };
     const ctx = this.#socketCtx(att, requestId);
@@ -988,9 +1006,12 @@ export class BoardDO extends DurableObject<Env> {
           transport: "events",
         }, "conflict"));
       }
+      if (others.some(({ a }) => (a.started ?? 0) > started)) {
+        return refusal(this.refuse(ctx, "socket_open", "a newer subscription for this session replaced this one", { transport: "events" }, "conflict"));
+      }
       const opened = this.#board.socketAct(ctx, "socket_open", {});
       if (!opened.ok) return refusal(opened.error);
-      const hello = this.#board.socketAct({ ...ctx, session }, "socket_hello", { transport: "events" });
+      const hello = this.#board.socketAct({ ...ctx, session }, "socket_hello", { transport: "events", ...(have !== undefined ? { have } : {}) });
       if (!hello.ok) {
         this.#board.socketAct(ctx, "socket_close", { session: null, code: CLOSE.refused });
         return refusal(hello.error);
@@ -1098,7 +1119,19 @@ export class BoardDO extends DurableObject<Env> {
         // What the session waits on now (issue #14); absent from an older adapter, which waits on nothing.
         ...(msg.waiting !== undefined ? { waiting: msg.waiting } : {}),
       });
-      if (r.ok) ws.serializeAttachment({ ...att, session: msg.session } satisfies SocketAttachment);
+      if (r.ok) {
+        ws.serializeAttachment({ ...att, session: msg.session } satisfies SocketAttachment);
+        // The adapter wakes the session from here on; with a stream beside it each doorbell would start two turns.
+        for (const other of this.ctx.getWebSockets(STREAM_TAG)) {
+          const a = other.deserializeAttachment() as SocketAttachment | null;
+          if (other === ws || a?.session !== msg.session || other.readyState !== WebSocket.OPEN) continue;
+          try {
+            other.close(CLOSE.replaced, "the session's adapter attached");
+          } catch {
+            // Already closed.
+          }
+        }
+      }
     } else if (att.session === null) {
       r = this.#board.refuse(this.#socketCtx(att, requestId), "socket_message", "send hello first", {
         type: msg.type,
@@ -1120,6 +1153,7 @@ export class BoardDO extends DurableObject<Env> {
         id: msg.id,
         result: msg.result,
         confirmed: msg.confirmed,
+        ...(att.stream ? { transport: "events" } : {}),
       });
     }
     if (!r.ok) {

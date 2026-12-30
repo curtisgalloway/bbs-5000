@@ -693,6 +693,11 @@ export class Board implements AuditExporter, ColdExporter {
     return written;
   }
 
+  /** Sessions recorded as holding an open socket (read-only). */
+  attachedSessions(): { id: string; handle: string }[] {
+    return this.#sql.all<{ id: string; handle: string }>("SELECT id, handle FROM sessions WHERE ws_open = 1 AND state <> 'gone'");
+  }
+
   /**
    * Whether a session exists and has not ended (read-only). The Board DO
    * uses it to close adapter sockets whose session a later `bbs_join`

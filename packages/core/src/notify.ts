@@ -76,6 +76,18 @@ export interface DoorbellSummary {
   humanMentions?: number;
 }
 
+/**
+ * `doorbells.confirmed` for a delivery on an events stream (MCP Events push,
+ * design §7): unconfirmed, like 0, from a client that never reports idle.
+ */
+export const STREAMED = 2;
+
+/** `doorbells.confirmed` while a ring awaits its result and more news came: a stream's ring then rings again. */
+export const NEWS_SINCE_RING = 3;
+
+/** How long a turn a stream started has to read the inbox before more news rings again, in debounces (a minute by default). */
+const STREAM_RERING_DEBOUNCES = 12;
+
 /** One event for one user's doorbell. */
 type DoorbellEvent =
   | { kind: "message"; topic: string; mention: boolean; named: boolean; byHuman: boolean }
@@ -386,6 +398,20 @@ export function armDoorbellTimer(tx: Tx, handle: string, at: number): void {
   }
 }
 
+/** Put a doorbell a stream delivered at `delivered` back to unsent, to ring for the news it gained since (`addEvent`). */
+export function reringStreamed(tx: Tx, handle: string, delivered: number): void {
+  if (tx.sql.one("SELECT id FROM cloud_attempts WHERE handle = ? AND state = 'claimed'", handle)) return;
+  const debounce = tx.config.doorbellDebounceMs;
+  const due = Math.max(tx.now + debounce, delivered + STREAM_RERING_DEBOUNCES * debounce);
+  tx.sql.exec(
+    "UPDATE doorbells SET id = ?, due_at = ?, sent_at = NULL, acked_at = NULL, confirmed = NULL WHERE handle = ?",
+    `d_${base64url(tx.randomBytes(9))}`,
+    due,
+    handle,
+  );
+  armDoorbellTimer(tx, handle, due);
+}
+
 /**
  * Add one event to a user's doorbell, creating it (and its debounce timer)
  * when none is pending. Returns false when the user gets no doorbell (not
@@ -397,8 +423,8 @@ function addEvent(tx: Tx, handle: string, ev: DoorbellEvent, d: Delivery): boole
     handle,
   );
   if (!user || user.kind !== "agent" || user.status === "kicked") return false;
-  const row = tx.sql.one<{ summary: string; sent_at: number | null }>(
-    "SELECT summary, sent_at FROM doorbells WHERE handle = ?",
+  const row = tx.sql.one<{ summary: string; sent_at: number | null; acked_at: number | null; confirmed: number | null }>(
+    "SELECT summary, sent_at, acked_at, confirmed FROM doorbells WHERE handle = ?",
     handle,
   );
   if (!row) {
@@ -436,6 +462,12 @@ function addEvent(tx: Tx, handle: string, ev: DoorbellEvent, d: Delivery): boole
       armDoorbellTimer(tx, handle, tx.now + tx.config.doorbellDebounceMs);
     }
   }
+  // Delivered on a stream and still unread: no idle report will come to ring it again (B57),
+  // so the news does, under a new id, since a client drops an event id it has seen. A batch
+  // being worked on is left alone: its acknowledgment rings for what is left.
+  if (row.acked_at !== null && Number(row.confirmed) === STREAMED) reringStreamed(tx, handle, Number(row.acked_at));
+  // Its result is still on the way: `ring_result` decides.
+  else if (row.sent_at !== null && row.acked_at === null) tx.sql.exec("UPDATE doorbells SET confirmed = ? WHERE handle = ?", NEWS_SINCE_RING, handle);
   if (!d.queued.includes(handle) && !d.added.includes(handle)) d.added.push(handle);
   return true;
 }
@@ -719,7 +751,7 @@ export function tryRing(tx: Tx, handle: string): RingAttempt {
   // Not counted here (B51): a ring counts when `ring_result` reports it
   // delivered, so an undelivered ring that is rung again counts once.
   tx.sql.exec(
-    "UPDATE doorbells SET sent_at = ?, session = ? WHERE handle = ?",
+    "UPDATE doorbells SET sent_at = ?, session = ?, confirmed = NULL WHERE handle = ?",
     tx.now,
     session.id,
     handle,

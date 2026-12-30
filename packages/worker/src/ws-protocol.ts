@@ -31,7 +31,7 @@ export const CLOSE = {
   credentialRevoked: 4004,
   /**
    * A newer socket took this one's place: a waiting-list socket past `waitingSocketsPerHandle`
-   * (issue #14), or an events stream whose session opened another (design §7).
+   * (issue #14), or an events stream whose session opened another or attached its adapter (design §7).
    */
   replaced: 4009,
 } as const;
@@ -146,6 +146,8 @@ export interface SocketAttachment {
   stream?: true;
   /** A stream signed in through OAuth: its grant, rechecked in place of `tokenHash`. */
   grant?: string;
+  /** When a stream's request began (ms): an older request's relink never displaces a newer one's. */
+  started?: number;
   /**
    * Set when the board closed the socket itself: for a credential or a session
    * a person ended (audited by `sockets_closed`) or for a missing hash
@@ -220,7 +222,7 @@ export function socketFaultsFromEnv(env: {
 /** The tag every events stream's socket carries beside its handle; never a handle (a handle has no colon). */
 export const STREAM_TAG = "events:stream";
 
-/** Header the Worker sets on an events stream's upgrade: its session and, for a connector, its grant, as JSON. */
+/** Header the Worker sets on an events stream's upgrade: its session, its `LinkInfo` and, for a connector, its grant, as JSON. */
 export const STREAM_HEADER = "x-bbs-events-stream";
 
 /** The tag every waiting-list socket (issue #14) is accepted under; never a handle (a handle has no colon). */
