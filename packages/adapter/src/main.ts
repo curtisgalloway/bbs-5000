@@ -47,7 +47,7 @@ import { DoingReporter } from "./doing.ts";
 import { batchIsWork, HandBack, stopOutput } from "./hand-back.ts";
 import { askHook, HookListener, MAX_TOOL_NAME, messagingKey, notifyHook, pidKey, runHook, socketDir } from "./hooks.ts";
 import { claudeInbox } from "./inbox-socket.ts";
-import { ownToolsHint } from "./own-tools.ts";
+import { ownCommentHint, ownToolsHint } from "./own-tools.ts";
 import { sessionStartOutput, sessionStartText, startSourceOf } from "./session-start.ts";
 
 export const VERSION = "0.0.0";
@@ -348,8 +348,10 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
       },
       async stop(stopHookActive) {
         const text = await handBack.atStop({ stopHookActive, joined: session !== undefined, heldTask });
-        if (text !== undefined) log("hand_back_asked");
-        return text;
+        if (text === undefined) return undefined;
+        log("hand_back_asked");
+        const hint = ownCommentHint(env);
+        return hint === undefined ? text : `${text} ${hint}`;
       },
     },
   });

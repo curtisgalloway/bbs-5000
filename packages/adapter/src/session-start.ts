@@ -5,7 +5,7 @@
  * The paragraph the `SessionStart` hook gives the model (issue #100, decided by
  * Curtis 2026-11-25: "Plugin, user-wide", "In a git repo only"). It is spent on
  * every session, so it is short: about 60 words when the session joined, fewer
- * on a resume. The topic and Lobby sentences are the agent guide's own
+ * on a resume, plus one sentence naming the adapter's own tools as the plugin. The topic and Lobby sentences are the agent guide's own
  * (`TOPIC_RULE`, `NO_WORK_IN_LOBBY` from `@bbs-5000/core`), so the two cannot
  * drift.
  */
