@@ -361,6 +361,15 @@ describe("cold storage (design §14 cold, R2)", () => {
     ok(f.board.act(f.ctx("alice"), "task_update", { task: 2, state: "cancelled" }));
     ok(f.board.act(f.ctx("bob"), "task_update", { task: 1, state: "cancelled" }));
     ok(f.board.act(f.ctx("alice"), "task_update", { task: 3, state: "cancelled" }));
+    // Task 4: done, verified and found from task 1; task 5, in #other, was found from task 4.
+    ok(f.board.act(f.ctx("alice"), "task_create", { topic: "t", title: "v", discovered_from: 1 }));
+    ok(f.board.act(f.ctx("alice"), "task_create", { topic: "other", title: "w", discovered_from: 4 }));
+    ok(f.board.act(f.ctx("bob"), "task_claim", { task: 4 }));
+    ok(f.board.act(f.ctx("bob"), "task_update", { task: 4, state: "in_progress" }));
+    ok(f.board.act(f.ctx("bob"), "task_update", { task: 4, state: "done" }));
+    ok(f.board.act(f.ctx("coord"), "task_verify", { task: 4 }));
+    ok(f.board.act(f.ctx("alice"), "task_claim", { task: 5 }));
+    ok(f.board.act(f.ctx("alice"), "task_update", { task: 5, state: "cancelled" }));
     ok(f.board.act(f.ctx("coord"), "topic_archive", { topic: "t", reason: "done" }));
     const archivedAt = f.clock.t;
     const before = readColdContent(f.sql, "t");
@@ -371,7 +380,7 @@ describe("cold storage (design §14 cold, R2)", () => {
     const { f, store, archivedAt, before } = coldWorld();
     const noticesBefore = count(f, "SELECT COUNT(*) AS n FROM notices WHERE json_extract(detail, '$.topic') = 't'");
     expect(noticesBefore).toBeGreaterThan(0);
-    expect(before.header.counts).toEqual({ messages: 2, tasks: 2, comments: before.comments.length, blocks: 2, links: 1 });
+    expect(before.header.counts).toEqual({ messages: 2, tasks: 3, comments: before.comments.length, blocks: 2, links: 1 });
     expect(f.board.nextColdExportDue()).toBe(archivedAt + 90 * DAY);
     f.clock.advance(90 * DAY - 1);
     expect(await exportColdTopics(f.board, store)).toEqual({ done: [], failed: [] });
@@ -397,7 +406,7 @@ describe("cold storage (design §14 cold, R2)", () => {
     expect(count(f, "SELECT COUNT(*) AS n FROM tasks WHERE id = 3")).toBe(1);
     const audit = f.sql.one<{ detail: string; actor: string }>("SELECT actor, detail FROM audit WHERE action = 'topic_cold'")!;
     expect(audit.actor).toBe("system");
-    expect(JSON.parse(audit.detail)).toMatchObject({ key, outcome: "created", deleted: { messages: 2, tasks: 2, blocks: 2, mentions: 1 } });
+    expect(JSON.parse(audit.detail)).toMatchObject({ key, outcome: "created", deleted: { messages: 2, tasks: 3, blocks: 2, mentions: 1 } });
     expect(audit.detail).not.toContain("hey @alice");
     // Reads show the stub; writes keep the archived text.
     expect(ok(f.board.act(f.ctx("bob"), "read", { topic: "t" })).value).toMatchObject({ state: "cold", messages: [] });
@@ -507,6 +516,10 @@ describe("cold storage (design §14 cold, R2)", () => {
     const after = readColdContent(f.sql, "t");
     expect(after.messages).toEqual(before.messages);
     expect(after.tasks).toEqual(before.tasks);
+    // The verification stamp and the source task survive (the stamp was lost until 2026-12-30).
+    expect(f.sql.one("SELECT verified_by, verified_at IS NOT NULL AS at, discovered_from FROM tasks WHERE id = 4")).toEqual({
+      verified_by: "coord", at: 1, discovered_from: 1,
+    });
     expect(after.comments).toEqual(before.comments);
     expect(after.blocks).toEqual(before.blocks);
     expect(before.links).toHaveLength(1);

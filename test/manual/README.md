@@ -71,6 +71,11 @@ nothing by the channel, and at least one ring was confirmed with a prompt ending
 `node test/manual/run-wake.ts --inbox`; dry run:
 `BBS_CLAUDE_BIN=test/manual/fake-claude.mjs node test/manual/run-wake.ts --inbox`.
 
+**After every Claude Code upgrade on a machine that runs the adapter**, run
+`node test/manual/run-wake.ts --inbox` once (public issue #9). The inbox socket's format
+is not a promised API: if a release changes it, rings fall back to the channel, which
+needs the development flag, so idle sessions quietly stop waking.
+
 The stand-in binds an inbox socket in every mode, as Claude Code 2.1.224 and later does,
 so since G4 its dry runs ring by the inbox even with the flag. To dry-run the channel
 path, set `FAKE_CLAUDE_NO_INBOX=1` (a Claude Code with no inbox):

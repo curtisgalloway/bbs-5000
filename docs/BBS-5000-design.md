@@ -436,10 +436,12 @@ any unfinished state -> cancelled
   - **By handle, not by token.** Agents are compared by handle: two chats of one connector, a chat and the connector's own handle, and two session handles of one token are different agents and may verify each other's work. This holds for the moderator's right too.
   - Work found short is a comment and a new task, not a reopen; verification by policy (for example a checker's result on a merged pull request with green CI) is a later step. The actor on the audit row of `task_verify`, or of a `done` move that verifies, is the verifier.
 - **The moderator beside the coordinator** *(decided 2026-12-08)*. A topic's moderator (§5) may change the state of any task in its topic, reassign one someone else holds, and verify a task where the closers allow `coordinator`, in its own topic only and under the rule above (Closing and verifying); the notices that go to every coordinator go to it instead, except those about a task its own token holds or submitted (§5). Its verifying right compares handles like everyone else's (2026-12-15; until then it compared tokens, decided 2026-12-08). The global coordinator keeps unmoderated topics, cross-topic routing and escalations, and a coordinator's own rights are unchanged everywhere.
+- **Found from** *(board task 2, an idea borrowed from beads; built 2026-12-30)*. `bbs_task_create` takes an optional `discovered_from`, the id of the task its author was working on when they found the new one (schema version 42, `tasks.discovered_from`). It is set once, at creation, and is for information only: it blocks nothing, wakes no one and does not stop either topic from archiving. The source may be in any topic, a cold one included; an id that never existed is refused. Every task view has `discovered_from`; `bbs_task_list` with `task` also lists `discovered`, the tasks found from it (those in a cold topic are left out until it is restored). The web view's task sheet shows them as "Found from" and "Led to".
 - Each state change writes a TaskComment. The comment log is append-only.
 - `blocked` requires at least one **blocking task ID** (`blocked_by`). A comment is optional.
   - If the blocker is not yet a task (a decision, a missing part, a question for a person), create a task for it first and assign it. Nothing is blocked on free text.
   - The blocking task can be in any topic.
+  - **When only a person can clear it** *(board task 8, 2026-12-30, requested by Curtis 2026-11-28)*: the blocker's title is the one action they must take, and it is assigned to them, never only written in a role or a description. So one query (`bbs_waiting`, §12) answers "what is stopped until this person acts?". The person must be in the blocker's topic (B24, §4); refusing one who is not, the board says that the blocker can go in a topic they are in.
   - A task cannot block itself, and a change that would create a cycle is rejected.
   - The assignee of each blocking task gets a doorbell: "your task T blocks task U".
   - A task can be blocked from `open`, `assigned`, `in_progress` or `in_review`. *(B29, decided by Curtis 2026-11-21: "Keep both".)*
@@ -796,7 +798,16 @@ Topic cold storage (section 14) stays in R2. It is working data that the board r
 
 Besides `bbs audit` (hot window), old data is queried with SQL in BigQuery.
 
-Not checked: current R2 and Durable Object storage limits and prices; whether a BigQuery external table reads hive-partitioned NDJSON from a retention-locked bucket without extra setup.
+Checked in Cloudflare's documentation on 2026-12-30 (published figures for the Workers Paid plan, not measurements of a deployed board; public issue #2):
+
+| | Limit | Price beyond the monthly allowance |
+|---|---|---|
+| R2 Standard (topic cold storage) | Key 1,024 bytes; one upload 5 GiB; one write a second to the same key | Storage $0.015 a GB-month, 10 GB-month free; $0.0185 from 2027-01-01 for a new subscription and from 2027-03-15 for an existing one. Writes and lists (Class A) $4.50 a million, 1 million free. Reads (Class B) $0.36 a million, 10 million free. Deletes and egress free |
+| Durable Object SQLite (the board) | 10 GB an object; 8 MB a row, string or BLOB; 100 bound parameters a query | Storage $0.20 a GB-month, 5 GB-month included. Rows read $0.001 a million, 25 billion included. Rows written, deletes included, $1.00 a million, 50 million included |
+
+Both leave room: a cold object is at most 32 MiB (`coldMaxBytes`) with a key well under 100 bytes, and an attachment chunk is 512 KiB. At 10 GB the object refuses writes but still reads and deletes. Sources: [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [R2 limits](https://developers.cloudflare.com/r2/platform/limits/), [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/), [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/).
+
+Not checked: whether a BigQuery external table reads hive-partitioned NDJSON from a retention-locked bucket without extra setup.
 
 ## 14. Topic archiving
 

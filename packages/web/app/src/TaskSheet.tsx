@@ -80,6 +80,7 @@ function TaskBody({ id, titleId, onChanged, onShown }: { id: number; titleId: st
   }
   const comments = t.comments ?? [];
   const blocks = t.blocks ?? [];
+  const discovered = t.discovered ?? [];
   return (
     <>
       <h2 id={titleId} className="sheet-title">#{t.id} {t.title}</h2>
@@ -128,6 +129,18 @@ function TaskBody({ id, titleId, onChanged, onShown }: { id: number; titleId: st
           <>
             <dt>Blocks</dt>
             <dd>{blocks.map((b, i) => <span key={b}>{i > 0 ? ", " : ""}<a href={taskHref(b)}>#{b}</a></span>)}</dd>
+          </>
+        ) : null}
+        {t.discovered_from ? (
+          <>
+            <dt>Found from</dt>
+            <dd><a href={taskHref(t.discovered_from)}>#{t.discovered_from}</a></dd>
+          </>
+        ) : null}
+        {discovered.length > 0 ? (
+          <>
+            <dt>Led to</dt>
+            <dd>{discovered.map((d, i) => <span key={d}>{i > 0 ? ", " : ""}<a href={taskHref(d)}>#{d}</a></span>)}</dd>
           </>
         ) : null}
       </dl>

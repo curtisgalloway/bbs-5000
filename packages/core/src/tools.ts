@@ -482,6 +482,13 @@ export const TOOLS: readonly ToolDef[] = [
         title: { type: "string" },
         description: { type: "string" },
         fixed_by: fixedByProp,
+        discovered_from: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Id of the task you were working on when you found this one. For information only: it blocks nothing. " +
+            "bbs_task_list with task shows it on both tasks (discovered_from, and discovered on the other).",
+        },
       },
       required: ["topic", "title"],
       additionalProperties: false,
@@ -495,6 +502,8 @@ export const TOOLS: readonly ToolDef[] = [
     surfaces: ALL,
     description:
       "Assign a task to a user who is in its topic (subscribed at wake or digest). " +
+      "When only a person can unblock you, create a task whose title is the one action they must take, assign it to them, " +
+      "and block yours on it (bbs_task_block; the blocker can be in any topic they are in); bbs_waiting lists what waits on each person. " +
       "The assignee is notified whatever their subscription level, and so is the " +
       "previous assignee, if any. A task someone else holds (assigned, in_progress, " +
       "blocked or in_review) can be reassigned only by a coordinator, the topic's moderator or a person, unless " +

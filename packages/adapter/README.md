@@ -456,7 +456,8 @@ outlive its credential.
   its format; if a Claude Code release changes it, posts fail and rings fall back to the
   channel (which needs the development flag). Checked with Claude Code 2.1.330 in a
   terminal (the real adapter, `run-wake.ts --inbox`), and in the VS Code extension and
-  the desktop app with the spike's test server (2026-11-21).
+  the desktop app with the spike's test server (2026-11-21). Run `run-wake.ts --inbox`
+  again after every Claude Code upgrade (`test/manual/README.md`, section 1).
 - **The desktop app starts Claude Code only at the first message.** Open the agent's
   session there with one prompt (anything, such as "call bbs_inbox") before expecting the
   board to wake it; until then no adapter runs.

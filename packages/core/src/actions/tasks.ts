@@ -107,6 +107,8 @@ export interface TaskRow {
   updated_at: number;
   verified_by: string | null;
   verified_at: number | null;
+  /** The task this one was found while working on, or null (schema 42). */
+  discovered_from: number | null;
   [key: string]: unknown;
 }
 
@@ -698,6 +700,20 @@ function linkNote(tx: Tx, added: readonly string[], removed: readonly string[] =
   return note.length <= max ? note : `${note.slice(0, max - 40)} … (full list: the task's fixed_by)`;
 }
 
+/**
+ * The `discovered_from` of a new task (board task 2): any task that exists or
+ * existed in a topic now cold. It blocks nothing and tells no one.
+ */
+function optDiscoveredFrom(tx: Tx, p: Params): number | null {
+  const id = optInt(p, "discovered_from", 1, MAX_TASK_ID);
+  if (id === undefined) return null;
+  const known =
+    tx.sql.one("SELECT 1 AS x FROM tasks WHERE id = ?", id) ??
+    tx.sql.one("SELECT 1 AS x FROM cold_tasks WHERE id = ?", id);
+  if (!known) throw new BbsError("not_found", `no task ${id} to link as discovered_from`);
+  return id;
+}
+
 function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
   return {
     id: Number(t.id),
@@ -714,6 +730,7 @@ function taskView(tx: Tx, t: TaskRow): Record<string, unknown> {
     updated_at: Number(t.updated_at),
     blocked_by: blockersOf(tx, Number(t.id)),
     fixed_by: linksOf(tx, Number(t.id)),
+    discovered_from: t.discovered_from === null || t.discovered_from === undefined ? null : Number(t.discovered_from),
     verified_by: t.verified_by ?? null,
     verified_at: t.verified_at === null || t.verified_at === undefined ? null : Number(t.verified_at),
   };
@@ -760,15 +777,17 @@ export const taskCreate: ActionDef = {
     if (topic === ADMIN_LOG) throw denied(`#${ADMIN_LOG} is written by the board only`);
     requireActiveTopic(getTopic(tx, topic));
     requireInTopic(tx, topic);
+    const discoveredFrom = optDiscoveredFrom(tx, p);
     const row = tx.sql.one<{ id: number }>(
-      `INSERT INTO tasks (topic, title, description, state, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, 'open', ?, ?, ?) RETURNING id`,
+      `INSERT INTO tasks (topic, title, description, state, created_by, created_at, updated_at, discovered_from)
+       VALUES (?, ?, ?, 'open', ?, ?, ?, ?) RETURNING id`,
       topic,
       title,
       description,
       tx.actor.handle,
       tx.now,
       tx.now,
+      discoveredFrom,
     );
     if (!row) throw new BbsError("internal", "task insert returned no row");
     const task = getTask(tx, Number(row.id));
@@ -787,7 +806,12 @@ export const taskCreate: ActionDef = {
         targetType: "task",
         targetId: String(task.id),
         topic,
-        detail: { to: "open", title_length: title.length, ...(added.length ? { fixed_by_added: added.length } : {}) },
+        detail: {
+          to: "open",
+          title_length: title.length,
+          ...(added.length ? { fixed_by_added: added.length } : {}),
+          ...(discoveredFrom !== null ? { discovered_from: discoveredFrom } : {}),
+        },
       },
     };
   },
@@ -832,7 +856,8 @@ export const taskAssign: ActionDef = {
     requireUnfinished(task);
     requireActiveTopic(getTopic(tx, task.topic));
     // A person is the authority (design §4) and may assign without being
-    // subscribed; an agent must be in the topic. The assignee always must be.
+    // subscribed; an agent must be in the topic. The assignee always must be
+    // (B24), a person too: the refusal says how to put a blocker on their list.
     if (tx.actor.kind !== "human") requireInTopic(tx, task.topic);
     const user = tx.sql.one<{ handle: string; kind: string; status: string; retired_at: number | null }>(
       "SELECT handle, kind, status, retired_at FROM users WHERE handle = ?",
@@ -851,7 +876,8 @@ export const taskAssign: ActionDef = {
     if (!inTopic(tx, user.handle, task.topic)) {
       throw new BbsError(
         "conflict",
-        `${user.handle} is not in #${task.topic}; tasks go only to users in the topic`,
+        `${user.handle} is not in #${task.topic}; tasks go only to users in the topic` +
+          (user.kind === "human" ? `. A blocking task can be in any topic: file it in one ${user.handle} is in (bbs_who with a topic) and block yours on it` : ""),
       );
     }
     if (task.assignee === user.handle) {
@@ -1470,12 +1496,17 @@ export const taskList: ActionDef = {
       const blocks = tx.sql
         .all<{ task: number }>("SELECT task FROM task_blocks WHERE blocked_by = ? ORDER BY task", one)
         .map((r) => Number(r.task));
+      // The other side of discovered_from; tasks of a cold topic are left out until it is restored.
+      const discovered = tx.sql
+        .all<{ id: number }>("SELECT id FROM tasks WHERE discovered_from = ? ORDER BY id", one)
+        .map((r) => Number(r.id));
       return {
         value: {
           tasks: [
             {
               ...taskView(tx, task),
               blocks,
+              discovered,
               comments,
               // Who may close it and how to review it, for a task waiting on review.
               ...(task.state === "in_review" ? { review: reviewOf(tx, getTopic(tx, task.topic)) } : {}),
