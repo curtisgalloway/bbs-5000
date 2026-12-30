@@ -134,7 +134,8 @@ describe("explicit-ack cloud inbox", () => {
         const retry = f.claim(second, "retry", "retry");
         expect(retry.batch_id).toBe(batch.batch_id);
         expect(retry.fence).not.toBe(batch.fence);
-        expect(retry.operations).toHaveLength(1);
+        // The result is the value the first run got, not JSON text, so its times are converted like any other result's.
+        expect(retry.operations).toEqual([{ op_id: "reply", result: expect.objectContaining({ topic: "work" }) }]);
         f.clock.advance(1001);
         value(f.board.cloudClaimDeliveries());
         f.clock.advance(200);
