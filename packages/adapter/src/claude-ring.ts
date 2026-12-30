@@ -92,6 +92,8 @@ export interface ClaudeRingOptions {
    * channel is the fallback. From `inboxTarget(process.env)`.
    */
   inbox?: InboxTarget;
+  /** Added to every doorbell's text: which `bbs_*` tools it means (`ownToolsHint`). */
+  toolsHint?: string;
   /** Posts to the inbox (tests replace it); default `postToInbox`. */
   postInbox?: (target: InboxTarget, text: string) => Promise<void>;
 }
@@ -134,7 +136,7 @@ export class ClaudeRing implements RingFunction {
    * Ring once, by the inbox socket when this session has one, else (or when
    * posting there fails) by one channel event. Inbox: the message is the
    * doorbell text plus the marker `[bbs doorbell <id>]`. Channel: the content
-   * is the doorbell text only and `meta.doorbell` carries the id. Either way,
+   * is the doorbell text without a marker and `meta.doorbell` carries the id. Either way,
    * the turn it starts can be told from a prompt the person typed (B57).
    * Claude Code acknowledges neither, so the ring waits up to `confirmMs` for
    * the `UserPromptSubmit` hook of that turn (its prompt carries this id). A
@@ -176,19 +178,20 @@ export class ClaudeRing implements RingFunction {
   /** Hand the doorbell to Claude Code: the inbox when there is one and it takes it, else the channel. */
   async #deliver(d: Doorbell): Promise<"inbox" | "channel"> {
     const inbox = this.#o.inbox;
+    const text = this.#o.toolsHint === undefined ? d.text : `${d.text} ${this.#o.toolsHint}`;
     if (inbox !== undefined) {
       const attempt = (this.#attempts.get(d.id) ?? 0) + 1;
       this.#attempts.delete(d.id);
       this.#attempts.set(d.id, attempt);
       while (this.#attempts.size > 32) this.#attempts.delete(this.#attempts.keys().next().value!);
       try {
-        await (this.#o.postInbox ?? postToInbox)(inbox, inboxText(d.text, d.id, attempt));
+        await (this.#o.postInbox ?? postToInbox)(inbox, inboxText(text, d.id, attempt));
         return "inbox";
       } catch (err) {
         this.#o.log("inbox_error", { id: d.id, code: err instanceof InboxError ? err.code : "error" });
       }
     }
-    await this.server.notification({ method: CHANNEL_METHOD, params: { content: d.text, meta: { doorbell: d.id } } });
+    await this.server.notification({ method: CHANNEL_METHOD, params: { content: text, meta: { doorbell: d.id } } });
     return "channel";
   }
 }

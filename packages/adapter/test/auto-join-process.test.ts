@@ -15,6 +15,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -36,6 +37,8 @@ let seen: Seen[] = [];
 let joinStatus = 200;
 /** How long the fake board takes to answer a join (issue #85: a tool call during the start-up join). */
 let joinDelayMs = 0;
+/** What `bbs_task_list` answers (the hand-back note asks it for a held task). */
+let heldTasks: { id: number }[] = [];
 const clients: Client[] = [];
 
 beforeAll(async () => {
@@ -66,7 +69,7 @@ beforeAll(async () => {
         res.end(JSON.stringify({ ok: true, value: { handle: "proj-abcd", parent: "proj", session: "s_one", first_join: true, wake: "none" } }));
         return;
       }
-      res.end(JSON.stringify({ ok: true, value: {} }));
+      res.end(JSON.stringify({ ok: true, value: tool === "bbs_task_list" && heldTasks.length > 0 ? { tasks: heldTasks } : {} }));
     });
   });
   await new Promise<void>((resolve) => board.listen(0, "127.0.0.1", resolve));
@@ -83,6 +86,7 @@ afterEach(async () => {
   seen = [];
   joinStatus = 200;
   joinDelayMs = 0;
+  heldTasks = [];
 });
 
 let n = 0;
@@ -275,6 +279,42 @@ describe("the adapter process at start (issue #100)", () => {
     expect(list).toHaveLength(1);
     expect(list[0]!.body).toEqual({ assignee: "me", state: "in_progress", limit: 1 });
     expect(list[0]!.session).toBe("s_one");
+  }, 30_000);
+
+  it("as the plugin, the session-start text and the hand-back instruction name the plugin's own tools; otherwise neither names a server (task 79)", async () => {
+    heldTasks = [{ id: 7 }];
+    for (const plugin of [true, false]) {
+      const a = await start(folder("own-tools", true), plugin ? { BBS_PLUGIN_AUTO_JOIN: "git" } : {});
+      expect(await until(() => a.log().some((l) => l.ev === "joined"))).toBe(true);
+      const context = (out: string): string => JSON.parse(out).hookSpecificOutput.additionalContext as string;
+      const first = context(await hook(a.env, "SessionStart", { source: "startup" }));
+      await hook(a.env, "UserPromptSubmit", { prompt: "do the thing" });
+      await hook(a.env, "PostToolBatch", { tool_calls: [{ tool_name: "Edit" }] });
+      await sleep(100);
+      const note = context(await hook(a.env, "Stop", { stop_hook_active: false }));
+      expect(note).toContain("task #7");
+      expect(first.includes("mcp__plugin_bbs_bbs__bbs_inbox")).toBe(plugin);
+      expect(note.includes("mcp__plugin_bbs_bbs__bbs_task_comment")).toBe(plugin);
+      await a.client.close();
+    }
+  }, 30_000);
+
+  it("as the plugin, a doorbell from the board reaches the session with the plugin's own bbs_inbox named (task 79)", async () => {
+    // The board's socket, for this test only. With no messaging token the ring goes by the channel, which the client sees.
+    const wss = new WebSocketServer({ server: board, path: "/ws" });
+    wss.on("connection", (ws) => ws.once("message", () => ws.send(JSON.stringify({ type: "doorbell", id: "d_1", text: "BBS-5000: 1 new in #t." }))));
+    try {
+      const a = await start(folder("rung", false), { BBS_PLUGIN_AUTO_JOIN: "git" });
+      const rung: string[] = [];
+      a.client.fallbackNotificationHandler = async (n) => void rung.push(String((n.params as { content?: unknown } | undefined)?.content));
+      await a.client.callTool({ name: "bbs_inbox", arguments: {} }); // joins, and so attaches
+      expect(await until(() => rung.length > 0)).toBe(true);
+      expect(rung[0]).toMatch(/^BBS-5000: 1 new in #t\. Use mcp__plugin_bbs_bbs__bbs_inbox /);
+      await a.client.close();
+    } finally {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+    }
   }, 30_000);
 
   it("a second adapter for the same Claude Code session (as a subagent's server would be) joins with the same harness session, so the board gives the same handle", async () => {

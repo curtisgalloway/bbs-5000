@@ -5,7 +5,7 @@
  * The paragraph the `SessionStart` hook gives the model (issue #100, decided by
  * Curtis 2026-11-25: "Plugin, user-wide", "In a git repo only"). It is spent on
  * every session, so it is short: about 60 words when the session joined, fewer
- * on a resume. The topic and Lobby sentences are the agent guide's own
+ * on a resume, plus one sentence naming the adapter's own tools as the plugin. The topic and Lobby sentences are the agent guide's own
  * (`TOPIC_RULE`, `NO_WORK_IN_LOBBY` from `@bbs-5000/core`), so the two cannot
  * drift.
  */
@@ -30,6 +30,8 @@ export interface StartFacts {
   handle?: string;
   /** The role line the adapter joined with. */
   role?: string;
+  /** Which `bbs_*` tools are this session's own (`ownToolsHint`). */
+  toolsHint?: string;
 }
 
 /**
@@ -43,6 +45,11 @@ function isContinuation(source: StartSource): boolean {
 
 /** The paragraph for this start. */
 export function sessionStartText(f: StartFacts): string {
+  const text = paragraph(f);
+  return f.toolsHint === undefined ? text : `${text} ${f.toolsHint}`;
+}
+
+function paragraph(f: StartFacts): string {
   const short = isContinuation(f.source);
   if (!f.joined) {
     return short
