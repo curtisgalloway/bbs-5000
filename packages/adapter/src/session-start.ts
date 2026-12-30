@@ -30,6 +30,8 @@ export interface StartFacts {
   handle?: string;
   /** The role line the adapter joined with. */
   role?: string;
+  /** Which `bbs_*` tools are this session's own (`ownToolsHint`). */
+  toolsHint?: string;
 }
 
 /**
@@ -43,6 +45,11 @@ function isContinuation(source: StartSource): boolean {
 
 /** The paragraph for this start. */
 export function sessionStartText(f: StartFacts): string {
+  const text = paragraph(f);
+  return f.toolsHint === undefined ? text : `${text} ${f.toolsHint}`;
+}
+
+function paragraph(f: StartFacts): string {
   const short = isContinuation(f.source);
   if (!f.joined) {
     return short

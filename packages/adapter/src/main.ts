@@ -47,6 +47,7 @@ import { DoingReporter } from "./doing.ts";
 import { batchIsWork, HandBack, stopOutput } from "./hand-back.ts";
 import { askHook, HookListener, MAX_TOOL_NAME, messagingKey, notifyHook, pidKey, runHook, socketDir } from "./hooks.ts";
 import { claudeInbox } from "./inbox-socket.ts";
+import { ownToolsHint } from "./own-tools.ts";
 import { sessionStartOutput, sessionStartText, startSourceOf } from "./session-start.ts";
 
 export const VERSION = "0.0.0";
@@ -329,6 +330,7 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
   /** What the board's socket understands, from the last join (`socket_features`). */
   let socketFeatures: readonly string[] = [];
   const doing = harness === "claude-code" ? new DoingReporter({ send: (text) => adapter?.socket.sendDoing(text) }) : undefined;
+  const toolsHint = ownToolsHint(env);
   const hooks = new HookListener(log, {
     handlers: {
       toolUsed: (name) => doing?.toolUsed(name),
@@ -341,6 +343,7 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
           source: startSourceOf(source),
           joined: session !== undefined,
           ...(handle !== undefined ? { handle } : {}),
+          ...(toolsHint !== undefined ? { toolsHint } : {}),
         });
       },
       async stop(stopHookActive) {
@@ -454,6 +457,7 @@ async function serve(env: NodeJS.ProcessEnv, io: Io, harness: Harness, codexSock
     log("auto_join", { mode: plan?.mode ?? null, join: plan?.join ?? false });
     ring = new ClaudeRing({
       ...(inbox ? { inbox } : {}),
+      ...(toolsHint !== undefined ? { toolsHint } : {}),
       api,
       session: () => session,
       busy: () => ({
