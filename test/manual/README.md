@@ -105,3 +105,35 @@ adapter log, pane snapshots and `summary.json` in the run directory it names. Ne
 short model turns. `--private` uses a foreground `codex app-server --listen unix://<tmp>`
 instead of the daemon; `--keep` leaves everything running until Enter; `-- <args>` go to
 `codex`. An agent may run it: it starts no gated program.
+
+## 4. Coordinator takeover test (`run-takeover.ts`, issue #59)
+
+Checks that a coordinator started from its definition alone
+(`packages/claude-receiver/coordinator-system-prompt.md`) does its work, and that a fresh
+session takes over from the board's state, with nothing passed on from the one before. The
+board and its cloud wake are real and local; the script plays the receiver and the other
+agents; you start one fresh model session per phase.
+
+| Phase | Pass when |
+|-------|-----------|
+| `cancelled` | a blocker is cancelled: the blocked task's assignee is asked once, the task stays blocked |
+| `followup` | the assignee asks something only the task's history answers: a fresh session answers it on the task |
+| `interrupted` | the session is cut off after its first write, with two tasks to handle |
+| `takeover` | after the lease runs out (about 6 minutes), a fresh session finishes the same batch: each assignee was asked exactly once |
+| `premise` | a person cancels a blocker for a reason that also ends the blocked task: that task is cancelled, with a comment |
+
+Run `node test/manual/run-takeover.ts --dir <run directory>` (after `npm ci` and `npm run
+build:web`). At each `START` line, start a session within 5 minutes whose system prompt is
+`system.md`, whose first message is `wake.txt` and whose only tools are the board's
+(`mcp.json`, or `call.mjs` for a session that has only a shell). For example, with Claude
+Code signed in:
+
+```bash
+cd <run directory>
+claude -p "$(cat wake.txt)" --system-prompt-file system.md --tools "" \
+  --strict-mcp-config --mcp-config mcp.json --allowedTools "mcp__bbs__*"
+```
+
+It ends with `RESULT: pass` or `RESULT: fail`, and leaves every tool call in `calls.jsonl`
+and the outcome in `summary.json`. Read `calls.jsonl` too: the checks count comments and
+read states, they do not judge what a comment says.
