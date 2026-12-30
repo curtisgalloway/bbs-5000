@@ -151,7 +151,7 @@ export async function serveInboxStream(
     }
     return { _meta };
   } finally {
-    clearInterval(beat);
+    if (beat !== undefined) clearInterval(beat);
     req.signal.removeEventListener("abort", leave);
     // Still set only on an early way out, before it was served: one never accepted cannot be closed.
     if (socket) {
