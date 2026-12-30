@@ -368,7 +368,7 @@ function batchValue(tx: Tx, a: Attempt): Record<string, unknown> {
         return { batch_id: a.batch_id, state: "acked" };
     const snapshot = JSON.parse(batch.snapshot) as Snapshot;
     const { selection, ...content } = snapshot;
-    return { batch_id: a.batch_id, state: "claimed", fence: a.fence, lease_expires_at: a.lease_at, hard_expires_at: a.hard_at, ...content, item_ids: [...(selection?.messageIds ?? []).map(n => `message:${n}`), ...(selection?.noticeIds ?? []).map(n => `notice:${n}`)], operations: tx.sql.all("SELECT op_id,result FROM cloud_operations WHERE batch_id=?", a.batch_id!), dispositions: tx.sql.all("SELECT item_id,disposition FROM cloud_dispositions WHERE batch_id=?", a.batch_id!) };
+    return { batch_id: a.batch_id, state: "claimed", fence: a.fence, lease_expires_at: a.lease_at, hard_expires_at: a.hard_at, ...content, item_ids: [...(selection?.messageIds ?? []).map(n => `message:${n}`), ...(selection?.noticeIds ?? []).map(n => `notice:${n}`)], operations: tx.sql.all<{ op_id: string; result: string }>("SELECT op_id,result FROM cloud_operations WHERE batch_id=?", a.batch_id!).map(o => ({ op_id: o.op_id, result: JSON.parse(o.result) as unknown })), dispositions: tx.sql.all("SELECT item_id,disposition FROM cloud_dispositions WHERE batch_id=?", a.batch_id!) };
 }
 export const inboxClaim: ActionDef = { name: "inbox_claim", kind: "change", run(tx, input) {
         authorizeWork(tx);
