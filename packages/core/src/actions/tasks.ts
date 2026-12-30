@@ -112,7 +112,7 @@ export interface TaskRow {
 
 const MAX_TASK_ID = Number.MAX_SAFE_INTEGER;
 
-function reqTaskId(p: Params, key = "task"): number {
+export function reqTaskId(p: Params, key = "task"): number {
   const v = optInt(p, key, 1, MAX_TASK_ID);
   if (v === undefined) throw new BbsError("bad_request", `${key} is required (a task id)`);
   return v;
@@ -146,7 +146,7 @@ function requireInTopic(tx: Tx, topic: string): void {
   }
 }
 
-function requireUnfinished(task: TaskRow): void {
+export function requireUnfinished(task: TaskRow): void {
   if (FINISHED.includes(task.state)) {
     throw new BbsError("conflict", `task ${task.id} is ${task.state}`);
   }
@@ -281,7 +281,7 @@ export class Notices {
   }
 }
 
-function addComment(
+export function addComment(
   tx: Tx,
   task: number,
   author: string,

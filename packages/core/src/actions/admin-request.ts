@@ -24,13 +24,13 @@
  */
 
 import { asParams, optLabel, reqString } from "../params.ts";
-import { tokenHandle } from "./common.ts";
-import { BbsError, denied, type ActionDef, type Actor, type Tx } from "../types.ts";
+import { BbsError, denied, type ActionDef } from "../types.ts";
 import { statementFields } from "./approval.ts";
 import { adminCoordinatorGrant, adminCoordinatorRemove } from "./human-admin.ts";
+import { askingAs, phoneApprover, requirePhoneAsk } from "./phone-ask.ts";
 import { adminSessionHandleRetire } from "./session-handles.ts";
+import { recordTaskNotApproved, taskApprovalSent, taskOfScope } from "./task-approval.ts";
 import { adminTopicModerator } from "./topic-guide.ts";
-import { soleHumanAdmin } from "./users.ts";
 
 /** The admin tools an agent may ask for, by tool name. */
 export const ADMIN_REQUEST_TOOLS: Readonly<Record<string, ActionDef>> = {
@@ -42,28 +42,12 @@ export const ADMIN_REQUEST_TOOLS: Readonly<Record<string, ActionDef>> = {
 
 /** Longest reason, in characters; Shoephone shows it as the request's reason. */
 export const ADMIN_REQUEST_REASON_MAX = 160;
-/** Requests one agent token (with its session handles) may have waiting at once. */
-const PER_AGENT_OPEN = 1;
-/** Agents' requests the board may have waiting at once (the person's own requests have their own cap). */
-export const ADMIN_REQUESTS_OPEN = 3;
-/** Requests the whole board may send to Shoephone in an hour (Shoephone's own cap is 6). */
-export const ADMIN_REQUESTS_PER_HOUR = 6;
-
-/** The board's one active human admin, who approves. */
-function humanAdmin(tx: Tx): Actor {
-  const admin = soleHumanAdmin(tx);
-  if (!admin) throw denied("this board has no single human admin to ask");
-  return { handle: admin.handle, kind: "human", isAdmin: true, isCoordinator: admin.isCoordinator, status: "active" };
-}
 
 export const requestAdminAction: ActionDef = {
   name: "request_admin_action",
   kind: "change",
   run(tx, input) {
-    if (tx.actor.kind !== "agent" || tx.actor.status !== "active") throw denied("only an active agent can ask for an admin action");
-    if (!tx.approval.required || !tx.approval.shoephone?.relay) {
-      throw denied("this board cannot send admin requests to the person's phone (Shoephone relay not configured)");
-    }
+    requirePhoneAsk(tx, "an admin action");
     const p = asParams(input);
     const tool = reqString(p, "tool", 64);
     const def = ADMIN_REQUEST_TOOLS[tool];
@@ -75,24 +59,11 @@ export const requestAdminAction: ActionDef = {
     const reason = optLabel(p, "reason", ADMIN_REQUEST_REASON_MAX)?.trim();
     if (!reason) throw new BbsError("bad_request", "reason is required: say why, in a line; the person reads it on the phone");
 
-    const admin = humanAdmin(tx);
+    const admin = phoneApprover(tx);
     // The gated action's own code, as the person: on this board it only makes
     // the approval request, which `requestApproval` marks as this agent's and
     // limits by the agents' caps (conditions of its INSERT).
-    const asAdmin: Tx = {
-      ...tx,
-      actor: admin,
-      ctx: { handle: admin.handle, via: "cli", ...(tx.ctx.requestId ? { requestId: tx.ctx.requestId } : {}) },
-      asking: {
-        by: tx.actor.handle,
-        token: tokenHandle(tx),
-        reason,
-        perToken: PER_AGENT_OPEN,
-        boardOpen: ADMIN_REQUESTS_OPEN,
-        perHour: ADMIN_REQUESTS_PER_HOUR,
-      },
-    };
-    const outcome = def.run(asAdmin, args as Record<string, unknown>);
+    const outcome = def.run(askingAs(tx, admin, reason), args as Record<string, unknown>);
     const value = outcome.value as { status?: unknown; expires_at?: unknown } | undefined;
     const approvalId = outcome.audit.targetId;
     if (value?.status !== "approval_required" || outcome.audit.targetType !== "approval" || !approvalId) {
@@ -124,7 +95,7 @@ export const requestAdminAction: ActionDef = {
   },
 };
 
-/** `bbs_request_admin_action_status`: where the caller's own admin request stands. */
+/** `bbs_request_admin_action_status`: where the caller's own request to the phone stands (an admin action's, or a task approval's). */
 export const requestAdminActionStatus: ActionDef = {
   name: "request_admin_action_status",
   kind: "read",
@@ -140,7 +111,8 @@ export const requestAdminActionStatus: ActionDef = {
     return {
       value: {
         request: id,
-        state: state === "approved" ? "done" : state,
+        // An approved admin action is made; an approved task step is only approved.
+        state: state === "approved" && row.action !== "task_approval" ? "done" : state,
         action: row.action,
         scope: JSON.parse(row.scope) as unknown,
         reason: row.request_reason,
@@ -162,11 +134,19 @@ export interface RelayItem {
   attest_id: string | null;
 }
 
+interface SentRow {
+  id: string;
+  action: string;
+  scope: string;
+  requested_by: string | null;
+  expires_at: number;
+}
+
 /**
  * The relay's bookkeeping, a system write with its own audit row: the request
  * was handed to Shoephone (its daemon id, so a restarted relay polls it rather
- * than asking twice), or the person declined it or let it lapse there. Polling
- * itself writes nothing.
+ * than asking twice), or the person declined it or let it lapse there, which a
+ * task approval's task is told. Polling itself writes nothing.
  */
 export const shoephoneRelayUpdate: ActionDef = {
   name: "shoephone_relay_update",
@@ -179,24 +159,32 @@ export const shoephoneRelayUpdate: ActionDef = {
       const attest = reqString(p, "attest_id", 32);
       if (!/^[0-9]{1,20}$/.test(attest)) throw new BbsError("bad_request", "attest_id");
       // The phone gets its full time from now: a request that waited behind another is not cut short.
-      const changed = tx.sql.all<{ id: string }>(
+      const changed = tx.sql.all<SentRow>(
         `UPDATE approvals SET attest_id = ?, expires_at = MAX(expires_at, ?)
-         WHERE id = ? AND requested_by IS NOT NULL AND attest_id IS NULL AND state = 'pending' AND expires_at > ? RETURNING id`,
+         WHERE id = ? AND requested_by IS NOT NULL AND attest_id IS NULL AND state = 'pending' AND expires_at > ?
+         RETURNING id, action, scope, requested_by, expires_at`,
         attest,
         tx.now + tx.config.approvalTtlMs,
         id,
         tx.now,
       );
+      for (const row of changed) if (row.action === "task_approval") taskApprovalSent(tx, row, Number(row.expires_at));
       return { value: { changed: changed.length }, audit: { targetType: "approval", targetId: id, detail: { outcome, attest_id: attest } } };
     }
     if (outcome === "declined" || outcome === "expired") {
-      const changed = tx.sql.all<{ id: string }>(
-        "UPDATE approvals SET state = ?, decided_at = ? WHERE id = ? AND requested_by IS NOT NULL AND state = 'pending' RETURNING id",
+      const changed = tx.sql.all<SentRow>(
+        `UPDATE approvals SET state = ?, decided_at = ? WHERE id = ? AND requested_by IS NOT NULL AND state = 'pending'
+         RETURNING id, action, scope, requested_by, expires_at`,
         outcome,
         tx.now,
         id,
       );
-      return { value: { changed: changed.length }, audit: { targetType: "approval", targetId: id, detail: { outcome } } };
+      const notifications = changed.flatMap((row) =>
+        row.action === "task_approval"
+          ? recordTaskNotApproved(tx, { ...row, task: taskOfScope(row.scope) }, outcome === "declined" ? "declined" : "unanswered")
+          : [],
+      );
+      return { value: { changed: changed.length }, audit: { targetType: "approval", targetId: id, detail: { outcome } }, notifications };
     }
     throw new BbsError("bad_request", "outcome");
   },

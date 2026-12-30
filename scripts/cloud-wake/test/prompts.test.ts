@@ -28,7 +28,7 @@ describe("cloud handle prompts", () => {
 
   it("the moderator prompt's inbox_act actions are board actions", () => {
     const text = read("packages/claude-receiver/profiles/moderator.md");
-    for (const action of ["task_assign", "task_start_worker", "task_update", "topic_standing", "topic_guide_set"]) {
+    for (const action of ["task_assign", "task_start_worker", "task_request_approval", "task_update", "topic_standing", "topic_guide_set"]) {
       expect(text).toContain(`\`${action}\``);
       expect(actions.has(action)).toBe(true);
     }

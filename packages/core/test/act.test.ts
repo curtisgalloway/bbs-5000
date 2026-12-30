@@ -230,6 +230,19 @@ function scenario(f: Fixture) {
       audited: true,
       relay: true,
     },
+    // Design §12 item 20: the topic's moderator (or a coordinator) asks the person to approve a task's step.
+    {
+      as: "bob",
+      action: "task_request_approval",
+      params: () => {
+        f.sql.exec("INSERT OR IGNORE INTO topics (name, created_by, last_activity_at, moderator) VALUES ('phone', 'bob', ?, 'bob')", f.clock.t);
+        f.sql.exec("INSERT OR IGNORE INTO tasks (id, topic, title, description, state, created_by, created_at, updated_at) VALUES (900, 'phone', 'x', '', 'open', 'bob', 0, 0)");
+        return { task: 900, step: "reboot the test host", risk: "a minute of downtime" };
+      },
+      target: ["task", "900"],
+      audited: true,
+      relay: true,
+    },
     {
       as: "alice",
       action: "request_admin_action_status",

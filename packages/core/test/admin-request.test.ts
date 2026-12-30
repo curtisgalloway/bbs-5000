@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Board } from "../src/act.ts";
-import { ADMIN_REQUESTS_PER_HOUR } from "../src/actions/admin-request.ts";
+import { PHONE_REQUESTS_PER_HOUR } from "../src/actions/phone-ask.ts";
 import { shoephoneStatement } from "../src/actions/approval.ts";
 import type { ActResult, CallContext } from "../src/types.ts";
 import { SoftwareAuthenticator } from "./authenticator.ts";
@@ -156,7 +156,7 @@ describe("an agent's admin request, approved on the phone", () => {
     expect(w.b.act(agent("bob"), "request_admin_action", { tool: "bbs_admin_topic_moderator", args: { topic: "proj", handle: "carol" } }).ok).toBe(false);
     w.b.relayUpdate({ id: (first as { value: { request: string } }).value.request, outcome: "declined" });
 
-    for (let i = 1; i < ADMIN_REQUESTS_PER_HOUR; i++) {
+    for (let i = 1; i < PHONE_REQUESTS_PER_HOUR; i++) {
       w.f.addUser(`agent${i}`);
       const g = w.b.act(agent(`agent${i}`), "request_admin_action", { tool: "bbs_admin_coordinator_grant", args: { handle: `agent${i}` }, reason: "x" });
       expect(g.ok, g.ok ? "" : g.error.message).toBe(true);

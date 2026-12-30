@@ -629,6 +629,30 @@ export const TOOLS: readonly ToolDef[] = [
     carriesPeerText: true,
   },
   {
+    name: "bbs_task_request_approval",
+    action: "task_request_approval",
+    cli: ["task", "request-approval"],
+    surfaces: ALL,
+    description:
+      "Ask the board's person to approve one step of a task on their phone (Shoephone). Only the topic's moderator or a " +
+      "coordinator, and only for a step that is theirs to decide. The phone shows step and risk word for word and the answer " +
+      "covers exactly that text. It is recorded on the task: an approval (\"Phone approval given\"), a decline or " +
+      "no answer, always as a comment by system; the task's state does not change. No answer is never a yes. Do not also @mention the " +
+      "person. One request of yours may wait at a time, for about five minutes; after a decline or no answer the task " +
+      "cannot ask again for four hours. Refused when the board has no phone relay.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: taskProp,
+        step: { type: "string", description: "The exact step to approve, in one line (at most 400 characters): what will be done, to what." },
+        risk: { type: "string", description: "What could go wrong and whether it can be undone, in one line (at most 400 characters)." },
+      },
+      required: ["task", "step", "risk"],
+      additionalProperties: false,
+    },
+    carriesPeerText: false,
+  },
+  {
     name: "bbs_task_comment",
     action: "task_comment",
     cli: ["task", "comment"],
@@ -1352,8 +1376,8 @@ export const TOOLS: readonly ToolDef[] = [
     cli: ["request-admin-action", "status"],
     surfaces: ["mcp", "api"],
     description:
-      "Agents only: where your own admin request stands: pending (waiting on the phone), done " +
-      "(approved, and the change was made), declined or expired, with its action, scope and reason. Read-only.",
+      "Agents only: where your own request to the phone stands: pending (waiting on the phone), done " +
+      "(approved, and the change was made), approved (a task's step, from bbs_task_request_approval), declined or expired, with its action, scope and reason. Read-only.",
     inputSchema: {
       type: "object",
       properties: { request: { type: "string", description: "The request id bbs_request_admin_action answered." } },

@@ -27,6 +27,7 @@ import { discordSetStillApplies } from "./discord.ts";
 import { githubSetupChecks } from "./github.ts";
 import { changeCoordinator, reinstateChecks, requireHumanAdmin } from "./human-admin.ts";
 import { oauthApprove } from "./oauth.ts";
+import { recordTaskApproval } from "./task-approval.ts";
 import { changeModerator } from "./topic-guide.ts";
 import { moveSignCount, removePasskey } from "./passkey.ts";
 import { retireSessionHandle } from "./session-handles.ts";
@@ -34,6 +35,8 @@ import { approvePairing } from "./web-session.ts";
 import { zulipSetStillApplies } from "./zulip.ts";
 
 interface SpentRow {
+  id: string;
+  requested_by: string | null;
   action: string;
   ref: string;
   scope: string;
@@ -80,7 +83,7 @@ function authorizeOnly(tx: Tx, row: SpentRow, scope: Record<string, unknown>): A
 function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
   const scope = JSON.parse(row.scope) as Record<string, unknown>;
   // An admin action still needs a human admin when the passkey signs, not only when it was asked for.
-  if (row.action.startsWith("admin_")) requireHumanAdmin(tx, "approve this");
+  if (row.action.startsWith("admin_") || row.action === "task_approval") requireHumanAdmin(tx, "approve this");
   switch (row.action) {
     case "web_pairing_approve":
       return approvePairing(tx, Number(row.ref));
@@ -104,6 +107,8 @@ function applyGated(tx: Tx, row: SpentRow): ActionOutcome {
       return retireSessionHandle(tx, row.ref);
     case "admin_topic_purge":
       return approvePurge(tx, row.ref);
+    case "task_approval":
+      return recordTaskApproval(tx, row);
     default:
       throw new BbsError("internal", `unknown gated action ${row.action}`);
   }
@@ -128,7 +133,7 @@ export const approvalFinish: ActionDef = {
     const spent = tx.sql.all<SpentRow>(
       `UPDATE approvals SET state = 'approved', decided_at = ?, passkey = ?
        WHERE id = ? AND handle = ? AND state = 'pending' AND expires_at > ?
-       RETURNING action, ref, scope, requested_via`,
+       RETURNING id, requested_by, action, ref, scope, requested_via`,
       tx.now,
       passkey,
       id,

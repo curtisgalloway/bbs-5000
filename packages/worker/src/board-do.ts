@@ -387,7 +387,8 @@ export class BoardDO extends DurableObject<Env> {
         open: () => this.#board.relayOpen(),
         update: (params) => {
           const r = this.#board.relayUpdate(params);
-          if (!r.ok) console.warn(`shoephone relay update refused: ${r.error.code}`);
+          if (r.ok) this.#sendRings([r]);
+          else console.warn(`shoephone relay update refused: ${r.error.code}`);
         },
         approved: async (info) => {
           const r = await this.#board.relayApproved(info);

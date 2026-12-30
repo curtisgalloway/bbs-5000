@@ -351,7 +351,8 @@ describe("final (d): force archive → cancelled with notices → cold → resto
     const seen = new Set([...all.values()].map((r) => r.action));
     // oauth_grant_revoke needs a connector's approval to end, and passkey_remove a registered passkey:
     // covered by oauth.test.ts and passkey.test.ts (e2e). attachment_upload: attachments.test.ts (e2e).
-    // request_admin_action needs a board deployed with a Shoephone relay: admin-request.test.ts (unit).
+    // request_admin_action needs a board deployed with a Shoephone relay: admin-request.test.ts (unit);
+    // task_request_approval likewise: task-approval.test.ts (unit).
     const audited = Object.values(PUBLIC_ACTIONS)
       .filter(
         (def) =>
@@ -359,7 +360,8 @@ describe("final (d): force archive → cancelled with notices → cold → resto
           def.name !== "oauth_grant_revoke" &&
           def.name !== "passkey_remove" &&
           def.name !== "attachment_upload" &&
-          def.name !== "request_admin_action",
+          def.name !== "request_admin_action" &&
+          def.name !== "task_request_approval",
       )
       .map((def) => def.name);
     // Not here, each covered by another final scenario or suite: sockets_closed (b; noisy had no
