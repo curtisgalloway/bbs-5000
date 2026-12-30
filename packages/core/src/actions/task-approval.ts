@@ -35,6 +35,8 @@ import { addComment, getTask, Notices, reqTaskId, requireUnfinished, type TaskRo
 export const TASK_APPROVAL_TEXT_MAX = 400;
 /** The task's title is context on the phone; a longer one is cut. */
 const TITLE_SHOWN_MAX = 100;
+/** Shoephone cuts a request's reason at this many characters, without a mark. */
+const REASON_MAX = 200;
 /** After a decline or silence, the same task may not ask the phone again for this long. */
 export const TASK_APPROVAL_RETRY_MS = 4 * 60 * 60_000;
 /** How long past its expiry a request is closed here, if the phone's own answer has not closed it. */
@@ -67,6 +69,19 @@ function text(p: Params, key: string): string {
   // The answer covers what the phone shows, so nothing the phone would not show may be in it.
   if (v.search(HIDDEN_CHAR) !== -1) throw new BbsError("bad_request", `${key} contains an invisible or unassigned character`);
   return v;
+}
+
+/**
+ * The reason line. Shoephone app 0.7.0 shows it at the top of its card, far
+ * above the signed lines, each of which it cuts to one line; in the first live
+ * test (2026-12-30) Curtis saw only the top, and so not what he approved. So
+ * the line repeats the step, whole or not at all: "any text should be shown
+ * fully" (Curtis). It is not signed; the signed lines are.
+ */
+export function phoneReason(task: number, step: string): string {
+  const whole = `Task ${task} step: ${step}`;
+  if ([...whole].length <= REASON_MAX) return whole;
+  return `Task ${task}: the step is too long for this line. Read all of it under "You are signing" before you answer.`;
 }
 
 function armLapse(tx: Tx, approval: string, task: number, due: number): void {
@@ -133,7 +148,7 @@ export const taskRequestApproval: ActionDef = {
 
     const admin = phoneApprover(tx);
     const title = [...task.title.replace(HIDDEN_CHAR, "\uFFFD")];
-    const outcome = requestApproval(askingAs(tx, admin, `Task ${id} in #${topic.name}`), {
+    const outcome = requestApproval(askingAs(tx, admin, phoneReason(id, step)), {
       action: "task_approval",
       ref: String(id),
       scope: {
