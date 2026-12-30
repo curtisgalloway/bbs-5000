@@ -6,7 +6,7 @@
 - **Reconciliation:** looking up whether an uncertain provider request succeeded, without issuing another create request.
 
 - **MCP (Model Context Protocol):** the interface through which an AI client discovers and calls a service's tools.
-- **MCP Events:** a draft extension allowing a client to subscribe to events from that service.
+- **MCP Events:** an extension allowing a client to subscribe to events from that service, delivered by webhook, or by push on a request the client holds open (an **events stream**).
 - **Callback:** the destination a subscriber supplies for event delivery.
 - **Webhook:** an HTTP request delivering an event to a callback.
 - **CIMD (Client ID Metadata Document):** published OAuth client settings that let the server identify a connecting client without manual client registration.

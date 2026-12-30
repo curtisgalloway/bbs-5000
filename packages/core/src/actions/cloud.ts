@@ -101,7 +101,8 @@ function ownerFor(tx: Tx): Owner {
     return owner;
 }
 function localSession(tx: Tx): boolean {
-    return !tx.ctx.oauthGrant && !!tx.ctx.session && !!tx.sql.one("SELECT id FROM sessions WHERE id=? AND handle=? AND ws_open=1 AND state<>'gone'", tx.ctx.session, tx.actor.handle);
+    // Its adapter's socket is open, or it holds an events stream (design §7), under the credential it joined with.
+    return !!tx.ctx.session && !!tx.sql.one("SELECT id FROM sessions WHERE id=? AND handle=? AND grant_id IS ? AND ws_open=1 AND state<>'gone'", tx.ctx.session, tx.actor.handle, tx.ctx.oauthGrant ?? null);
 }
 function authorizeWork(tx: Tx): void {
     if (localSession(tx) && tx.sql.one("SELECT handle FROM cloud_handles WHERE handle=?", tx.actor.handle))

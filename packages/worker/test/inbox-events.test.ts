@@ -26,7 +26,10 @@ async function delivery(): Promise<InboxEventDelivery> {
 describe("inbox MCP event subscription", () => {
   it("binds a joined session without a handle filter and exposes only pointer fields", () => {
     expect(MCP_INBOX_EVENT_DEFINITION.inputSchema).toMatchObject({ type: "object", required: ["session"], additionalProperties: false });
-    expect(MCP_INBOX_EVENT_DEFINITION.payloadSchema.required).toEqual(["handle", "doorbell_id", "attempt_id"]);
+    // An attempt exists only for an explicit-ack handle (webhook delivery always has one); a pushed event for any other names none.
+    expect(MCP_INBOX_EVENT_DEFINITION.payloadSchema.required).toEqual(["handle", "doorbell_id"]);
+    expect(Object.keys(MCP_INBOX_EVENT_DEFINITION.payloadSchema.properties)).toEqual(["handle", "doorbell_id", "attempt_id", "summary"]);
+    expect(MCP_INBOX_EVENT_DEFINITION.payloadSchema.additionalProperties).toBe(false);
     expect(parseMcpInboxSubscribe(params(), HOSTS)).toEqual({ ownerSessionId: "s_owner", delivery: CALLBACK });
     expect(parseMcpInboxSubscribe({ ...params(), ttlMs: 120_000 }, HOSTS).ttlMs).toBe(120_000);
     expect(parseMcpInboxUnsubscribe(params())).toEqual({ ownerSessionId: "s_owner", url: CALLBACK.url });

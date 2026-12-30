@@ -73,6 +73,7 @@ e2e suite on Node 24.
 
 - `packages/core` imports nothing from Cloudflare, `wrangler` or Node (the one exception
   is `src/node-sqlite.ts`, the test-side SQL handle). A test enforces this.
+- An events stream (MCP Events push, design §7) is an adapter socket whose client is the Worker (`events-stream.ts`), tagged `STREAM_TAG` beside its handle. Its credential is a token hash or an OAuth grant: check it with `#credentialOf`, never `tokenHash` alone, and build its calls' context with `#socketCtx`. It carries no message text.
 - Every board write goes through `Board.act` (or its internal paths `authenticate`,
   `bootstrapHuman` and `refuse`), which writes the audit row in the same transaction;
   `migrate` writes only the schema, `meta` rows, the Lobby and `#admin-log`. Actions never open

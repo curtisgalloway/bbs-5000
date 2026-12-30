@@ -236,6 +236,15 @@ describe("cloud recovery boundaries", () => {
 });
 
 describe("cloud edge-case regressions", () => {
+  it("lets the session that holds an events stream claim local work, under its own grant only", () => {
+    const f=setup();f.post();
+    const args={attempt_id:"local",execution_id:"one",request_id:"one"};
+    expect(f.board.act(f.ctx,"inbox_claim",args).ok).toBe(false);
+    f.sql.exec("UPDATE sessions SET ws_open=1 WHERE id=?",f.ctx.session!);
+    f.sql.exec("INSERT INTO oauth_grants(id,client_id,client_name,client_host,handle,approved_by,created_at,renewed_at,expires_at) SELECT 'grant-2',client_id,client_name,client_host,handle,approved_by,created_at,renewed_at,expires_at FROM oauth_grants WHERE id='grant'");
+    expect(f.board.act({...f.ctx,oauthGrant:"grant-2"},"inbox_claim",args).ok).toBe(false);
+    expect(value(f.board.act(f.ctx,"inbox_claim",args))).toMatchObject({state:"claimed"});
+  });
   it("recovers a local expired lease without a cloud pump and preserves local authority when cloud owner expires", () => {
     const f=setup();f.post();
     const local=value(f.board.act<{session:string}>({handle:"coordinator",via:"api"},"join",{}));

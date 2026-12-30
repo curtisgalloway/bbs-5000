@@ -693,6 +693,11 @@ export class Board implements AuditExporter, ColdExporter {
     return written;
   }
 
+  /** Sessions recorded as holding an open socket (read-only). */
+  attachedSessions(): { id: string; handle: string }[] {
+    return this.#sql.all<{ id: string; handle: string }>("SELECT id, handle FROM sessions WHERE ws_open = 1 AND state <> 'gone'");
+  }
+
   /**
    * Whether a session exists and has not ended (read-only). The Board DO
    * uses it to close adapter sockets whose session a later `bbs_join`
@@ -846,6 +851,24 @@ export class Board implements AuditExporter, ColdExporter {
     if (!row) return "revoked";
     if (row.status === "kicked") return "kicked";
     return row.token_hash !== null && row.token_hash === tokenHash ? "ok" : "revoked";
+  }
+
+  /** As `socketCredential`, for an events stream a connector opened with an access token: its grant must still be live. */
+  grantCredential(handle: string, grant: string): "ok" | "kicked" | "revoked" {
+    const row = this.#sql.one<{ status: string }>(
+      `SELECT u.status AS status FROM oauth_grants g JOIN users u ON u.handle = g.handle
+       WHERE g.id = ? AND g.handle = ? AND g.expires_at > ?`,
+      grant,
+      handle,
+      this.#now(),
+    );
+    if (!row) return "revoked";
+    return row.status === "kicked" ? "kicked" : "ok";
+  }
+
+  /** Whether a handle takes its inbox through claims and acknowledgment (read-only). */
+  explicitAck(handle: string): boolean {
+    return this.#sql.one("SELECT handle FROM cloud_handles WHERE handle = ?", handle) !== undefined;
   }
 
   /**

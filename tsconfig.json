@@ -16,6 +16,7 @@
     "scripts/setup",
     "scripts/cloud-wake",
     "scripts/mcp-events-test.ts",
+    "scripts/mcp-events-probe.ts",
     "test/e2e",
     "test/manual",
     "vitest.config.ts",

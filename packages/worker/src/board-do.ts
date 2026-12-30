@@ -60,10 +60,13 @@ import {
   type SocketFaults,
   isWaitingAttachment,
   parseWaitingClientMessage,
+  STREAM_HEADER,
+  STREAM_TAG,
   WAITING_TAG,
   WAITING_VIEWER_HEADER,
   type WaitingSocketAttachment,
 } from "./ws-protocol.ts";
+import type { LinkInfo } from "./events-stream.ts";
 
 /** Internal headers the Worker sets when it forwards an authenticated `/ws` upgrade. */
 export const WS_HANDLE_HEADER = "x-bbs-ws-handle";
@@ -257,10 +260,25 @@ export class BoardDO extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     // A rotated or retired credential closes sockets bound to it (B48).
     this.#closeRevokedSockets();
+    this.#detachLostSessions();
     // The archive scan timer (M6b): started once per board, audited; it re-arms itself.
     this.#board.ensureArchiveScan();
     // Timers survive restarts in SQLite; make sure the alarm matches them.
     void ctx.blockConcurrencyWhile(() => this.#syncAlarm());
+  }
+
+  /**
+   * A restart can drop sockets without their close handler (a crash, a deploy).
+   * Their sessions would read as wakeable for good, and a connector's would never
+   * idle out. Hibernated sockets are still listed, so waking up finds none.
+   */
+  #detachLostSessions(): void {
+    const recorded = this.#board.attachedSessions();
+    if (recorded.length === 0) return;
+    const held = new Set(this.ctx.getWebSockets().map((ws) => (ws.deserializeAttachment() as { session?: string | null } | null)?.session));
+    for (const s of recorded) {
+      if (!held.has(s.id)) this.#board.socketsClosed(s.handle, "lost_in_restart", 0, 1006, undefined, s.id);
+    }
   }
 
   /**
@@ -827,6 +845,8 @@ export class BoardDO extends DurableObject<Env> {
           requestId: info.requestId,
         })
       : auth;
+    // A replayed code or refresh token ends its grant here.
+    this.#closeRevokedSockets(info.requestId);
     await this.#syncAlarm();
     return result;
   }
@@ -861,6 +881,7 @@ export class BoardDO extends DurableObject<Env> {
           requestId: info.requestId,
         })
       : auth;
+    this.#closeRevokedSockets(info.requestId);
     await this.#syncAlarm();
     return result;
   }
@@ -920,6 +941,8 @@ export class BoardDO extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const viewerHeader = request.headers.get(WAITING_VIEWER_HEADER);
     if (viewerHeader !== null) return this.#acceptWaiting(request, viewerHeader);
+    const streamHeader = request.headers.get(STREAM_HEADER);
+    if (streamHeader !== null) return this.#acceptStream(request, streamHeader);
     const handle = request.headers.get(WS_HANDLE_HEADER);
     const requestId = request.headers.get(WS_REQUEST_HEADER) ?? crypto.randomUUID();
     const tokenHash = request.headers.get(WS_TOKEN_HASH_HEADER);
@@ -944,6 +967,89 @@ export class BoardDO extends DurableObject<Env> {
       : { handle, session: null, openedAt: Date.now(), tokenHash };
     server.serializeAttachment(attachment);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * An events stream the Worker holds for an authenticated agent (MCP Events
+   * push, design §7): an adapter socket in all but its client. It says no
+   * `hello` of its own; the upgrade names the session, so a refusal is this
+   * answer and no socket opens. One stream per session: a newer one replaces
+   * the older, whose client may be long gone. A session its adapter already
+   * wakes gets none, or each doorbell would start two turns.
+   */
+  async #acceptStream(request: Request, header: string): Promise<Response> {
+    const handle = request.headers.get(WS_HANDLE_HEADER);
+    const requestId = request.headers.get(WS_REQUEST_HEADER) ?? crypto.randomUUID();
+    const tokenHash = request.headers.get(WS_TOKEN_HASH_HEADER) ?? undefined;
+    const { session, grant, started, relink, have } = JSON.parse(header) as { session: string; grant?: string } & LinkInfo;
+    if (!handle || (tokenHash === undefined) === (grant === undefined) || !this.#inboxEventsEnabled()) {
+      return new Response("not found", { status: 404 });
+    }
+    const refusal = (error: { code: string; message: string }) =>
+      // 403 ends the subscription; a failure that may pass is 503, and the Worker tries again.
+      new Response(JSON.stringify({ ok: false, error }), { status: error.code === "rate_limited" || error.code === "internal" ? 503 : 403 });
+    const att: SocketAttachment = {
+      handle, session: null, openedAt: Date.now(), stream: true, started,
+      ...(tokenHash !== undefined ? { tokenHash } : {}), ...(grant !== undefined ? { grant } : {}),
+    };
+    const ctx = this.#socketCtx(att, requestId);
+    try {
+      const credential = this.#credentialOf(att);
+      if (credential !== "ok") {
+        return refusal(this.refuse(ctx, "socket_open", `credential ${credential}`, { credential, transport: "events" }, "unauthorized"));
+      }
+      const others = this.ctx.getWebSockets(handle).flatMap((ws) => {
+        const a = ws.deserializeAttachment() as SocketAttachment | null;
+        return a?.session === session && !a.closedBy && ws.readyState === WebSocket.OPEN ? [{ ws, a }] : [];
+      });
+      if (others.some(({ a }) => !a.stream)) {
+        return refusal(this.refuse(ctx, "socket_open", "this session's adapter already wakes it; no event subscription is needed", {
+          transport: "events",
+        }, "conflict"));
+      }
+      if (relink && others.some(({ a }) => (a.started ?? 0) > started)) {
+        return refusal(this.refuse(ctx, "socket_open", "a newer subscription for this session replaced this one", { transport: "events" }, "conflict"));
+      }
+      const opened = this.#board.socketAct(ctx, "socket_open", {});
+      if (!opened.ok) return refusal(opened.error);
+      const hello = this.#board.socketAct({ ...ctx, session }, "socket_hello", { transport: "events", ...(have !== undefined ? { have } : {}) });
+      if (!hello.ok) {
+        this.#board.socketAct(ctx, "socket_close", { session: null, code: CLOSE.refused });
+        return refusal(hello.error);
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = [pair[0], pair[1]];
+      this.ctx.acceptWebSocket(server, [handle, STREAM_TAG]);
+      server.serializeAttachment({ ...att, session } satisfies SocketAttachment);
+      for (const { ws } of others) {
+        try {
+          ws.close(CLOSE.replaced, "replaced by a newer events stream");
+        } catch {
+          // Already closed.
+        }
+      }
+      this.#sendRings([hello]);
+      return new Response(null, { status: 101, webSocket: client });
+    } finally {
+      this.#closeRevokedSockets(requestId);
+      await this.#syncAlarm();
+    }
+  }
+
+  /** The caller a socket's calls are made as: its handle, and the grant a connector's stream signed in with. */
+  #socketCtx(att: SocketAttachment, requestId: string, session?: string | null): CallContext {
+    return {
+      handle: att.handle, via: "ws", requestId,
+      ...(session != null ? { session } : {}),
+      ...(att.grant !== undefined ? { oauthGrant: att.grant } : {}),
+    };
+  }
+
+  /** Whether what a socket signed in with still holds (B48). */
+  #credentialOf(att: SocketAttachment): "ok" | "kicked" | "revoked" {
+    return att.grant !== undefined
+      ? this.#board.grantCredential(att.handle, att.grant)
+      : this.#board.socketCredential(att.handle, att.tokenHash ?? "");
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -974,8 +1080,8 @@ export class BoardDO extends DurableObject<Env> {
     if (att.closedBy) return;
     // A socket opened before M4b carries no token hash: refused, so its
     // adapter signs in again (close 4003) and the new socket carries one.
-    if (att.tokenHash === undefined) {
-      this.#board.refuse({ handle: att.handle, via: "ws", requestId }, "socket_message", "sign in again", {
+    if (att.tokenHash === undefined && att.grant === undefined) {
+      this.#board.refuse(this.#socketCtx(att, requestId), "socket_message", "sign in again", {
         no_hash: true,
       }, "unauthorized");
       this.#closeSocket(ws, att, "no_hash", CLOSE.refused, "sign in again");
@@ -983,10 +1089,10 @@ export class BoardDO extends DurableObject<Env> {
     }
     // B48: the credential the socket opened with must still hold, on every
     // message (one primary-key lookup on users).
-    const credential = this.#board.socketCredential(att.handle, att.tokenHash);
+    const credential = this.#credentialOf(att);
     if (credential !== "ok") {
       const reason = credential === "kicked" ? "kicked" : "credential_revoked";
-      this.#board.refuse({ handle: att.handle, via: "ws", requestId }, "socket_message", `credential ${credential}`, {
+      this.#board.refuse(this.#socketCtx(att, requestId), "socket_message", `credential ${credential}`, {
         credential,
       }, "unauthorized");
       if (this.#closeForCredential(ws, att, reason)) {
@@ -999,7 +1105,7 @@ export class BoardDO extends DurableObject<Env> {
     const msg = parseAdapterMessage(message);
     if ("error" in msg) {
       // Audited as denied, then closed.
-      this.#board.refuse({ handle: att.handle, via: "ws", requestId }, "socket_message", msg.error, {
+      this.#board.refuse(this.#socketCtx(att, requestId), "socket_message", msg.error, {
         endpoint: "/ws",
       }, "bad_request");
       ws.close(tooBig ? CLOSE.tooBig : CLOSE.protocol, closeReason(msg.error));
@@ -1007,16 +1113,28 @@ export class BoardDO extends DurableObject<Env> {
     }
     let r: ActResult;
     if (msg.type === "hello") {
-      r = this.#board.socketAct({ handle: att.handle, via: "ws", session: msg.session, requestId }, "socket_hello", {
+      r = this.#board.socketAct(this.#socketCtx(att, requestId, msg.session), "socket_hello", {
         harness: msg.harness,
         machine: msg.machine,
         state: msg.state,
         // What the session waits on now (issue #14); absent from an older adapter, which waits on nothing.
         ...(msg.waiting !== undefined ? { waiting: msg.waiting } : {}),
       });
-      if (r.ok) ws.serializeAttachment({ ...att, session: msg.session } satisfies SocketAttachment);
+      if (r.ok) {
+        ws.serializeAttachment({ ...att, session: msg.session } satisfies SocketAttachment);
+        // The adapter wakes the session from here on; with a stream beside it each doorbell would start two turns.
+        for (const other of this.ctx.getWebSockets(STREAM_TAG)) {
+          const a = other.deserializeAttachment() as SocketAttachment | null;
+          if (other === ws || a?.session !== msg.session || other.readyState !== WebSocket.OPEN) continue;
+          try {
+            other.close(CLOSE.replaced, "the session's adapter attached");
+          } catch {
+            // Already closed.
+          }
+        }
+      }
     } else if (att.session === null) {
-      r = this.#board.refuse({ handle: att.handle, via: "ws", requestId }, "socket_message", "send hello first", {
+      r = this.#board.refuse(this.#socketCtx(att, requestId), "socket_message", "send hello first", {
         type: msg.type,
       }, "bad_request");
     } else if (msg.type === "doing") {
@@ -1024,18 +1142,19 @@ export class BoardDO extends DurableObject<Env> {
       this.#board.socketDoing(att.handle, att.session, msg.text);
       return;
     } else if (msg.type === "state") {
-      r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "session_state", {
+      r = this.#board.socketAct(this.#socketCtx(att, requestId, att.session), "session_state", {
         state: msg.state,
       });
     } else if (msg.type === "waiting") {
-      r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "session_waiting", {
+      r = this.#board.socketAct(this.#socketCtx(att, requestId, att.session), "session_waiting", {
         waiting: msg.waiting,
       });
     } else {
-      r = this.#board.socketAct({ handle: att.handle, via: "ws", session: att.session, requestId }, "ring_result", {
+      r = this.#board.socketAct(this.#socketCtx(att, requestId, att.session), "ring_result", {
         id: msg.id,
         result: msg.result,
         confirmed: msg.confirmed,
+        ...(att.stream ? { transport: "events" } : {}),
       });
     }
     if (!r.ok) {
@@ -1212,7 +1331,7 @@ export class BoardDO extends DurableObject<Env> {
         if (other === ws || other.readyState !== WebSocket.OPEN) return false;
         return (other.deserializeAttachment() as SocketAttachment | null)?.session === att.session;
       });
-    this.#board.socketAct({ handle: att.handle, via: "ws", requestId: crypto.randomUUID() }, "socket_close", {
+    this.#board.socketAct(this.#socketCtx(att, crypto.randomUUID()), "socket_close", {
       session: att.session,
       code,
       still_open: stillOpen,
@@ -1232,8 +1351,12 @@ export class BoardDO extends DurableObject<Env> {
       for (const ws of this.#socketsOf(ring.recipient)) {
         const att = ws.deserializeAttachment() as SocketAttachment | null;
         if (att?.session !== ring.session || ws.readyState !== WebSocket.OPEN) continue;
+        // A stream says nothing while idle, so its credential is checked here and not at its next message.
+        if (att.stream && this.#credentialOf(att) !== "ok") continue;
         try {
-          ws.send(frame);
+          ws.send(att.stream
+            ? JSON.stringify({ type: "doorbell", id: ring.id, text: ring.text, handle: ring.recipient, explicit_ack: this.#board.explicitAck(ring.recipient) })
+            : frame);
           sent += 1;
         } catch {
           // Counted as not sent.
@@ -1289,6 +1412,19 @@ export class BoardDO extends DurableObject<Env> {
       }
       // No open socket, nothing closed: the kick, revocation or retirement's own row says enough.
       if (closed > 0) this.#board.socketsClosed(d.handle, d.reason, closed, code, requestId);
+    }
+    // An events stream's grant or session can end with no kick: a revoked or expired grant, an idle timer.
+    for (const ws of this.ctx.getWebSockets(STREAM_TAG)) {
+      const att = ws.deserializeAttachment() as SocketAttachment | null;
+      if (!att || att.closedBy || ws.readyState !== WebSocket.OPEN) continue;
+      const credential = this.#credentialOf(att);
+      if (credential === "ok" && (att.session === null || this.#board.sessionLive(att.session))) continue;
+      const reason = credential === "ok" ? "session_ended" : credential === "kicked" ? "kicked" : "credential_revoked";
+      const code = reason === "session_ended" ? CLOSE.sessionEnded : CLOSE.credentialRevoked;
+      const done = reason === "session_ended"
+        ? this.#closeSocket(ws, att, reason, code, "session ended by the board; join again")
+        : this.#closeForCredential(ws, att, reason);
+      if (done) this.#board.socketsClosed(att.handle, reason, 1, code, requestId, att.session);
     }
   }
 
