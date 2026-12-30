@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import type { Board } from "../src/act.ts";
 import { shoephoneStatement } from "../src/actions/approval.ts";
-import { TASK_APPROVAL_LAPSE_GRACE_MS, TASK_APPROVAL_RETRY_MS } from "../src/actions/task-approval.ts";
+import { phoneReason, TASK_APPROVAL_LAPSE_GRACE_MS, TASK_APPROVAL_RETRY_MS } from "../src/actions/task-approval.ts";
 import type { ActResult, CallContext } from "../src/types.ts";
 import { SoftwareAuthenticator } from "./authenticator.ts";
 import { ADMIN, makeBoard, sha256, type Fixture } from "./helpers.ts";
@@ -96,6 +96,16 @@ const told = (w: World): string[] => w.f.sql.all<{ handle: string }>("SELECT han
 const taskState = (w: World) => w.f.sql.one<{ state: string }>("SELECT state FROM tasks WHERE id = ?", w.task)?.state;
 const lapseTimers = (w: World) => w.f.sql.all("SELECT id FROM timers WHERE kind = 'task_approval_lapse'").length;
 
+describe("the reason line on the phone", () => {
+  it("marks a step it had to cut, within what Shoephone shows", () => {
+    const cut = phoneReason(7, `\u{1F600}${"x".repeat(399)}`);
+    expect([...cut]).toHaveLength(200);
+    expect(cut).toMatch(/^Task 7 step: \u{1F600}x+… \(CUT: read all of it under "You are signing"\)$/u);
+    const fits = "y".repeat(200 - "Task 7 step: ".length);
+    expect(phoneReason(7, fits)).toBe(`Task 7 step: ${fits}`);
+  });
+});
+
 describe("a task's step, approved on the phone", () => {
   it("shows the exact step and risk, and records the signed yes as the board's own comment", async () => {
     const w = await world({ assignee: "worker" });
@@ -111,8 +121,8 @@ describe("a task's step, approved on the phone", () => {
       { key: "risk", value: RISK },
       { key: "requested_by", value: "mod" },
     ]);
-    // The unsigned reason line is the board's own words, never the agent's.
-    expect(item?.reason).toBe(`Task ${w.task} in #infra`);
+    // The phone shows the reason above the signed lines, so the step is there too.
+    expect(item?.reason).toBe(`Task ${w.task} step: ${STEP}`);
     expect(log(w).at(-1)).toMatchObject({ author: "system", kind: "system" });
     expect(log(w).at(-1)?.body).toMatch(/not approved unless/);
 

@@ -35,6 +35,8 @@ import { addComment, getTask, Notices, reqTaskId, requireUnfinished, type TaskRo
 export const TASK_APPROVAL_TEXT_MAX = 400;
 /** The task's title is context on the phone; a longer one is cut. */
 const TITLE_SHOWN_MAX = 100;
+/** Shoephone cuts a request's reason at this many characters, without a mark. */
+const REASON_MAX = 200;
 /** After a decline or silence, the same task may not ask the phone again for this long. */
 export const TASK_APPROVAL_RETRY_MS = 4 * 60 * 60_000;
 /** How long past its expiry a request is closed here, if the phone's own answer has not closed it. */
@@ -67,6 +69,20 @@ function text(p: Params, key: string): string {
   // The answer covers what the phone shows, so nothing the phone would not show may be in it.
   if (v.search(HIDDEN_CHAR) !== -1) throw new BbsError("bad_request", `${key} contains an invisible or unassigned character`);
   return v;
+}
+
+/**
+ * The reason line, which the phone shows at the top of its card, above the
+ * signed lines (Curtis saw only the top in the first live test, 2026-12-30,
+ * and so not what he approved). It repeats the start of the step in the
+ * board's own frame. It is not signed: the signed lines hold the whole text,
+ * so a step cut here says where to read the rest.
+ */
+export function phoneReason(task: number, step: string): string {
+  const whole = `Task ${task} step: ${step}`;
+  if ([...whole].length <= REASON_MAX) return whole;
+  const more = "… (CUT: read all of it under \"You are signing\")";
+  return [...whole].slice(0, REASON_MAX - [...more].length).join("") + more;
 }
 
 function armLapse(tx: Tx, approval: string, task: number, due: number): void {
@@ -133,7 +149,7 @@ export const taskRequestApproval: ActionDef = {
 
     const admin = phoneApprover(tx);
     const title = [...task.title.replace(HIDDEN_CHAR, "\uFFFD")];
-    const outcome = requestApproval(askingAs(tx, admin, `Task ${id} in #${topic.name}`), {
+    const outcome = requestApproval(askingAs(tx, admin, phoneReason(id, step)), {
       action: "task_approval",
       ref: String(id),
       scope: {
