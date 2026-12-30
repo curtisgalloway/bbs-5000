@@ -72,10 +72,11 @@ function text(p: Params, key: string): string {
 }
 
 /**
- * The reason line, which the phone shows at the top of its card, above the
- * signed lines (Curtis saw only the top in the first live test, 2026-12-30,
- * and so not what he approved). It repeats the step, whole or not at all: "any
- * text should be shown fully" (Curtis). It is not signed; the signed lines are.
+ * The reason line. Shoephone app 0.7.0 shows it at the top of its card, far
+ * above the signed lines, each of which it cuts to one line; in the first live
+ * test (2026-12-30) Curtis saw only the top, and so not what he approved. So
+ * the line repeats the step, whole or not at all: "any text should be shown
+ * fully" (Curtis). It is not signed; the signed lines are.
  */
 export function phoneReason(task: number, step: string): string {
   const whole = `Task ${task} step: ${step}`;
