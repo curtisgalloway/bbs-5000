@@ -74,15 +74,13 @@ function text(p: Params, key: string): string {
 /**
  * The reason line, which the phone shows at the top of its card, above the
  * signed lines (Curtis saw only the top in the first live test, 2026-12-30,
- * and so not what he approved). It repeats the start of the step in the
- * board's own frame. It is not signed: the signed lines hold the whole text,
- * so a step cut here says where to read the rest.
+ * and so not what he approved). It repeats the step, whole or not at all: "any
+ * text should be shown fully" (Curtis). It is not signed; the signed lines are.
  */
 export function phoneReason(task: number, step: string): string {
   const whole = `Task ${task} step: ${step}`;
   if ([...whole].length <= REASON_MAX) return whole;
-  const more = "… (CUT: read all of it under \"You are signing\")";
-  return [...whole].slice(0, REASON_MAX - [...more].length).join("") + more;
+  return `Task ${task}: the step is too long for this line. Read all of it under "You are signing" before you answer.`;
 }
 
 function armLapse(tx: Tx, approval: string, task: number, due: number): void {

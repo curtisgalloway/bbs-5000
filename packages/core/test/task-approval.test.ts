@@ -97,12 +97,12 @@ const taskState = (w: World) => w.f.sql.one<{ state: string }>("SELECT state FRO
 const lapseTimers = (w: World) => w.f.sql.all("SELECT id FROM timers WHERE kind = 'task_approval_lapse'").length;
 
 describe("the reason line on the phone", () => {
-  it("marks a step it had to cut, within what Shoephone shows", () => {
-    const cut = phoneReason(7, `\u{1F600}${"x".repeat(399)}`);
-    expect([...cut]).toHaveLength(200);
-    expect(cut).toMatch(/^Task 7 step: \u{1F600}x+… \(CUT: read all of it under "You are signing"\)$/u);
-    const fits = "y".repeat(200 - "Task 7 step: ".length);
+  it("holds the whole step or none of it, within what Shoephone shows", () => {
+    const fits = "\u{1F600}".repeat(200 - "Task 7 step: ".length);
     expect(phoneReason(7, fits)).toBe(`Task 7 step: ${fits}`);
+    const long = phoneReason(7, `${fits}y`);
+    expect(long).toMatch(/^Task 7: the step is too long for this line\. Read all of it/);
+    expect(phoneReason(Number.MAX_SAFE_INTEGER, `${fits}y`).length).toBeLessThanOrEqual(200);
   });
 });
 
