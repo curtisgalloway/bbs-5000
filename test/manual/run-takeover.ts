@@ -17,8 +17,8 @@
 //                node call.mjs <tool> '<json>'  call one
 //
 // Phases:
-//   cancelled    a task's blocker is cancelled. Pass: the assignee is asked once, on the
-//                task or by @mention; the task keeps its assignee; the batch is acked.
+//   cancelled    a task's blocker is cancelled. Pass: the assignee is asked once, by an
+//                @mention on the task or in the topic; the task keeps its assignee; the batch is acked.
 //   followup     a fresh session; the assignee answers with an @mention that makes sense
 //                only with the task's history. Pass: answered on the task, batch acked.
 //   interrupted  one cancelled blocker held up two tasks; the session is cut off after its
@@ -138,9 +138,13 @@ try {
     const v = await owner("bbs_task_list", { task: id });
     return v.comments ?? v.log ?? v.tasks?.[0]?.comments ?? v.task?.comments ?? [];
   };
-  /** What the coordinator said to `assignee` about task `id`: comments on it, and topic posts naming it. */
+  /** The coordinator's comments on task `id` that @mention `assignee`. */
+  const told = async (id: number, assignee: string): Promise<string[]> =>
+    (await commentsOf(id)).filter((c) => c.author === COORDINATOR).map((c) => String(c.body))
+      .filter((body) => new RegExp(`@${assignee}\\b`, "i").test(body));
+  /** How often the coordinator asked `assignee` about task `id`: those comments, and topic posts naming the task. */
   const asks = async (id: number, assignee: string): Promise<number> => {
-    const onTask = (await commentsOf(id)).filter((c) => c.author === COORDINATOR).length;
+    const onTask = (await told(id, assignee)).length;
     const posts = (await owner("bbs_read", { topic: TOPIC, limit: 100 })).messages as any[];
     return onTask + posts.filter((m) => m.author === COORDINATOR && m.mentions.includes(assignee) &&
       new RegExp(`(task |#)${id}\\b`, "i").test(m.body)).length;
@@ -231,12 +235,14 @@ else console.log(m.error ? JSON.stringify(m.error) : m.result.content.map((c) =>
   check("the task stays blocked, with its assignee", await waits(build, "exporter"));
 
   // --- followup ---
-  const before = await asks(build, "exporter");
+  const before = (await told(build, "exporter")).length;
   await exporter("bbs_task_comment", { task: build, body: "@coordinator Nothing needs to replace it. Before I take it off: what did they decide instead, so I build the right thing?" });
   await session("followup", null);
-  check("the assignee's question was answered on the task", (await asks(build, "exporter")) > before);
+  // Only what this session said: the first one's comment may already quote the decision.
+  const answers = (await told(build, "exporter")).slice(before);
+  check("the assignee's question was answered on the task", answers.length > 0);
   check("the task stays blocked, with its assignee", await waits(build, "exporter"));
-  check("the answer carries the decision (CSV)", (await commentsOf(build)).some((c) => c.author === COORDINATOR && /csv/i.test(c.body)));
+  check("the answer carries the decision (CSV)", answers.some((body) => /csv/i.test(body)));
 
   // --- interrupted, then takeover ---
   phase = "interrupted";
@@ -260,7 +266,8 @@ else console.log(m.error ? JSON.stringify(m.error) : m.result.content.map((c) =>
   await owner("bbs_task_update", { task: vendor, state: "cancelled", comment: "We will not offer PDF invoices at all. Drop the PDF work." });
   await session("premise", null);
   check("the blocked task was cancelled", (await task(pdf)).state === "cancelled");
-  check("with one comment that says why", (await asks(pdf, "exporter")) === 1);
+  const why = await told(pdf, "exporter");
+  check("with one comment to its assignee that says why", why.length === 1 && /pdf/i.test(why[0]!));
 
   const final: Record<string, unknown> = {};
   for (const id of [pick, build, bucket, upload, expire, vendor, pdf]) final[id] = await owner("bbs_task_list", { task: id });

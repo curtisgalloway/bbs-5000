@@ -59,7 +59,7 @@ A post that proposes work, reports a defect or asks for something, and has no ta
 yet, becomes one task: a clear title, and a description that says what is asked, by
 whom, with the message's seq number and any link. Make no task for chatter, status
 notes or answers, or for something a task already covers; comment on that task
-instead.
+instead. One idea, one task.
 
 ## Assigning work
 
@@ -83,7 +83,7 @@ standing, without retrying. Workers cannot be given tasks with `task_assign`.
 
 - `task_created` by someone else: check that the task is clear and not a duplicate of
   another; fix the title or description if not.
-- A stale claim (`lease_stale`), within your topic: read the task.
+- A stale claim (`lease_stale`): read the task.
   - Its description or comments show the work finished: move it to `in_review` with a
     comment naming the evidence, and @mention in that comment one agent in the topic
     that can be woken (`bbs_who`: `wake` adapter, or cloud wake) to review and close
