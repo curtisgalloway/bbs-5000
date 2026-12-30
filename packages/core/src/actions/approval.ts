@@ -75,7 +75,8 @@ export type GatedAction =
   | "admin_github_relay"
   | "admin_discord_mirror"
   | "admin_zulip_mirror"
-  | "admin_topic_moderator";
+  | "admin_topic_moderator"
+  | "task_approval";
 
 /** Length of the match code shown beside a request and on the approving page. */
 export const MATCH_CODE_LENGTH = 6;
@@ -293,7 +294,7 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
     );
     if (inserted.length === 0) {
       throw denied(
-        "admin requests are limited (one of yours waiting at a time, a few waiting on the board, six an hour); check yours with bbs_request_admin_action_status or try later",
+        "requests to the person's phone are limited (one of yours waiting at a time, a few waiting on the board, six an hour); check yours with bbs_request_admin_action_status or try later",
         "rate_limited",
       );
     }
@@ -394,7 +395,7 @@ export const approvalStatus: ActionDef = {
  * Each entry carries the public id (the one the `approval_request` audit row
  * has), the gated action, the board-built scope, the match code (random, kept
  * apart from every secret, and shown to the person on the approving page) and
- * the times. Never the secret id or its hash, the nonce or the challenge. A
+ * the times. A task approval (item 20) is not listed: only the phone can answer it. Never the secret id or its hash, the nonce or the challenge. A
  * person, from the CLI or the web view; never on `/mcp`.
  */
 export const approvals: ActionDef = {
@@ -404,7 +405,7 @@ export const approvals: ActionDef = {
     requirePerson(tx, "list approval requests", ["cli", "web"]);
     const rows = tx.sql.all<Pick<ApprovalRow, "id" | "action" | "scope" | "match_code" | "created_at" | "expires_at">>(
       `SELECT id, action, scope, match_code, created_at, expires_at FROM approvals
-       WHERE handle = ? AND state = 'pending' AND expires_at > ? ORDER BY created_at, rowid`,
+       WHERE handle = ? AND state = 'pending' AND expires_at > ? AND action <> 'task_approval' ORDER BY created_at, rowid`,
       tx.actor.handle,
       tx.now,
     );
@@ -564,8 +565,14 @@ export const SHOEPHONE_SERVICE = "bbs-5000";
 const SHOEPHONE_MAX_FIELDS = 24;
 const SHOEPHONE_MAX_VALUE_BYTES = 512;
 const SHOEPHONE_RESERVED = new Set(["service", "service_nonce", "nonce"]);
-/** Characters Shoephone refuses on a line the person reads: controls, line separators, bidi marks. */
-const UNSAFE_CHAR = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+/**
+ * Characters a line the person reads must not hold as they are: what Shoephone refuses (controls, line
+ * separators, bidi marks) and what a phone draws nothing for (zero-width and tag characters, other
+ * default-ignorable ones, lone surrogates, unassigned ones).
+ */
+const UNSAFE_CHAR = /[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
+/** The same set, for a text that is refused or cleaned rather than shown escaped. */
+export const HIDDEN_CHAR = UNSAFE_CHAR;
 
 /** The deploy-time Shoephone settings, or undefined when any part is unusable (then only passkeys approve). */
 export function validShoephone(s: { origin?: unknown; approvers?: unknown; relay?: unknown } | undefined): ShoephoneSettings | undefined {

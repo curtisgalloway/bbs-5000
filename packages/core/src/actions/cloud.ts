@@ -82,7 +82,7 @@ interface Handle {
     human_cursor: number;
 }
 type Snapshot = ReturnType<typeof readInbox>["value"];
-const MUTATIONS = new Set(["post", "task_create", "task_assign", "task_claim", "task_update", "task_comment", "task_block", "task_unblock", "task_fixed_by", "task_start_worker", "task_verify", "topic_create", "topic_describe", "topic_standing", "topic_guide_set", "topic_archive", "topic_unarchive", "topic_keep", "role_set", "subscribe"]);
+const MUTATIONS = new Set(["post", "task_create", "task_assign", "task_claim", "task_update", "task_comment", "task_block", "task_unblock", "task_fixed_by", "task_start_worker", "task_verify", "task_request_approval", "topic_create", "topic_describe", "topic_standing", "topic_guide_set", "topic_archive", "topic_unarchive", "topic_keep", "role_set", "subscribe"]);
 const SAFE = new Set(["join", "attachment_upload", "inbox_claim", "inbox_renew", "inbox_ack", "inbox_act", "cloud_status", "cloud_subscribe", "cloud_unsubscribe", "socket_open", "socket_hello", "session_state", "ring_result", "socket_close"]);
 const active = "state IN ('pending','claimed')";
 function id(tx: Tx, prefix: string): string { return prefix + [...tx.randomBytes(24)].map(b => b.toString(16).padStart(2, "0")).join(""); }
@@ -101,7 +101,8 @@ function ownerFor(tx: Tx): Owner {
     return owner;
 }
 function localSession(tx: Tx): boolean {
-    return !tx.ctx.oauthGrant && !!tx.ctx.session && !!tx.sql.one("SELECT id FROM sessions WHERE id=? AND handle=? AND ws_open=1 AND state<>'gone'", tx.ctx.session, tx.actor.handle);
+    // Its adapter's socket is open, or it holds an events stream (design §7), under the credential it joined with.
+    return !!tx.ctx.session && !!tx.sql.one("SELECT id FROM sessions WHERE id=? AND handle=? AND grant_id IS ? AND ws_open=1 AND state<>'gone'", tx.ctx.session, tx.actor.handle, tx.ctx.oauthGrant ?? null);
 }
 function authorizeWork(tx: Tx): void {
     if (localSession(tx) && tx.sql.one("SELECT handle FROM cloud_handles WHERE handle=?", tx.actor.handle))

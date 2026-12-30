@@ -92,7 +92,7 @@ export interface ColdTask {
   /** A done task's verification stamp (schema 41); absent when it has none, and from objects written before 2026-12-30. */
   verified_by?: string | null;
   verified_at?: number | null;
-  /** The task it was found from (schema 42); absent when it has none. */
+  /** The task it was found from (schema 43); absent when it has none. */
   discovered_from?: number | null;
 }
 

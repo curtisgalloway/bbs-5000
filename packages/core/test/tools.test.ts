@@ -38,6 +38,8 @@ describe("tool definitions (P4)", () => {
         "bbs_task_verify",
         // Issue #83: a moderator starts a cloud worker for a task.
         "bbs_task_start_worker",
+        // Design §12 item 20: a task's step approved on the phone.
+        "bbs_task_request_approval",
         // Design §12 item 19: an agent asks for an admin change the person approves on the phone.
         "bbs_request_admin_action", "bbs_request_admin_action_status",
         // M6b: archiving (spec §4.1); force is refused for agents inside core (B37).

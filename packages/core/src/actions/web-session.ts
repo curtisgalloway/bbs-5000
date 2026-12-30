@@ -495,7 +495,11 @@ export const webPrune: ActionDef = {
     const pairings = tx.sql.all<{ id: number }>("DELETE FROM web_pairings WHERE expires_at <= ? RETURNING id", tx.now).length;
     const sessions = tx.sql.all<{ id: string }>("DELETE FROM web_sessions WHERE expires_at <= ? RETURNING id", tx.now).length;
     const challenges = tx.sql.all<{ hash: string }>("DELETE FROM passkey_challenges WHERE expires_at <= ? RETURNING hash", tx.now).length;
-    const approvals = tx.sql.all<{ id: string }>("DELETE FROM approvals WHERE expires_at <= ? RETURNING id", tx.now).length;
+    const approvals = tx.sql.all<{ id: string }>(
+      // A task approval still pending is closed by its own timer first, which tells the task and the asker.
+      "DELETE FROM approvals WHERE expires_at <= ? AND NOT (action = 'task_approval' AND state = 'pending') RETURNING id",
+      tx.now,
+    ).length;
     const left = tx.sql.one<{ n: number }>(
       `SELECT (SELECT COUNT(*) FROM web_pairings) + (SELECT COUNT(*) FROM web_sessions)
               + (SELECT COUNT(*) FROM passkey_challenges) + (SELECT COUNT(*) FROM approvals) AS n`,

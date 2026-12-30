@@ -361,6 +361,18 @@ describe("the idle end", () => {
     expect(f.sql.one("SELECT state, doing, doing_at FROM sessions WHERE id = ?", one.session)).toEqual({ state: "gone", doing: null, doing_at: null });
   });
 
+  it("keeps a quiet session while its events stream is open, and ends it an idle period after it closes", () => {
+    const f = world({ connectorSessionIdleMs: HOUR });
+    const one = ok<{ session: string }>(join(f, chat(1)));
+    f.sql.exec("UPDATE sessions SET ws_open = 1 WHERE id = ?", one.session);
+    for (let i = 0; i < 3; i++) { f.clock.advance(HOUR); f.board.runDueTimers(); }
+    expect(live(f)).toHaveLength(1);
+    f.sql.exec("UPDATE sessions SET ws_open = 0 WHERE id = ?", one.session);
+    f.clock.advance(HOUR);
+    f.board.runDueTimers();
+    expect(live(f)).toHaveLength(0);
+  });
+
   it("ends an unbound grant session by attached_at", () => {
     const f = world({ connectorSessionIdleMs: HOUR });
     join(f, chat(undefined));

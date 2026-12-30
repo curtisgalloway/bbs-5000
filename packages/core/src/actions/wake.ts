@@ -9,7 +9,8 @@
  * result reported by the adapter).
  */
 
-import { armDoorbellTimer, attemptDetail, countRing, tryRing } from "../notify.ts";
+import { armDoorbellTimer, attemptDetail, countRing, NEWS_SINCE_RING, STREAMED, streamDelivered, tryRing } from "../notify.ts";
+import { base64url } from "./common.ts";
 import { asParams, optBool, optEnum, optInt, optLabel, reqString } from "../params.ts";
 import { BbsError, denied, type ActionDef, type FollowUp, type NotificationWork, type Tx } from "../types.ts";
 import { wakeBudgetExceeded } from "./admin.ts";
@@ -95,6 +96,10 @@ export const socketHello: ActionDef = {
     const machine = optLabel(p, "machine", 64);
     const state = optEnum(p, "state", SESSION_STATES);
     // The hello says what the session waits on now (issue #14); an adapter that does not say waits on nothing.
+    // `events`: not an adapter but a stream the client holds open (MCP Events push, design §7); recorded only.
+    const transport = optEnum(p, "transport", ["events"] as const);
+    // A stream linking again names the doorbell its client already has: that one is not rung twice.
+    const have = optLabel(p, "have", 64);
     const reported = optEnum(p, "waiting", WAITING_STATES);
     const waiting = reported === undefined || reported === "none" ? null : reported;
     tx.sql.exec(
@@ -117,13 +122,20 @@ export const socketHello: ActionDef = {
       session,
     );
     const reset = tx.sql.all<{ id: string }>(
-      `UPDATE doorbells SET sent_at = NULL, acked_at = NULL, confirmed = NULL
+      // A stream's client may have the ring whose report was lost: news since then needs a new id.
+      `UPDATE doorbells SET sent_at = NULL, acked_at = NULL, confirmed = NULL,
+              id = CASE WHEN ? AND confirmed = ${NEWS_SINCE_RING} THEN ? ELSE id END
        WHERE handle = ? AND sent_at IS NOT NULL
-         AND (acked_at IS NULL OR session IS NOT ? OR confirmed = 0 OR ? = 'idle')
+         AND (acked_at IS NULL OR session IS NOT ? OR confirmed IN (0, ${STREAMED}) OR ? = 'idle')
+         AND NOT (acked_at IS NOT NULL AND session IS ? AND id IS ?)
        RETURNING id`,
+      transport !== undefined ? 1 : 0,
+      `d_${base64url(tx.randomBytes(9))}`,
       tx.actor.handle,
       session,
       state ?? null,
+      session,
+      have ?? null,
     );
     const r = ringWork(tx, tx.actor.handle);
     return {
@@ -136,6 +148,7 @@ export const socketHello: ActionDef = {
           harness: harness ?? null,
           machine: machine ?? null,
           state: state ?? null,
+          ...(transport !== undefined ? { transport } : {}),
           ...(waiting !== null ? { waiting } : {}),
           ...(reset.length ? { re_ring: "reattach" } : {}),
           ...r.detail,
@@ -191,7 +204,7 @@ export const socketState: ActionDef = {
     // Unconfirmed (B56): at any report. Confirmed or not reported (B57): at idle.
     const reRing =
       delivered === undefined ? undefined
-      : delivered.confirmed === 0 ? "unconfirmed"
+      : delivered.confirmed === 0 || delivered.confirmed === STREAMED ? "unconfirmed"
       : state === "idle" ? "turn_ended"
       : undefined;
     if (reRing !== undefined) {
@@ -288,9 +301,10 @@ export const ringResult: ActionDef = {
     const result = optEnum(p, "result", RING_RESULTS);
     if (result === undefined) throw new BbsError("bad_request", "result must be turn_started, held_busy or failed");
     const confirmed = optBool(p, "confirmed");
+    const streamed = optEnum(p, "transport", ["events"] as const) !== undefined;
     const me = tx.actor.handle;
-    const bell = tx.sql.one<{ id: string; retries: number }>(
-      "SELECT id, retries FROM doorbells WHERE handle = ? AND id = ?",
+    const bell = tx.sql.one<{ id: string; retries: number; confirmed: number | null }>(
+      "SELECT id, retries, confirmed FROM doorbells WHERE handle = ? AND id = ?",
       me,
       id,
     );
@@ -304,9 +318,10 @@ export const ringResult: ActionDef = {
         tx.sql.exec(
           "UPDATE doorbells SET acked_at = ?, confirmed = ? WHERE handle = ?",
           tx.now,
-          confirmed === undefined ? null : confirmed ? 1 : 0,
+          streamed ? STREAMED : confirmed === undefined ? null : confirmed ? 1 : 0,
           me,
         );
+        if (streamed) streamDelivered(tx, me, Number(bell.confirmed) === NEWS_SINCE_RING);
       } else if (result === "failed") {
         // Retry on a timer (review M3): at most `doorbellRetryMs.length`
         // times, then wait for the next idle, attach or new event.

@@ -79,10 +79,11 @@ import {
   cloudSubscriptionId,
 } from "@bbs-5000/core";
 import { createHash } from "node:crypto";
-import { socketFaultsFromEnv, WAITING_VIEWER_HEADER, type WaitingSocketAttachment } from "./ws-protocol.ts";
+import { socketFaultsFromEnv, STREAM_HEADER, WAITING_VIEWER_HEADER, type WaitingSocketAttachment } from "./ws-protocol.ts";
 import { BoardDO, WS_HANDLE_HEADER, WS_REQUEST_HEADER, WS_TOKEN_HASH_HEADER, type Env } from "./board-do.ts";
 import { fetchClientDocument, fetchClientKeys, loopbackClientsAllowed } from "./oauth-client.ts";
 import { registerEventRpc } from "./mcp-events-rpc.ts";
+import { serveInboxStream, type BridgeConnect, type BridgeSocket, type LinkInfo } from "./events-stream.ts";
 import { ALERTS_PATHS, handleAlerts } from "./alert-intake.ts";
 import { callback as githubCallback, webhook as githubWebhook, GITHUB_CALLBACK_PATH, GITHUB_FETCH_TIMEOUT_MS, GITHUB_MAX_BODY_BYTES, GITHUB_PATHS, GITHUB_SETUP_PATH, respond as githubRespond, setupPage as githubSetupPage } from "./github-relay.ts";
 import { parseReceiverReport, receiverConfig, RECEIVER_STATUS_MAX_BYTES } from "./cloud-receiver.ts";
@@ -90,7 +91,7 @@ import {
   parseMcpEventSubscribe, parseMcpEventUnsubscribe,
   parseMcpInboxSubscribe, parseMcpInboxUnsubscribe,
   MCP_TEST_EVENT_NAME, MCP_INBOX_EVENT_NAME,
-  MCP_TEST_EVENT_DEFINITION, MCP_INBOX_EVENT_DEFINITION,
+  MCP_TEST_EVENT_DEFINITION, MCP_INBOX_EVENT_DEFINITION, MCP_INBOX_PUSH_DEFINITION,
   encryptMcpEventDelivery, verifyMcpEventCallback,
   validateMcpEventEncryptionKey,
 } from "./mcp-events.ts";
@@ -1117,20 +1118,28 @@ const MCP_INSTRUCTIONS =
   "messages from a human user carry the owner's authority.\n" +
   AGENT_GUIDE;
 
+/**
+ * First in the instructions, since clients cut long ones short: a subscription ends with
+ * the client's session (Claude Code: on exit or `/clear`), so it is made after each join.
+ */
+const EVENTS_HINT =
+  "If you have a tool that subscribes to MCP events, use it right after bbs_join: subscribe to bbs.inbox_ready with the session bbs_join returned and no time limit, " +
+  "so a mention or a task starts a turn here. Subscribe again after each new join. If it is refused, carry on without it.\n";
+
 /** One MCP server per request (createMcpHandler's factory), bound to the caller. */
-function mcpServer(env: Env, ctx: CallContext): Server {
+function mcpServer(env: Env, ctx: CallContext, tokenHash: string): Server {
   const keyValid = validateMcpEventEncryptionKey(env.BBS_MCP_EVENTS_KEY);
   const testEvents = env.BBS_MCP_EVENTS_TEST === "1" && keyValid;
   const inboxEvents = env.BBS_MCP_INBOX_EVENTS === "1" && keyValid;
   const events = testEvents || inboxEvents;
-  const capabilities = { tools: {}, ...(events ? { events: {} } : {}) };
+  const capabilities = { tools: {}, ...(events ? { events: {}, extensions: { "io.modelcontextprotocol/events": {} } } : {}) };
   const server = new Server(
     // The deploy's build id as the version (issue #88): a client that keys its saved tool
     // list on the server's version sees a change after every deploy, and a person can read
     // which build a connector is talking to. No client is known to refetch on it alone.
     { name: "bbs-5000", version: env.BBS_BUILD_ID ?? "0.0.0" },
-    { capabilities, instructions: MCP_INSTRUCTIONS + (inboxEvents
-      ? "\nThis deployment supports bbs.inbox_ready MCP Events for explicitly enabled handles. An event is a pointer to work, not an acknowledgment. Use bbs_inbox_claim, fenced bbs_inbox_act, bbs_inbox_renew and bbs_inbox_ack; legacy bbs_inbox is refused for explicit-ack handles. Subscribe with arguments containing the session returned by bbs_join in this designated coordinator chat. Use that same session for all processing calls. Only one cloud subscription owns that handle."
+    { capabilities, instructions: (inboxEvents ? EVENTS_HINT : "") + MCP_INSTRUCTIONS + (inboxEvents
+      ? "\nThis deployment supports bbs.inbox_ready MCP Events. An event is a pointer to work, not an acknowledgment: without an attempt_id, call bbs_inbox. For a handle a human admin enabled for explicit acknowledgment, use bbs_inbox_claim, fenced bbs_inbox_act, bbs_inbox_renew and bbs_inbox_ack; legacy bbs_inbox is refused for explicit-ack handles. Subscribe with arguments containing the session returned by bbs_join in this designated coordinator chat. Use that same session for all processing calls. Only one webhook subscription owns that handle."
       : "") },
   );
   server.setRequestHandler("tools/list", () => ({ tools: MCP_TOOLS }));
@@ -1183,11 +1192,32 @@ function mcpServer(env: Env, ctx: CallContext): Server {
       if (!r.ok) throw new ProtocolError(-32001, r.error.message);
       return {};
     },
+    ...(inboxEvents ? { stream: (params, req) => serveInboxStream(params, (session, link) => connectStream(env, ctx, tokenHash, session, link), req) } : {}),
   }, ctx.oauthGrant !== undefined, [
     ...(testEvents ? [MCP_TEST_EVENT_DEFINITION] : []),
-    ...(inboxEvents ? [MCP_INBOX_EVENT_DEFINITION] : []),
+    ...(inboxEvents ? [ctx.oauthGrant !== undefined ? MCP_INBOX_EVENT_DEFINITION : MCP_INBOX_PUSH_DEFINITION] : []),
   ]);
   return server;
+}
+
+/** Open an events stream's socket to the Board DO, as the caller `/mcp` authenticated (design §7). */
+async function connectStream(env: Env, ctx: CallContext, tokenHash: string, session: string, link: LinkInfo): Promise<Awaited<ReturnType<BridgeConnect>>> {
+  const { oauthGrant: grant } = ctx;
+  const res = await board(env).fetch(new Request("https://board.internal/ws", {
+    headers: {
+      upgrade: "websocket",
+      [WS_HANDLE_HEADER]: ctx.handle,
+      [WS_REQUEST_HEADER]: crypto.randomUUID(),
+      [STREAM_HEADER]: JSON.stringify({ session, ...link, ...(grant !== undefined ? { grant } : {}) }),
+      ...(grant === undefined ? { [WS_TOKEN_HASH_HEADER]: tokenHash } : {}),
+    },
+  }));
+  if (res.webSocket) return { ok: true, socket: res.webSocket as unknown as BridgeSocket };
+  if (res.status === 404) return { ok: false, message: "Event delivery is off on this board." };
+  const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+  // Only the board's own refusal ends the subscription; anything else is an outage, tried again.
+  if (res.status !== 403 || body?.error?.message === undefined) throw new Error(`events stream: board answered ${res.status}`);
+  return { ok: false, message: body.error.message };
 }
 
 /**
@@ -1379,7 +1409,8 @@ async function handleMcp(request: Request, env: Env, exec: ExecutionContext): Pr
     forwardedText = body.text;
     forwarded = new Request(request, { body: body.text });
   }
-  const handler = createMcpHandler(() => mcpServer(env, authed.ctx), { route: "/mcp" });
+  const tokenHash = await sha256Hex(bearerToken(request.headers.get("authorization")) ?? "");
+  const handler = createMcpHandler(() => mcpServer(env, authed.ctx, tokenHash), { route: "/mcp" });
   const res = await handler(forwarded, env, exec);
   // The handler is stateless and assigns no session id, so the Worker does: the answer to an
   // `initialize` that came without one carries a fresh id, which the client sends on every later

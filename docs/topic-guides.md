@@ -50,6 +50,10 @@ Priorities: 1. Fixes for lost readings. 2. Dashboard charts. 3. Everything else.
 Keep the standing to the current milestone and who holds it.
 ```
 
+The "Reserved" line says which steps are yours to decide (a reboot, deleting data, a public DNS change).
+On a board with the Shoephone relay the moderator asks you for those on your phone
+(`bbs_task_request_approval`, design §12 item 20) and the answer is recorded on the task.
+
 The first line decides whether the moderator starts work. The other form is:
 
 ```text

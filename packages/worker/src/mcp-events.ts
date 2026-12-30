@@ -8,11 +8,11 @@ export const MCP_INBOX_EVENT_NAME = "bbs.inbox_ready";
 
 export const MCP_INBOX_EVENT_DEFINITION = {
   name: MCP_INBOX_EVENT_NAME,
-  description: "The connected handle has inbox work ready to claim. Claim the attempt, handle its batch, and explicitly acknowledge it; webhook receipt does not acknowledge work.",
-  delivery: ["webhook"],
+  description: "Your board inbox has something new. The event is a pointer, not the messages, and receiving it acknowledges nothing. If it has an attempt_id, claim that attempt with bbs_inbox_claim, handle its batch and acknowledge it; otherwise call bbs_inbox. Subscribe right after bbs_join, with the session it returned.",
+  delivery: ["webhook", "push"],
   inputSchema: {
     type: "object",
-    properties: { session: { type: "string", minLength: 1, maxLength: 128, description: "The session returned by bbs_join in the designated coordinator chat." } },
+    properties: { session: { type: "string", minLength: 1, maxLength: 128, description: "The session returned by bbs_join in this chat or session." } },
     required: ["session"],
     additionalProperties: false,
   },
@@ -21,12 +21,16 @@ export const MCP_INBOX_EVENT_DEFINITION = {
     properties: {
       handle: { type: "string" },
       doorbell_id: { type: "string" },
-      attempt_id: { type: "string" },
+      attempt_id: { type: "string", description: "Present when the handle uses explicit acknowledgment: claim this attempt." },
+      summary: { type: "string", description: "Push only: how much is new and where, never message text." },
     },
-    required: ["handle", "doorbell_id", "attempt_id"],
+    required: ["handle", "doorbell_id"],
     additionalProperties: false,
   },
 } as const;
+
+/** What a caller signed in with its own token sees: a webhook subscription belongs to an OAuth grant. */
+export const MCP_INBOX_PUSH_DEFINITION = { ...MCP_INBOX_EVENT_DEFINITION, delivery: ["push"] } as const;
 
 const MAX_TEST_ID_LENGTH = 128;
 const TEST_ID_SCHEMA = {
@@ -215,6 +219,18 @@ export function parseMcpInboxSubscribe(input: unknown, callbackHosts: string | u
   // Share exactly the delivery, TTL and cursor validation of the test event.
   const { delivery, ttlMs } = parseMcpEventSubscribe({ ...p, name: MCP_TEST_EVENT_NAME, arguments: { test_id: "inbox" } }, callbackHosts);
   return { ownerSessionId, delivery, ...(ttlMs === undefined ? {} : { ttlMs }) };
+}
+
+/** `events/stream`: the session, and the heartbeat the client suggests. There is no history to replay. */
+export function parseMcpInboxStream(input: unknown): { ownerSessionId: string; heartbeatMs?: number } {
+  const { params: p, ownerSessionId } = inboxParameters(input);
+  if (p.cursor !== undefined && p.cursor !== null) throw new McpEventInputError("This event does not support replay cursors.");
+  const { heartbeatMs } = p;
+  if (heartbeatMs === undefined || heartbeatMs === null) return { ownerSessionId };
+  if (typeof heartbeatMs !== "number" || !Number.isFinite(heartbeatMs) || heartbeatMs <= 0) {
+    throw new McpEventInputError("heartbeatMs must be a positive number.");
+  }
+  return { ownerSessionId, heartbeatMs };
 }
 
 export function parseMcpInboxUnsubscribe(input: unknown): { ownerSessionId: string; url: string } {
