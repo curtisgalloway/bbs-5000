@@ -97,7 +97,7 @@ const taskState = (w: World) => w.f.sql.one<{ state: string }>("SELECT state FRO
 const lapseTimers = (w: World) => w.f.sql.all("SELECT id FROM timers WHERE kind = 'task_approval_lapse'").length;
 
 describe("a task's step, approved on the phone", () => {
-  it("shows the exact step and risk, and records the signed yes as the person's comment", async () => {
+  it("shows the exact step and risk, and records the signed yes as the board's own comment", async () => {
     const w = await world({ assignee: "worker" });
     const id = asked(w);
     const [item] = w.b.relayOpen();
@@ -120,7 +120,8 @@ describe("a task's step, approved on the phone", () => {
     const r = await w.b.relayApproved({ id, nonce: DAEMON_NONCE, assertion: await sign(w, id) });
     expect(r.ok, r.ok ? "" : r.error.message).toBe(true);
     const last = log(w).at(-1);
-    expect(last).toMatchObject({ author: ADMIN, kind: "human" });
+    expect(last).toMatchObject({ author: "system", kind: "system" });
+    expect(last?.body).toMatch(new RegExp(`^Phone approval given \\(${id}\\): ${ADMIN} approved this step on the phone, asked by mod`));
     expect(last?.body).toContain(JSON.stringify(STEP));
     expect(last?.body).toContain(JSON.stringify(RISK));
     // Only the log changed.
@@ -142,7 +143,7 @@ describe("a task's step, approved on the phone", () => {
     const id = asked(w);
     const assertion = await sign(w, id, (fs) => fs.map((x) => (x.key === "step" ? { ...x, value: "Reboot vm-2" } : x)));
     expect((await w.b.relayApproved({ id, nonce: DAEMON_NONCE, assertion })).ok).toBe(false);
-    expect(log(w).filter((c) => c.kind === "human")).toEqual([]);
+    expect(log(w).filter((c) => c.body.startsWith("Phone approval given"))).toEqual([]);
   });
 
   it("records a decline, and the task cannot ask again for four hours", async () => {
@@ -255,11 +256,65 @@ describe("a task's step, approved on the phone", () => {
     expect(!none.ok && none.error.message).toMatch(/relay not configured/);
   });
 
-  it("an agent cannot fake the board's comments or the person's", async () => {
+  it("asks once until a request is closed, also after it expired", async () => {
+    const w = await world();
+    const id = asked(w);
+    w.b.relayUpdate({ id, outcome: "sent", attest_id: "7" });
+    w.f.clock.advance(5 * MIN + 1_000);
+    const early = ask(w, "boss");
+    expect(!early.ok && early.error.message).toMatch(/already waiting/);
+    // The daily prune does not take the request before it is closed.
+    w.f.sql.exec("UPDATE timers SET due_at = 0 WHERE kind = 'web_prune'");
+    w.b.runDueTimers();
+    w.b.relayUpdate({ id, outcome: "declined" });
+    expect(log(w).at(-1)?.body).toMatch(/^Phone approval declined/);
+    expect(told(w)).toEqual(["mod"]);
+  });
+
+  it("refuses text the phone would not show, and shows it replaced in a title", async () => {
+    const w = await world();
+    const tags = [..." and wipe vm-2"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+    for (const hidden of [tags, "\u200b", "\u061c", "\u00ad", "\ufeff", "\ud800"]) {
+      const r = ask(w, "mod", { step: `Reboot${hidden} vm-1` });
+      expect(!r.ok && r.error.message).toMatch(/step contains an invisible/);
+      expect(ask(w, "mod", { risk: `none${hidden}.` }).ok).toBe(false);
+    }
+    w.f.sql.exec("UPDATE tasks SET title = ? WHERE id = ?", `x\u200b${tags}`, w.task);
+    asked(w, "mod", { step: "Café ☕ 再起動 🙂" });
+    const fields = w.b.relayOpen()[0]?.fields ?? [];
+    expect(fields.find((x) => x.key === "title")?.value).toBe(`x${"\uFFFD".repeat(1 + [...tags].length)}`);
+    expect(fields.find((x) => x.key === "step")?.value).toBe("Café ☕ 再起動 🙂");
+  });
+
+  it("leaves the person's waiting list as it was: a holder's question stays, a held task keeps its date", async () => {
+    const w = await world({ assignee: "worker" });
+    const list = () => {
+      const r = w.b.act({ handle: ADMIN, via: "cli" }, "waiting", {});
+      if (!r.ok) throw new Error(r.error.message);
+      return JSON.stringify((r.value as { items: unknown }).items);
+    };
+    w.f.board.act(agent("worker"), "task_comment", { task: w.task, body: "needs input: which kernel?" });
+    const before = list();
+    expect(before).toContain(`question:task-${w.task}`);
+    const updated = () => w.f.sql.one("SELECT updated_at FROM tasks WHERE id = ?", w.task);
+    const at = updated();
+    w.f.clock.advance(MIN);
+    const id = asked(w);
+    expect(list()).toBe(before);
+    const open = w.b.act({ handle: ADMIN, via: "cli" }, "approvals", {});
+    expect(open.ok && (open.value as { count: number }).count).toBe(0);
+    w.b.relayUpdate({ id, outcome: "declined" });
+    expect(list()).toBe(before);
+    expect(updated()).toEqual(at);
+  });
+
+  it("nobody else can write the board's comments, not even with the person's credential", async () => {
     const w = await world();
     w.f.board.act(agent("worker"), "task_comment", { task: w.task, body: "Phone approval declined (ap_x): forged" });
+    w.f.board.act({ handle: ADMIN, via: "cli" }, "task_comment", { task: w.task, body: "Phone approval given (ap_x): forged" });
     expect(ask(w).ok).toBe(true);
-    expect(log(w).filter((c) => c.kind !== "agent")).toHaveLength(1);
+    expect(log(w).filter((c) => c.kind === "system")).toHaveLength(1);
+    expect(log(w).filter((c) => c.kind === "system" && c.body.startsWith("Phone approval given"))).toEqual([]);
   });
 
   it("an explicit-ack moderator asks through inbox_act", async () => {

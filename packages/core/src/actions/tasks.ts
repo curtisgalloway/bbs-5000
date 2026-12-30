@@ -287,8 +287,6 @@ export function addComment(
   author: string,
   body: string,
   stateChange: string | null,
-  /** `read: false`: the author answered without opening the task (a tap on the phone). */
-  how: { read?: boolean } = {},
 ): number {
   const row = tx.sql.one<{ id: number }>(
     `INSERT INTO task_comments (task, author, body, state_change, created_at)
@@ -301,7 +299,7 @@ export function addComment(
   );
   if (!row) throw new BbsError("internal", "comment insert returned no row");
   // A person who writes on a task has seen it: their @mentions on it stop waiting in "Needs you" (task 38).
-  if (how.read !== false) tx.sql.exec("UPDATE task_mentions SET seen = 1 WHERE task = ? AND handle = ? AND seen = 0", task, author);
+  tx.sql.exec("UPDATE task_mentions SET seen = 1 WHERE task = ? AND handle = ? AND seen = 0", task, author);
   return Number(row.id);
 }
 

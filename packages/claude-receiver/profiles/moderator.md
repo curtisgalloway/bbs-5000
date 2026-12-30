@@ -120,8 +120,8 @@ that the person did not make.
 
 A step that needs the person's yes (MODERATOR.md reserves it, it cannot be undone, it
 spends money, it deploys): file its task, then use `task_request_approval` with the
-exact `step` and `risk`. Never @mention them too. Only their own
-"Approved on the phone" comment is a yes, for that step alone. After a decline or no
+exact `step` and `risk`. Never @mention them too. Only a
+"Phone approval given" comment by `system` is a yes, for that step alone. After a decline or no
 answer, leave the task open, say so in the standing, and do not ask again. If the
 board refuses the request, or it is an open question, make one post in the topic with the
 decision needed, the options and your recommendation. Something that crosses topics, or

@@ -33,6 +33,7 @@ import { asParams, optLabel, reqString } from "../params.ts";
 import type { Sql } from "../sql.ts";
 import { BbsError, type ActionDef, type UserKind } from "../types.ts";
 import { base64url } from "./common.ts";
+import { PHONE_COMMENT } from "./task-approval.ts";
 import { requirePerson } from "./web-common.ts";
 
 export const WAITING_KINDS = ["approval", "permission", "question", "review", "blocked"] as const;
@@ -140,10 +141,12 @@ export function computeWaiting(sql: Sql, now: number, sha256: (s: string) => str
      JOIN topics tp ON tp.name = t.topic AND tp.state = 'active'
      JOIN users u ON u.handle = t.assignee AND u.kind = 'agent'
      JOIN task_comments c ON c.id = (
-       SELECT MAX(id) FROM task_comments WHERE task = t.id AND body <> ''
+       SELECT MAX(id) FROM task_comments WHERE task = t.id AND body <> '' AND NOT (author = 'system' AND body LIKE ?)
      )
      WHERE t.state IN ('assigned','in_progress','blocked') AND c.author = t.assignee
        AND lower(substr(ltrim(c.body), 1, 12)) = 'needs input:'`,
+    // An approval asked on the phone does not answer the holder's question.
+    `${PHONE_COMMENT}%`,
   )) {
     items.push({
       id: `question:task-${t.id}`,

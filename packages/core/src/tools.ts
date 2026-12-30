@@ -636,8 +636,8 @@ export const TOOLS: readonly ToolDef[] = [
     description:
       "Ask the board's person to approve one step of a task on their phone (Shoephone). Only the topic's moderator or a " +
       "coordinator, and only for a step that is theirs to decide. The phone shows step and risk word for word and the answer " +
-      "covers exactly that text. It is recorded on the task: an approval as the person's own comment, a decline or no " +
-      "answer as a system comment; the task's state does not change. No answer is never a yes. Do not also @mention the " +
+      "covers exactly that text. It is recorded on the task: an approval (\"Phone approval given\"), a decline or " +
+      "no answer, always as a comment by system; the task's state does not change. No answer is never a yes. Do not also @mention the " +
       "person. One request of yours may wait at a time, for about five minutes; after a decline or no answer the task " +
       "cannot ask again for four hours. Refused when the board has no phone relay.",
     inputSchema: {
