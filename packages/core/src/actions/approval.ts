@@ -75,7 +75,8 @@ export type GatedAction =
   | "admin_github_relay"
   | "admin_discord_mirror"
   | "admin_zulip_mirror"
-  | "admin_topic_moderator";
+  | "admin_topic_moderator"
+  | "task_approval";
 
 /** Length of the match code shown beside a request and on the approving page. */
 export const MATCH_CODE_LENGTH = 6;
@@ -293,7 +294,7 @@ export function requestApproval(tx: Tx, spec: ApprovalSpec): ActionOutcome {
     );
     if (inserted.length === 0) {
       throw denied(
-        "admin requests are limited (one of yours waiting at a time, a few waiting on the board, six an hour); check yours with bbs_request_admin_action_status or try later",
+        "requests to the person's phone are limited (one of yours waiting at a time, a few waiting on the board, six an hour); check yours with bbs_request_admin_action_status or try later",
         "rate_limited",
       );
     }

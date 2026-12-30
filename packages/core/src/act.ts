@@ -121,6 +121,7 @@ import {
   validShoephone,
   type ApprovalChecked,
 } from "./actions/approval.ts";
+import { taskApprovalLapse, taskRequestApproval } from "./actions/task-approval.ts";
 import { requestAdminAction, requestAdminActionStatus, shoephoneRelayUpdate, type RelayItem } from "./actions/admin-request.ts";
 import { approvalDecline } from "./actions/approval-decline.ts";
 import { approvalFinish } from "./actions/approval-finish.ts";
@@ -319,6 +320,7 @@ export const PUBLIC_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze
   web_session_revoke: webSessionRevoke,
   web_sign_out: webSignOut,
   approval_status: approvalStatus,
+  task_request_approval: taskRequestApproval,
   request_admin_action: requestAdminAction,
   request_admin_action_status: requestAdminActionStatus,
   approvals,
@@ -347,6 +349,7 @@ const TIMER_ACTIONS: Readonly<Record<string, ActionDef>> = Object.freeze({
   connector_idle: connectorIdle,
   session_handle_retire: sessionHandleRetire,
   topic_announce: topicAnnounce,
+  task_approval_lapse: taskApprovalLapse,
 });
 
 /**

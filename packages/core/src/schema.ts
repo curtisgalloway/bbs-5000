@@ -11,7 +11,7 @@ import { GENESIS_HASH } from "./audit.ts";
 import type { Sql } from "./sql.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
-export const SCHEMA_VERSION = 41;
+export const SCHEMA_VERSION = 42;
 
 /** Spec §3, one statement per entry, unchanged apart from layout and SQL comments. */
 export const SPEC_SCHEMA: readonly string[] = [
@@ -1291,6 +1291,57 @@ export const V41_STATEMENTS: readonly string[] = [
 ];
 
 /**
+ * Version 42 (2026-12-30, board task 60, design §12 item 20): a task's step the
+ * person approves on the phone. `approvals.action` gains `task_approval`;
+ * SQLite cannot change a CHECK in place, so the table is rebuilt with the same
+ * rows and indexes.
+ */
+export const V42_STATEMENTS: readonly string[] = [
+  `CREATE TABLE approvals_v42 (
+    id            TEXT PRIMARY KEY,
+    id_hash       TEXT NOT NULL UNIQUE,
+    handle        TEXT NOT NULL REFERENCES users(handle),
+    action        TEXT NOT NULL
+                  CHECK (action IN ('web_pairing_approve','oauth_decide','passkey_remove',
+                                    'admin_user_add','admin_reinstate','admin_coordinator_grant',
+                                    'admin_coordinator_remove','admin_session_handle_retire',
+                                    'admin_topic_purge','admin_github_relay',
+                                    'admin_discord_mirror','admin_zulip_mirror',
+                                    'admin_topic_moderator','task_approval')),
+    ref           TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    scope         TEXT NOT NULL,
+    nonce         TEXT NOT NULL,
+    match_code    TEXT NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (state IN ('pending','approved','expired','declined')),
+    requested_via TEXT NOT NULL,
+    pairing       INTEGER,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    decided_at    INTEGER,
+    passkey       TEXT,
+    redeemed_at   INTEGER,
+    requested_by   TEXT,
+    request_reason TEXT,
+    attest_id      TEXT
+  )`,
+  `INSERT INTO approvals_v42
+     (id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey, redeemed_at,
+      requested_by, request_reason, attest_id)
+   SELECT id, id_hash, handle, action, ref, target, scope, nonce, match_code, state,
+      requested_via, pairing, created_at, expires_at, decided_at, passkey, redeemed_at,
+      requested_by, request_reason, attest_id
+   FROM approvals`,
+  `DROP TABLE approvals`,
+  `ALTER TABLE approvals_v42 RENAME TO approvals`,
+  `CREATE INDEX approvals_handle ON approvals(handle, state, expires_at)`,
+  `CREATE INDEX approvals_target ON approvals(handle, target)`,
+  `CREATE INDEX approvals_requested ON approvals(requested_by, state, expires_at) WHERE requested_by IS NOT NULL`,
+];
+
+/**
  * Stepwise upgrades: `UPGRADES[n]` takes version n to n + 1. A fresh
  * database gets the full current schema instead.
  */
@@ -1335,6 +1386,7 @@ export const UPGRADES: Readonly<Record<number, UpgradeStep>> = {
   38: V39_STATEMENTS,
   39: V40_STATEMENTS,
   40: V41_STATEMENTS,
+  41: V42_STATEMENTS,
 };
 
 /**
@@ -1397,6 +1449,7 @@ export const EXTRA_SCHEMA: readonly string[] = [
   ...V39_STATEMENTS,
   ...V40_STATEMENTS,
   ...V41_STATEMENTS,
+  ...V42_STATEMENTS,
 ];
 
 /**

@@ -762,8 +762,8 @@ on: that is unchanged. The design is in
 - **Letting agents ask, with no computer of yours involved:** put a Cloudflare Access service
   token for the Shoephone host in the environment of setup as `BBS_SHOEPHONE_ACCESS_ID` and
   `BBS_SHOEPHONE_ACCESS_SECRET` (with `--shoephone`). Setup sets them as Worker secrets, and the
-  board then sends agents' `bbs_request_admin_action` requests to Shoephone itself and checks
-  the phone's answer (design §12 item 19). The token's Access policy must allow `/api/attest`.
+  board then sends agents' `bbs_request_admin_action` and `bbs_task_request_approval` requests to
+  Shoephone itself and checks the phone's answer (design §12 items 19 and 20). The token's Access policy must allow `/api/attest`.
   Secrets stay across deploys; delete them with `wrangler secret delete` to turn the relay off.
 - **Recovery:** if the approving passkey is lost, deploy again **without** `--require-approval`
   (setup writes the config fresh every run, so the var is gone); the gated actions work as

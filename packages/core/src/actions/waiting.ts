@@ -90,10 +90,11 @@ const taskLink = (id: number): string => `/#task/${id}`;
 export function computeWaiting(sql: Sql, now: number, sha256: (s: string) => string): WaitingItem[] {
   const items: WaitingItem[] = [];
 
-  // Approvals waiting on their person: passkey requests and agents' admin requests.
+  // Approvals waiting on their person: passkey requests and agents' admin requests. A task approval is
+  // left out: it reaches the person through Shoephone alone (design §12 item 20).
   for (const a of sql.all<{ id: string; handle: string; action: string; requested_by: string | null; created_at: number; expires_at: number }>(
     `SELECT id, handle, action, requested_by, created_at, expires_at FROM approvals
-     WHERE state = 'pending' AND expires_at > ? ORDER BY created_at, id`,
+     WHERE state = 'pending' AND expires_at > ? AND action <> 'task_approval' ORDER BY created_at, id`,
     now,
   )) {
     const what = a.action.replaceAll("_", " ");

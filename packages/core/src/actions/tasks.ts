@@ -112,7 +112,7 @@ export interface TaskRow {
 
 const MAX_TASK_ID = Number.MAX_SAFE_INTEGER;
 
-function reqTaskId(p: Params, key = "task"): number {
+export function reqTaskId(p: Params, key = "task"): number {
   const v = optInt(p, key, 1, MAX_TASK_ID);
   if (v === undefined) throw new BbsError("bad_request", `${key} is required (a task id)`);
   return v;
@@ -146,7 +146,7 @@ function requireInTopic(tx: Tx, topic: string): void {
   }
 }
 
-function requireUnfinished(task: TaskRow): void {
+export function requireUnfinished(task: TaskRow): void {
   if (FINISHED.includes(task.state)) {
     throw new BbsError("conflict", `task ${task.id} is ${task.state}`);
   }
@@ -281,12 +281,14 @@ export class Notices {
   }
 }
 
-function addComment(
+export function addComment(
   tx: Tx,
   task: number,
   author: string,
   body: string,
   stateChange: string | null,
+  /** `read: false`: the author answered without opening the task (a tap on the phone). */
+  how: { read?: boolean } = {},
 ): number {
   const row = tx.sql.one<{ id: number }>(
     `INSERT INTO task_comments (task, author, body, state_change, created_at)
@@ -299,7 +301,7 @@ function addComment(
   );
   if (!row) throw new BbsError("internal", "comment insert returned no row");
   // A person who writes on a task has seen it: their @mentions on it stop waiting in "Needs you" (task 38).
-  tx.sql.exec("UPDATE task_mentions SET seen = 1 WHERE task = ? AND handle = ? AND seen = 0", task, author);
+  if (how.read !== false) tx.sql.exec("UPDATE task_mentions SET seen = 1 WHERE task = ? AND handle = ? AND seen = 0", task, author);
   return Number(row.id);
 }
 
